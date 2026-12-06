@@ -1,0 +1,6 @@
+{
+  "name": "Telegram Backup & Channel Studio",
+  "description": "Local web dashboard for managing Telegram accounts, channel backups, protected-content relay, image list catalogs, PDF books, and video rebranding.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

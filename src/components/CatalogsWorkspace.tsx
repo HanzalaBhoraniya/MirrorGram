@@ -1,0 +1,413 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Images, FileText, Download, Trash2, Play } from 'lucide-react';
+import type { DashboardSnapshot } from '../types.ts';
+import { api, formatBytes } from '../lib/api.ts';
+
+interface CatalogsWorkspaceProps {
+  snapshot: DashboardSnapshot;
+  onRefresh: () => Promise<void>;
+  onNotify: (kind: 'success' | 'error' | 'info', msg: string) => void;
+}
+
+export function CatalogsWorkspace({
+  snapshot,
+  onRefresh,
+  onNotify,
+}: CatalogsWorkspaceProps) {
+  const selectableChannels = snapshot.channels.filter((c) => !c.is_list);
+  const jobBusy = snapshot.job.status === 'running' || snapshot.job.status === 'stopping';
+  const noAccounts = snapshot.accounts.length === 0;
+
+  // Image List Channel Builder (Option 14)
+  const [listMode, setListMode] = useState<'saved' | 'outside'>(
+    selectableChannels.length > 0 ? 'saved' : 'outside'
+  );
+  const [listSavedId, setListSavedId] = useState(selectableChannels[0]?.channel_id || '');
+  const [listOutside, setListOutside] = useState('');
+  const [strictPhotosOnly, setStrictPhotosOnly] = useState(true);
+  const [resetProgress, setResetProgress] = useState(false);
+  const [listBusy, setListBusy] = useState(false);
+
+  // Visual PDF Catalog Generator (Option 15)
+  const [pdfMode, setPdfMode] = useState<'saved' | 'outside'>(
+    selectableChannels.length > 0 ? 'saved' : 'outside'
+  );
+  const [pdfSavedId, setPdfSavedId] = useState(selectableChannels[0]?.channel_id || '');
+  const [pdfOutside, setPdfOutside] = useState('');
+  const [pdfStyle, setPdfStyle] = useState<'photobook' | 'catalog'>('catalog');
+  const [pdfBusy, setPdfBusy] = useState(false);
+
+  const [confirmDeletePdf, setConfirmDeletePdf] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!listSavedId && selectableChannels[0]) {
+      setListSavedId(selectableChannels[0].channel_id);
+      setListMode('saved');
+    }
+    if (!pdfSavedId && selectableChannels[0]) {
+      setPdfSavedId(selectableChannels[0].channel_id);
+      setPdfMode('saved');
+    }
+  }, [selectableChannels, listSavedId, pdfSavedId]);
+
+  const handleStartListChannel = async (e: FormEvent) => {
+    e.preventDefault();
+    const target = listMode === 'saved' ? listSavedId : listOutside.trim();
+    if (!target) {
+      onNotify('error', 'Choose a channel or enter a channel link/ID first.');
+      return;
+    }
+    setListBusy(true);
+    try {
+      await api.startListChannelBuild({
+        target,
+        strict_photos_only: strictPhotosOnly,
+        reset_progress: resetProgress,
+      });
+      onNotify('success', 'Image List Channel build started.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Could not start List Channel build');
+    } finally {
+      setListBusy(false);
+    }
+  };
+
+  const handleStartPdf = async (e: FormEvent) => {
+    e.preventDefault();
+    const target = pdfMode === 'saved' ? pdfSavedId : pdfOutside.trim();
+    if (!target) {
+      onNotify('error', 'Choose a channel or enter a channel link/ID first.');
+      return;
+    }
+    setPdfBusy(true);
+    try {
+      await api.startPdfCatalog({ target, style: pdfStyle });
+      onNotify('success', 'PDF Catalog generation started.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Could not start PDF generation');
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  const handleDeletePdf = async (filename: string) => {
+    try {
+      await api.deletePdf(filename);
+      setConfirmDeletePdf(null);
+      await onRefresh();
+      onNotify('info', `Deleted ${filename}.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to delete PDF');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Two-Column Equal-Height Tool Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+        {/* Card 1: Image List Channel Builder (Option 14) */}
+        <section className="bg-white border border-slate-200 rounded-xl flex flex-col">
+          <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-2.5">
+            <Images className="w-4 h-4 text-sky-600 shrink-0" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Image List Channel Builder
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Creates or updates a companion <span className="font-mono">&lt;Title&gt; list</span>{' '}
+                channel containing indexed photos with clickable jump links.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleStartListChannel} className="p-6 flex-1 flex flex-col justify-between gap-5">
+            <div className="space-y-4">
+              <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200/80">
+                <button
+                  type="button"
+                  onClick={() => setListMode('saved')}
+                  disabled={selectableChannels.length === 0}
+                  className={`px-3 py-1 text-xs font-medium rounded-md disabled:opacity-50 ${
+                    listMode === 'saved' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Saved Channel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setListMode('outside')}
+                  className={`px-3 py-1 text-xs font-medium rounded-md ${
+                    listMode === 'outside' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Outside Link / ID
+                </button>
+              </div>
+
+              {listMode === 'saved' ? (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Target Channel
+                  </label>
+                  <select
+                    value={listSavedId}
+                    onChange={(e) => setListSavedId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                  >
+                    {selectableChannels.map((ch) => (
+                      <option key={`${ch.channel_id}:${ch.channel_type}`} value={ch.channel_id}>
+                        {ch.title} ({ch.channel_type})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Channel @username, t.me link, or ID
+                  </label>
+                  <input
+                    type="text"
+                    value={listOutside}
+                    onChange={(e) => setListOutside(e.target.value)}
+                    placeholder="@channelname or -1001234567890"
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-slate-700">Media Filter</label>
+                <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={strictPhotosOnly}
+                    onChange={() => setStrictPhotosOnly(true)}
+                    className="mt-0.5 text-sky-600"
+                  />
+                  <span>Native Photos Only (1:1 album cover match, skips raw file attachments)</span>
+                </label>
+                <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={!strictPhotosOnly}
+                    onChange={() => setStrictPhotosOnly(false)}
+                    className="mt-0.5 text-sky-600"
+                  />
+                  <span>Photos + Image File Attachments (includes PNG/JPG documents)</span>
+                </label>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={resetProgress}
+                  onChange={(e) => setResetProgress(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-sky-600"
+                />
+                <span>Reset previous index cursor and rebuild from message #1</span>
+              </label>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 flex items-center justify-end">
+              <button
+                type="submit"
+                disabled={jobBusy || listBusy || noAccounts}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {listBusy ? 'Starting...' : 'Build / Update List Channel'}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        {/* Card 2: Visual PDF Catalog Generator (Option 15) */}
+        <section className="bg-white border border-slate-200 rounded-xl flex flex-col">
+          <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-2.5">
+            <FileText className="w-4 h-4 text-sky-600 shrink-0" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Visual PDF Catalog Generator
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Compiles channel images into an offline browsable PDF saved inside{' '}
+                <span className="font-mono">Resources/PDFs/</span>.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleStartPdf} className="p-6 flex-1 flex flex-col justify-between gap-5">
+            <div className="space-y-4">
+              <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200/80">
+                <button
+                  type="button"
+                  onClick={() => setPdfMode('saved')}
+                  disabled={selectableChannels.length === 0}
+                  className={`px-3 py-1 text-xs font-medium rounded-md disabled:opacity-50 ${
+                    pdfMode === 'saved' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Saved Channel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPdfMode('outside')}
+                  className={`px-3 py-1 text-xs font-medium rounded-md ${
+                    pdfMode === 'outside' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Outside Link / ID
+                </button>
+              </div>
+
+              {pdfMode === 'saved' ? (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Target Channel
+                  </label>
+                  <select
+                    value={pdfSavedId}
+                    onChange={(e) => setPdfSavedId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                  >
+                    {selectableChannels.map((ch) => (
+                      <option key={`${ch.channel_id}:${ch.channel_type}`} value={ch.channel_id}>
+                        {ch.title} ({ch.channel_type})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Channel @username, t.me link, or ID
+                  </label>
+                  <input
+                    type="text"
+                    value={pdfOutside}
+                    onChange={(e) => setPdfOutside(e.target.value)}
+                    placeholder="@channelname or -1001234567890"
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-slate-700">PDF Layout Style</label>
+                <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={pdfStyle === 'catalog'}
+                    onChange={() => setPdfStyle('catalog')}
+                    className="mt-0.5 text-sky-600"
+                  />
+                  <span>
+                    Visual Catalog (Full image + original caption + clickable Telegram post link)
+                  </span>
+                </label>
+                <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={pdfStyle === 'photobook'}
+                    onChange={() => setPdfStyle('photobook')}
+                    className="mt-0.5 text-sky-600"
+                  />
+                  <span>Pure Photo Book (Clean full-page images without text overlays)</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 flex items-center justify-end">
+              <button
+                type="submit"
+                disabled={jobBusy || pdfBusy || noAccounts}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {pdfBusy ? 'Starting...' : 'Generate PDF Catalog'}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      {/* Generated PDF Library */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Generated PDF Library</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Download or clean up compiled visual catalogs stored locally on this machine.
+            </p>
+          </div>
+          <span className="text-xs font-mono tabular-nums text-slate-600 whitespace-nowrap">
+            {snapshot.pdfs.length} file(s)
+          </span>
+        </div>
+
+        {snapshot.pdfs.length === 0 ? (
+          <div className="px-6 py-10 text-center text-sm text-slate-500">
+            No PDF catalogs generated yet. Use the generator above to build your first catalog.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                  <th className="py-3 px-6">Filename</th>
+                  <th className="py-3 px-4">Size</th>
+                  <th className="py-3 px-4">Created</th>
+                  <th className="py-3 px-6 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {snapshot.pdfs.map((pdf) => (
+                  <tr key={pdf.filename} className="hover:bg-slate-50/60">
+                    <td className="py-3.5 px-6 font-medium text-slate-900">{pdf.filename}</td>
+                    <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-slate-600">
+                      {formatBytes(pdf.size_bytes)}
+                    </td>
+                    <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-slate-500">
+                      {new Date(pdf.created_at * 1000).toLocaleString()}
+                    </td>
+                    <td className="py-3.5 px-6 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2">
+                        <a
+                          href={`/api/pdfs/${encodeURIComponent(pdf.filename)}`}
+                          download={pdf.filename}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg transition-colors whitespace-nowrap"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download
+                        </a>
+                        {confirmDeletePdf === pdf.filename ? (
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePdf(pdf.filename)}
+                            className="px-2.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors whitespace-nowrap"
+                          >
+                            Confirm Delete
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePdf(pdf.filename)}
+                            className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg transition-colors"
+                            title="Delete PDF"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

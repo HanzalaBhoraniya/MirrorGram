@@ -1,0 +1,46 @@
+appId: com.telegramstudio.app
+productName: Telegram Studio
+copyright: Copyright © 2026 Telegram Studio
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - electron/**/*
+  - dist-server/**/*
+  - package.json
+  - "!dist/**"
+  - "!src/**"
+  - "!server/**"
+  - "!TelegramBackup/**"
+  - "!public/**"
+  - "!scripts/**"
+
+extraResources:
+  - from: dist
+    to: web-dist
+  - from: build/icon.png
+    to: icon.png
+
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: true
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Telegram Studio
+  runAfterFinish: true
+  artifactName: Telegram-Studio-Setup-${version}.exe
+
+portable:
+  artifactName: Telegram-Studio-Portable-${version}.exe

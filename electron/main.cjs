@@ -1,0 +1,272 @@
+const { app, BrowserWindow, Menu, dialog, shell, utilityProcess } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+let mainWindow = null;
+let serverProc = null;
+let activeDataDir = '';
+
+function isWritableDir(dirPath) {
+  try {
+    fs.mkdirSync(dirPath, { recursive: true });
+    const probe = path.join(dirPath, `.write_test_${process.pid}`);
+    fs.writeFileSync(probe, 'ok');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Storage location strategy:
+ * - Portable .exe: stores TelegramBackup/ right next to the .exe if writable.
+ * - Installed Start Menu app (or read-only folder): stores in AppData\Roaming\Telegram Studio\TelegramBackup
+ *   so updates never overwrite user data and no admin permissions are required.
+ */
+function resolveDataDirectory() {
+  const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
+  if (portableDir) {
+    const candidate = path.join(portableDir, 'TelegramBackup');
+    if (isWritableDir(candidate)) {
+      return candidate;
+    }
+  }
+  const userDataBackup = path.join(app.getPath('userData'), 'TelegramBackup');
+  fs.mkdirSync(userDataBackup, { recursive: true });
+  return userDataBackup;
+}
+
+function resolveDistDirectory() {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'web-dist');
+  }
+  return path.join(__dirname, '..', 'dist');
+}
+
+function resolveServerEntry() {
+  return path.join(__dirname, '..', 'dist-server', 'server.mjs');
+}
+
+function resolveIconPath() {
+  const packagedIcon = path.join(process.resourcesPath || '', 'icon.png');
+  if (app.isPackaged && fs.existsSync(packagedIcon)) {
+    return packagedIcon;
+  }
+  const devIcon = path.join(__dirname, '..', 'build', 'icon.png');
+  return fs.existsSync(devIcon) ? devIcon : undefined;
+}
+
+function isAllowedExternalUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function startLocalBackend(dataDir, distDir) {
+  return new Promise((resolve, reject) => {
+    const serverEntry = resolveServerEntry();
+    if (!fs.existsSync(serverEntry)) {
+      reject(new Error(`Server bundle missing at ${serverEntry}`));
+      return;
+    }
+
+    const child = utilityProcess.fork(serverEntry, [], {
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        HOST: '127.0.0.1',
+        PORT: '0',
+        TELEGRAM_STUDIO_DATA_DIR: dataDir,
+        TELEGRAM_STUDIO_DIST_DIR: distDir,
+      },
+      stdio: 'pipe',
+    });
+
+    serverProc = child;
+    let settled = false;
+    let stdoutBuf = '';
+    let stderrBuf = '';
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`Local server timed out while starting.\n${stderrBuf.slice(-500)}`));
+      }
+    }, 20000);
+
+    if (child.stdout) {
+      child.stdout.on('data', (chunk) => {
+        stdoutBuf += chunk.toString('utf8');
+        const lines = stdoutBuf.split(/\r?\n/);
+        stdoutBuf = lines.pop() || '';
+        for (const line of lines) {
+          const marker = 'TELEGRAM_STUDIO_READY:';
+          const idx = line.indexOf(marker);
+          if (idx !== -1 && !settled) {
+            try {
+              const info = JSON.parse(line.slice(idx + marker.length).trim());
+              if (info && typeof info.port === 'number' && info.port > 0) {
+                settled = true;
+                clearTimeout(timer);
+                resolve(info.port);
+              }
+            } catch {
+              // continue waiting
+            }
+          }
+        }
+      });
+    }
+
+    if (child.stderr) {
+      child.stderr.on('data', (chunk) => {
+        stderrBuf += chunk.toString('utf8');
+        if (stderrBuf.length > 4000) stderrBuf = stderrBuf.slice(-4000);
+      });
+    }
+
+    child.on('exit', (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`Local server exited early (code ${code}).\n${stderrBuf.slice(-500)}`));
+      }
+    });
+  });
+}
+
+function buildAppMenu() {
+  const template = [
+    {
+      label: 'File',
+      submenu: [
+        {
+          label: 'Open Data Folder (TelegramBackup)',
+          click: () => {
+            if (activeDataDir) {
+              shell.openPath(activeDataDir);
+            }
+          },
+        },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function createMainWindow(port) {
+  const appOrigin = `http://127.0.0.1:${port}`;
+  const win = new BrowserWindow({
+    width: 1320,
+    height: 860,
+    minWidth: 960,
+    minHeight: 640,
+    title: 'Telegram Backup & Channel Studio',
+    backgroundColor: '#F8FAFC',
+    icon: resolveIconPath(),
+    autoHideMenuBar: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  // Open external links (my.telegram.org, t.me, etc.) in the user's system browser
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedExternalUrl(url) && !url.startsWith(appOrigin)) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith(appOrigin)) {
+      event.preventDefault();
+      if (isAllowedExternalUrl(url)) {
+        shell.openExternal(url);
+      }
+    }
+  });
+
+  win.on('closed', () => {
+    mainWindow = null;
+  });
+
+  win.loadURL(appOrigin);
+  mainWindow = win;
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    try {
+      activeDataDir = resolveDataDirectory();
+      const distDir = resolveDistDirectory();
+      buildAppMenu();
+      const port = await startLocalBackend(activeDataDir, distDir);
+      createMainWindow(port);
+    } catch (err) {
+      dialog.showErrorBox(
+        'Telegram Studio Failed to Start',
+        err instanceof Error ? err.message : String(err)
+      );
+      app.quit();
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    app.quit();
+  });
+
+  app.on('before-quit', () => {
+    if (serverProc) {
+      try {
+        serverProc.kill();
+      } catch {
+        // ignore
+      }
+      serverProc = null;
+    }
+  });
+}
