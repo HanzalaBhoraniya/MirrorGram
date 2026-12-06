@@ -10,7 +10,6 @@ import {
   hasRebrandChanges,
   loadRebrandRules,
   resolveThumbnailPath,
-  sanitizeCaption,
 } from './rebrand.ts';
 import {
   accountDisplayName,
@@ -36,9 +35,24 @@ function normalizeTextForFingerprint(text: string | null | undefined): string {
   return String(text || '').replace(/\s+/g, ' ').trim().slice(0, 4000);
 }
 
-export function messageFingerprint(msg: Api.Message): string {
+function getPhotoDimensionSignature(photo: Api.Photo): string {
+  let maxW = 0;
+  let maxH = 0;
+  for (const s of photo.sizes || []) {
+    const w = Number((s as { w?: number }).w || 0);
+    const h = Number((s as { h?: number }).h || 0);
+    if (w * h > maxW * maxH) {
+      maxW = w;
+      maxH = h;
+    }
+  }
+  return maxW > 0 && maxH > 0 ? `photo:${maxW}x${maxH}` : 'photo';
+}
+
+export function messageFingerprint(msg: Api.Message, overrideText?: string): string {
   const hash = crypto.createHash('sha256');
-  hash.update(normalizeTextForFingerprint(sanitizeCaption(msg.message || '')));
+  const text = overrideText !== undefined ? overrideText : msg.message || '';
+  hash.update(normalizeTextForFingerprint(text));
   hash.update(msg.media ? msg.media.className : 'None');
   if (msg.document && msg.document instanceof Api.Document) {
     hash.update(String(msg.document.size?.toString() || '0'));
@@ -50,7 +64,7 @@ export function messageFingerprint(msg: Api.Message): string {
       }
     }
   } else if (msg.photo && msg.photo instanceof Api.Photo) {
-    hash.update(`photo:${msg.photo.id?.toString() || ''}`);
+    hash.update(getPhotoDimensionSignature(msg.photo));
   }
   return hash.digest('hex');
 }
@@ -110,13 +124,19 @@ async function findExistingDestinationCopy(
   destId: number
 ): Promise<Api.Message | null> {
   const row = db.getTransferRow(sourceId, destId, sourceMsg.id);
-  const expectedFp = messageFingerprint(sourceMsg);
+  const rules = loadRebrandRules();
+  const isMedia = Boolean(sourceMsg.media && !(sourceMsg.media instanceof Api.MessageMediaWebPage));
+  const expectedFps = new Set<string>([messageFingerprint(sourceMsg)]);
+  if (rules.enabled) {
+    const rewritten = applyRebrandCaption(sourceMsg.message || '', rules, false, isMedia ? 1024 : 4096);
+    expectedFps.add(messageFingerprint(sourceMsg, rewritten));
+  }
 
   if (row?.dest_msg_id) {
     try {
       const direct = await client.getMessages(destPeer, { ids: [row.dest_msg_id] });
       const candidate = direct[0];
-      if (candidate instanceof Api.Message && messageFingerprint(candidate) === expectedFp) {
+      if (candidate instanceof Api.Message && expectedFps.has(messageFingerprint(candidate))) {
         return candidate;
       }
     } catch {
@@ -125,7 +145,7 @@ async function findExistingDestinationCopy(
   }
 
   // Only deduplicate media posts by fingerprint to avoid false positives on repeated plain text
-  if (!sourceMsg.media || sourceMsg.media instanceof Api.MessageMediaWebPage) {
+  if (!isMedia) {
     return null;
   }
 
@@ -135,7 +155,7 @@ async function findExistingDestinationCopy(
     for (const cand of recent) {
       if (!(cand instanceof Api.Message)) continue;
       if (claimed.has(cand.id)) continue;
-      if (messageFingerprint(cand) === expectedFp) {
+      if (expectedFps.has(messageFingerprint(cand))) {
         return cand;
       }
     }
@@ -352,11 +372,11 @@ export async function runBackupJob(params: {
 
       const rules = loadRebrandRules();
       const rawText = msg.message || '';
-      const sanitized = sanitizeCaption(rawText);
-      const caption = rules.enabled ? applyRebrandCaption(sanitized, rules) : sanitized;
-
       const isWebPreview = msg.media instanceof Api.MessageMediaWebPage;
       const hasDownloadableMedia = Boolean(msg.media && !isWebPreview);
+      const caption = rules.enabled
+        ? applyRebrandCaption(rawText, rules, false, hasDownloadableMedia ? 1024 : 4096)
+        : rawText;
 
       if (!hasDownloadableMedia) {
         if (!caption.trim()) {
@@ -365,7 +385,7 @@ export async function runBackupJob(params: {
             dest_id: destId,
             msg_id: msg.id,
             status: 'skipped_empty',
-            detail: 'Empty text after sanitization',
+            detail: 'Empty text message',
           });
           processedSet.add(msg.id);
           jobManager.update({
@@ -374,26 +394,71 @@ export async function runBackupJob(params: {
           });
           return;
         }
-        const sent = await route.client.sendMessage(route.peer, { message: caption });
-        db.upsertTransferRecord({
-          source_id: sourceId,
-          dest_id: destId,
-          msg_id: msg.id,
-          status: 'completed',
-          detail: 'relay_text',
-          dest_msg_id: sent.id,
-          method: 'relay',
-          account_phone: route.account.phone,
-          source_fingerprint: messageFingerprint(msg),
-          dest_fingerprint: messageFingerprint(sent),
-          verified: true,
-        });
-        processedSet.add(msg.id);
-        jobManager.update({
-          overall_done: processedSet.size,
-          relayed_count: jobManager.getState().relayed_count + 1,
-          protected_done: jobManager.getState().protected_done + 1,
-        });
+
+        let textAttempts = 0;
+        while (!signal.aborted) {
+          route = await chooseUploadRoute();
+          try {
+            await ensureConnected(route.client);
+            const sent = await route.client.sendMessage(route.peer, { message: caption });
+            db.upsertTransferRecord({
+              source_id: sourceId,
+              dest_id: destId,
+              msg_id: msg.id,
+              status: 'completed',
+              detail: 'relay_text',
+              dest_msg_id: sent.id,
+              method: 'relay',
+              account_phone: route.account.phone,
+              source_fingerprint: messageFingerprint(msg),
+              dest_fingerprint: messageFingerprint(sent),
+              verified: true,
+            });
+            processedSet.add(msg.id);
+            jobManager.update({
+              overall_done: processedSet.size,
+              relayed_count: jobManager.getState().relayed_count + 1,
+              protected_done: jobManager.getState().protected_done + 1,
+            });
+            return;
+          } catch (txErr) {
+            const waitSec = extractFloodSeconds(txErr);
+            if (waitSec) {
+              const now = Date.now();
+              route.floodTimes = route.floodTimes.filter((t) => t >= now - UPLOAD_FAILOVER_WINDOW_MS);
+              route.floodTimes.push(now);
+              jobManager.update({
+                flood_count: jobManager.getState().flood_count + 1,
+                flood_seconds_total: jobManager.getState().flood_seconds_total + waitSec + FLOOD_PAD_SEC,
+              });
+              if (uploadRoutes.length > 1 && route.floodTimes.length >= UPLOAD_FAILOVER_AFTER_FLOODS) {
+                const restMs = Math.max(UPLOAD_FAILOVER_REST_MS, (waitSec + FLOOD_PAD_SEC) * 1000);
+                route.cooldownUntil = now + restMs;
+                continue;
+              }
+              await jobManager.sleepWithAbort((waitSec + FLOOD_PAD_SEC) * 1000, signal, `Send FloodWait (${waitSec}s)`);
+              continue;
+            }
+            textAttempts++;
+            if (isFatalTelegramError(txErr) || textAttempts >= 5) {
+              db.upsertTransferRecord({
+                source_id: sourceId,
+                dest_id: destId,
+                msg_id: msg.id,
+                status: 'uncertain',
+                detail: `Text relay failed after ${textAttempts} attempt(s): ${txErr instanceof Error ? txErr.message : String(txErr)}`,
+                method: 'relay',
+                account_phone: route.account.phone,
+                source_fingerprint: messageFingerprint(msg),
+              });
+              jobManager.markPausedUncertain(
+                `Text relay of Msg #${msg.id} became uncertain. Review and resolve it in Channels & Tools.`
+              );
+              return;
+            }
+            await jobManager.sleepWithAbort(Math.min(30_000, 3000 * textAttempts), signal, `Text retry ${textAttempts}/5`);
+          }
+        }
         return;
       }
 
@@ -444,7 +509,11 @@ export async function runBackupJob(params: {
         while (!downloaded && !signal.aborted) {
           try {
             await ensureConnected(dlClient);
-            const buffer = await dlClient.downloadMedia(msg, {
+            if (fs.existsSync(localPath)) {
+              fs.rmSync(localPath, { force: true });
+            }
+            await dlClient.downloadMedia(msg, {
+              outputFile: localPath,
               progressCallback: (received, total) => {
                 const now = Date.now();
                 const doneBytes = Number(received.toString());
@@ -469,7 +538,7 @@ export async function runBackupJob(params: {
                 });
               },
             });
-            if (!buffer || !(buffer instanceof Buffer) || buffer.length === 0) {
+            if (!fs.existsSync(localPath) || fs.statSync(localPath).size === 0) {
               db.upsertTransferRecord({
                 source_id: sourceId,
                 dest_id: destId,
@@ -485,7 +554,6 @@ export async function runBackupJob(params: {
               });
               return;
             }
-            fs.writeFileSync(localPath, buffer);
             downloaded = true;
           } catch (dlErr) {
             const waitSec = extractFloodSeconds(dlErr);
@@ -680,49 +748,86 @@ export async function runBackupJob(params: {
         while (!signal.aborted) {
           try {
             await ensureConnected(fwdClient);
+            const randomIds = ids.map(() => helpers.generateRandomLong());
             const res = await fwdClient.invoke(
               new Api.messages.ForwardMessages({
                 fromPeer: sFwdPeer,
                 toPeer: dFwdPeer,
                 id: ids,
-                randomId: ids.map(() => helpers.generateRandomLong()),
+                randomId: randomIds,
                 dropAuthor: true,
               })
             );
 
             const rules = loadRebrandRules();
             const updates = (res as { updates?: unknown[] })?.updates || [];
+            const randomIdToDestId = new Map<string, number>();
+            const destMsgById = new Map<number, Api.Message>();
             const sentMsgs: Api.Message[] = [];
+
             for (const u of updates) {
+              if (u instanceof Api.UpdateMessageID && u.randomId !== undefined) {
+                randomIdToDestId.set(u.randomId.toString(), u.id);
+              }
               const m = (u as { message?: unknown })?.message;
-              if (m instanceof Api.Message) sentMsgs.push(m);
+              if (m instanceof Api.Message) {
+                destMsgById.set(m.id, m);
+                sentMsgs.push(m);
+              }
             }
+            sentMsgs.sort((a, b) => a.id - b.id);
 
             for (let i = 0; i < items.length; i++) {
               const srcMsg = items[i];
-              const sentMsg = sentMsgs[i] || null;
+              const mappedDestId = randomIdToDestId.get(randomIds[i].toString()) ?? null;
+              const sentMsg =
+                (mappedDestId !== null ? destMsgById.get(mappedDestId) ?? null : null) ||
+                (randomIdToDestId.size === 0 && sentMsgs.length === items.length ? sentMsgs[i] : null);
+              const resolvedDestId = mappedDestId ?? sentMsg?.id ?? null;
+
               db.upsertTransferRecord({
                 source_id: sourceId,
                 dest_id: destId,
                 msg_id: srcMsg.id,
                 status: 'completed',
                 detail: 'forwarded_clean',
-                dest_msg_id: sentMsg?.id ?? null,
+                dest_msg_id: resolvedDestId,
                 method: 'native_forward_batch',
                 account_phone: forwarder!.phone,
                 source_fingerprint: messageFingerprint(srcMsg),
                 dest_fingerprint: sentMsg ? messageFingerprint(sentMsg) : null,
-                verified: Boolean(sentMsg),
+                verified: resolvedDestId !== null,
               });
               processedSet.add(srcMsg.id);
 
               // Post-forward caption rewrite when Rebranding Engine is active
-              if (sentMsg && rules.enabled && hasRebrandChanges(srcMsg.message, rules)) {
-                try {
-                  const rewritten = applyRebrandCaption(sanitizeCaption(srcMsg.message), rules);
-                  await fwdClient.editMessage(dFwdPeer, { message: sentMsg.id, text: rewritten });
-                } catch {
-                  // non-fatal edit skip
+              const hasMedia = Boolean(srcMsg.media && !(srcMsg.media instanceof Api.MessageMediaWebPage));
+              if (resolvedDestId !== null && rules.enabled && hasRebrandChanges(srcMsg.message, rules, hasMedia)) {
+                const rewritten = applyRebrandCaption(srcMsg.message, rules, false, hasMedia ? 1024 : 4096);
+                for (let editAttempt = 0; editAttempt < 3 && !signal.aborted; editAttempt++) {
+                  try {
+                    await fwdClient.editMessage(dFwdPeer, { message: resolvedDestId, text: rewritten });
+                    break;
+                  } catch (editErr) {
+                    const editWait = extractFloodSeconds(editErr);
+                    if (editWait) {
+                      jobManager.update({
+                        flood_count: jobManager.getState().flood_count + 1,
+                        flood_seconds_total: jobManager.getState().flood_seconds_total + editWait + FLOOD_PAD_SEC,
+                      });
+                      await jobManager.sleepWithAbort(
+                        (editWait + FLOOD_PAD_SEC) * 1000,
+                        signal,
+                        `Caption edit FloodWait (${editWait}s)`
+                      );
+                      continue;
+                    }
+                    const eMsg = String((editErr as Error)?.message || editErr);
+                    if (!eMsg.includes('MESSAGE_NOT_MODIFIED')) {
+                      jobManager.log('warn', `Could not rewrite caption on Msg #${resolvedDestId}: ${eMsg}`);
+                    }
+                    break;
+                  }
                 }
               }
             }
@@ -877,6 +982,7 @@ export async function runBackupJob(params: {
           targetChan: listChan,
           strictPhotosOnly: true,
           signal,
+          pool,
         });
       }
       return `Backup completed for "${destChan.title}" (${jobManager.getState().forwarded_count} forwarded, ${jobManager.getState().relayed_count} relayed).`;

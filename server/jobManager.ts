@@ -129,7 +129,7 @@ class JobManager {
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (signal.aborted && msg.toLowerCase().includes('abort')) {
+        if (signal.aborted) {
           this.state = {
             ...this.state,
             status: 'completed',

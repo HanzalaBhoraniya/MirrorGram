@@ -167,7 +167,7 @@ export default function App() {
     snapshot?.job.status === 'running' || snapshot?.job.status === 'stopping';
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex">
+    <div className="min-h-screen bg-[#0E1621] text-[#F5F5F5] flex">
       {/* Hidden SQLite DB file input */}
       <input
         ref={dbInputRef}
@@ -180,28 +180,28 @@ export default function App() {
       {/* Mobile Sidebar Backdrop */}
       {mobileNavOpen && (
         <div
-          className="fixed inset-0 z-30 bg-slate-900/30 lg:hidden"
+          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-[1px] lg:hidden"
           onClick={() => setMobileNavOpen(false)}
         />
       )}
 
       {/* Left Sidebar (260px fixed) */}
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-[260px] shrink-0 bg-white border-r border-slate-200 flex flex-col transition-transform lg:translate-x-0 ${
+        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-[260px] shrink-0 bg-[#17212B] border-r border-[#232E3C] flex flex-col transition-transform lg:translate-x-0 ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between">
+        <div className="h-16 px-5 border-b border-[#232E3C] flex items-center justify-between">
           <div>
-            <div className="text-sm font-semibold tracking-tight text-slate-900">
-              Telegram Studio
+            <div className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
+              MirrorGram
             </div>
-            <div className="text-[11px] text-slate-500">Local Backup & Channel Suite</div>
+            <div className="text-[11px] text-[#7F91A4]">Telegram Backup &amp; Channel Suite</div>
           </div>
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
-            className="p-1.5 text-slate-400 hover:text-slate-700 lg:hidden"
+            className="p-1.5 text-[#7F91A4] hover:text-[#F5F5F5] lg:hidden"
             aria-label="Close navigation"
           >
             <X className="w-4 h-4" />
@@ -222,8 +222,8 @@ export default function App() {
                 }}
                 className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-sky-50 text-sky-700 font-medium'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    ? 'bg-[#2B5278]/45 text-[#6AB2F2] font-medium'
+                    : 'text-[#A8B7C5] hover:bg-[#202B36] hover:text-[#F5F5F5]'
                 }`}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
@@ -231,7 +231,7 @@ export default function App() {
                   <span className="truncate">{item.label}</span>
                 </span>
                 {item.id === 'channels' && uncertainCount > 0 && (
-                  <span className="text-xs font-mono tabular-nums text-amber-700 font-semibold shrink-0">
+                  <span className="text-xs font-mono tabular-nums text-amber-400 font-semibold shrink-0">
                     {uncertainCount}
                   </span>
                 )}
@@ -241,16 +241,16 @@ export default function App() {
         </nav>
 
         {/* Quiet Local Workspace Footer */}
-        <div className="px-5 py-4 border-t border-slate-200 text-xs text-slate-500 space-y-1">
+        <div className="px-5 py-4 border-t border-[#232E3C] text-xs text-[#7F91A4] space-y-1">
           <div className="flex items-center justify-between">
             <span>Accounts</span>
-            <span className="font-mono tabular-nums text-slate-800">
+            <span className="font-mono tabular-nums text-[#E2EBF3]">
               {snapshot ? snapshot.accounts.length : '—'}
             </span>
           </div>
           <div className="flex items-center justify-between">
             <span>Channels</span>
-            <span className="font-mono tabular-nums text-slate-800">
+            <span className="font-mono tabular-nums text-[#E2EBF3]">
               {snapshot ? snapshot.channels.length : '—'}
             </span>
           </div>
@@ -258,7 +258,7 @@ export default function App() {
             <span>Job State</span>
             <span
               className={`font-medium ${
-                jobActive ? 'text-sky-700' : 'text-slate-600'
+                jobActive ? 'text-[#6AB2F2]' : 'text-[#A8B7C5]'
               }`}
             >
               {jobActive ? 'Running' : 'Idle'}
@@ -270,20 +270,20 @@ export default function App() {
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar */}
-        <header className="sticky top-0 z-20 h-16 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-20 h-16 bg-[#17212B]/95 backdrop-blur border-b border-[#232E3C] px-4 sm:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="p-2 -ml-2 text-slate-600 hover:text-slate-900 lg:hidden"
+              className="p-2 -ml-2 text-[#A8B7C5] hover:text-[#F5F5F5] lg:hidden"
               aria-label="Open navigation"
             >
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm truncate">
-              <span className="text-slate-400 hidden sm:inline">Telegram Studio</span>
-              <span className="text-slate-300 hidden sm:inline">/</span>
-              <h1 className="font-semibold text-slate-900 truncate">{activeNav.label}</h1>
+              <span className="text-[#7F91A4] hidden sm:inline">MirrorGram</span>
+              <span className="text-[#3A4A5C] hidden sm:inline">/</span>
+              <h1 className="font-semibold text-[#F5F5F5] truncate">{activeNav.label}</h1>
             </div>
           </div>
 
@@ -292,7 +292,7 @@ export default function App() {
               type="button"
               onClick={handleManualRefresh}
               disabled={refreshing}
-              className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors shrink-0"
+              className="p-2 text-[#8E9FAD] hover:text-[#F5F5F5] hover:bg-[#232E3C] rounded-lg transition-colors shrink-0"
               title="Refresh workspace data"
               aria-label="Refresh workspace data"
             >
@@ -303,7 +303,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => dbInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Upload className="w-3.5 h-3.5" />
                 Import Database
@@ -312,7 +312,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => openAddAccount()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 Connect Account
@@ -324,18 +324,18 @@ export default function App() {
         {/* Workspace Content */}
         <main className="flex-1 w-full max-w-[1400px] mx-auto px-4 sm:px-8 py-6 space-y-6">
           {loadError ? (
-            <div className="bg-white border border-red-200 rounded-xl p-6 text-center space-y-3">
-              <p className="text-sm font-medium text-red-700">{loadError}</p>
+            <div className="bg-[#17212B] border border-red-500/35 rounded-xl p-6 text-center space-y-3">
+              <p className="text-sm font-medium text-red-400">{loadError}</p>
               <button
                 type="button"
                 onClick={fetchSnapshot}
-                className="px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg"
+                className="px-4 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg"
               >
                 Retry Connection
               </button>
             </div>
           ) : !snapshot ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-sm text-slate-500">
+            <div className="bg-[#17212B] border border-[#232E3C] rounded-xl p-12 text-center text-sm text-[#7F91A4]">
               Loading local workspace...
             </div>
           ) : (
@@ -411,20 +411,20 @@ export default function App() {
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`pointer-events-auto px-4 py-3 rounded-xl border bg-white shadow-md flex items-start gap-2.5 text-xs ${
+              className={`pointer-events-auto px-4 py-3 rounded-xl border bg-[#17212B] shadow-lg shadow-black/40 flex items-start gap-2.5 text-xs ${
                 t.kind === 'error'
-                  ? 'border-red-200 text-red-800'
+                  ? 'border-red-500/40 text-red-200'
                   : t.kind === 'success'
-                    ? 'border-emerald-200 text-emerald-900'
-                    : 'border-slate-200 text-slate-800'
+                    ? 'border-emerald-500/40 text-emerald-200'
+                    : 'border-[#2B3948] text-[#E2EBF3]'
               }`}
             >
               {t.kind === 'error' ? (
-                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
               ) : t.kind === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               ) : (
-                <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                <Info className="w-4 h-4 text-[#6AB2F2] shrink-0 mt-0.5" />
               )}
               <span className="leading-relaxed">{t.message}</span>
             </div>

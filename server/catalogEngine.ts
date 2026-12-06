@@ -54,9 +54,54 @@ export function listGeneratedPdfs(): PdfCatalogFile[] {
     .filter((f) => f.toLowerCase().endsWith('.pdf'))
     .map((filename) => {
       const st = fs.statSync(path.join(PDF_DIR, filename));
-      return { filename, size_bytes: st.size, created_at: st.mtimeMs };
+      return { filename, size_bytes: st.size, created_at: Math.floor(st.mtimeMs / 1000) };
     })
     .sort((a, b) => b.created_at - a.created_at);
+}
+
+function getImageTempExtension(msg: Api.Message): string {
+  if (msg.document instanceof Api.Document) {
+    const mime = (msg.document.mimeType || '').toLowerCase();
+    if (mime.includes('png')) return '.png';
+    if (mime.includes('webp')) return '.webp';
+    if (mime.includes('gif')) return '.gif';
+    if (mime.includes('bmp')) return '.bmp';
+    for (const attr of msg.document.attributes || []) {
+      if (attr instanceof Api.DocumentAttributeFilename && attr.fileName) {
+        const ext = path.extname(attr.fileName).toLowerCase();
+        if (/^\.(jpg|jpeg|png|webp|gif|bmp|heic|heif|tiff|jfif)$/.test(ext)) return ext;
+      }
+    }
+  }
+  return '.jpg';
+}
+
+function buildTruncatedListCaption(orig: string, postLink: string): string {
+  const footer = `View in Backup: ${postLink}`;
+  if (!orig) return footer.slice(0, 1024);
+  const full = `${orig}\n\n${footer}`;
+  if (full.length <= 1024) return full;
+  const maxBody = Math.max(20, 1024 - footer.length - 5);
+  return `${orig.slice(0, maxBody).trimEnd()}...\n\n${footer}`;
+}
+
+function findUnicodeFontPath(): string | null {
+  const candidates = [
+    'C:\\Windows\\Fonts\\segoeui.ttf',
+    'C:\\Windows\\Fonts\\arial.ttf',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    '/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf',
+    '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+    '/System/Library/Fonts/Supplemental/Arial Unicode.ttf',
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+    } catch {
+      // skip
+    }
+  }
+  return null;
 }
 
 // ---------------- OPTION 14: POPULATE & CREATE IMAGE LIST CHANNEL ----------------
@@ -67,6 +112,7 @@ export async function populateListChannelFromDestination(params: {
   strictPhotosOnly: boolean;
   resetProgress?: boolean;
   signal: AbortSignal;
+  pool?: Map<string, TelegramClient>;
 }): Promise<number> {
   const { destChan, targetChan, strictPhotosOnly, resetProgress, signal } = params;
   const dstId = Number(destChan.channel_id);
@@ -77,40 +123,61 @@ export async function populateListChannelFromDestination(params: {
     jobManager.log('info', `Reset list progress for "${targetChan.title}". Indexing from post #1.`);
   }
 
-  const pool = new Map<string, TelegramClient>();
+  const ownsPool = !params.pool;
+  const pool = params.pool || new Map<string, TelegramClient>();
   try {
     const reader = await findWorkingAccountForChannel(destChan, { requireCanPost: false, pool });
-    const { peer: targetPeer1 } = await resolveChannelForAccount(reader.client, reader.account, targetChan);
 
-    // Find optional standby poster for FloodWait handover
-    let standbyClient: TelegramClient | null = null;
-    let standbyPeer: Api.InputPeerChannel | null = null;
-    let standbyLabel = '';
+    // Discover posting-capable accounts for targetChan (primary + optional standby)
+    const posterRoutes: Array<{
+      phone: string;
+      client: TelegramClient;
+      peer: Api.InputPeerChannel;
+      label: string;
+    }> = [];
+
+    const checkAccountForTarget = async (acc: AccountRecord) => {
+      let c = pool.get(acc.phone);
+      if (!c) {
+        c = createTelegramClient(acc);
+        pool.set(acc.phone, c);
+      }
+      await ensureConnected(c);
+      const { peer, entity } = await resolveChannelForAccount(c, acc, targetChan);
+      if (inspectRightsFromEntity(entity).can_post) {
+        posterRoutes.push({
+          phone: acc.phone,
+          client: c,
+          peer,
+          label: accountDisplayName(acc),
+        });
+      }
+    };
+
+    try {
+      await checkAccountForTarget(reader.account);
+    } catch {
+      // reader may not have access to targetChan
+    }
+
     for (const acc of db.listAccountsRaw()) {
       if (acc.phone === reader.account.phone || acc.account_status === 'logged_out') continue;
       try {
-        const c = createTelegramClient(acc);
-        pool.set(acc.phone, c);
-        await ensureConnected(c);
-        const { peer, entity } = await resolveChannelForAccount(c, acc, targetChan);
-        if (inspectRightsFromEntity(entity).can_post) {
-          standbyClient = c;
-          standbyPeer = peer;
-          standbyLabel = accountDisplayName(acc);
-          break;
-        }
+        await checkAccountForTarget(acc);
+        if (posterRoutes.length >= 2) break;
       } catch {
         // skip
       }
     }
 
+    if (posterRoutes.length === 0) {
+      throw new Error(`No connected account has permission to post in "${targetChan.title}".`);
+    }
+
+    let activeRouteIdx = 0;
+    let indexedCount = 0;
     const { done: processedSet, cursor } = db.loadProgress(dstId, targetId);
     const seenAlbums = db.loadIndexedAlbums(dstId, targetId);
-
-    let activeClient = reader.client;
-    let activePeer = targetPeer1;
-    let activeLabel = accountDisplayName(reader.account);
-    let indexedCount = 0;
 
     jobManager.update({
       phase: 'Indexing Image List Channel',
@@ -148,20 +215,22 @@ export async function populateListChannelFromDestination(params: {
         db.setCursor(dstId, targetId, msg.id);
         continue;
       }
-      if (gid) seenAlbums.add(gid);
 
       const postLink = getPostDirectLink(reader.entity, dstId, msg.id);
       const orig = (msg.message || '').trim();
-      const newCaption = orig ? `${orig}\n\nView in Backup: ${postLink}` : `View in Backup: ${postLink}`;
+      const newCaption = buildTruncatedListCaption(orig, postLink);
 
-      const tempFile = path.join(TEMP_FOLDER, `list_img_${msg.id}.jpg`);
+      const ext = getImageTempExtension(msg);
+      const tempFile = path.join(TEMP_FOLDER, `list_img_${msg.id}${ext}`);
       let sent = false;
 
       while (!sent && !signal.aborted) {
+        const route = posterRoutes[activeRouteIdx];
         try {
           await ensureConnected(reader.client);
-          const buf = await reader.client.downloadMedia(msg, {});
-          if (!buf || !(buf instanceof Buffer) || buf.length === 0) {
+          if (fs.existsSync(tempFile)) fs.rmSync(tempFile, { force: true });
+          await reader.client.downloadMedia(msg, { outputFile: tempFile });
+          if (!fs.existsSync(tempFile) || fs.statSync(tempFile).size === 0) {
             db.upsertTransferRecord({
               source_id: dstId,
               dest_id: targetId,
@@ -173,11 +242,11 @@ export async function populateListChannelFromDestination(params: {
             db.setCursor(dstId, targetId, msg.id);
             break;
           }
-          fs.writeFileSync(tempFile, buf);
-          await ensureConnected(activeClient);
-          await activeClient.sendFile(activePeer, { file: tempFile, caption: newCaption });
+          await ensureConnected(route.client);
+          await route.client.sendFile(route.peer, { file: tempFile, caption: newCaption });
           sent = true;
           indexedCount++;
+          if (gid) seenAlbums.add(gid);
           processedSet.add(msg.id);
           db.upsertTransferRecord({
             source_id: dstId,
@@ -191,17 +260,19 @@ export async function populateListChannelFromDestination(params: {
           jobManager.update({
             overall_done: processedSet.size,
             relayed_count: indexedCount,
-            action: `[${activeLabel}] Indexed post #${msg.id} (${indexedCount} new)`,
+            action: `[${route.label}] Indexed post #${msg.id} (${indexedCount} new)`,
           });
           await jobManager.sleepWithAbort(1000 + Math.random() * 800, signal);
         } catch (err) {
+          if (signal.aborted) break;
           const waitSec = extractFloodSeconds(err);
           if (waitSec) {
-            if (standbyClient && standbyPeer && activeClient === reader.client && waitSec >= 15) {
-              jobManager.log('warn', `FloodWait ${waitSec}s — handing list indexing to ${standbyLabel}.`);
-              activeClient = standbyClient;
-              activePeer = standbyPeer;
-              activeLabel = standbyLabel;
+            if (posterRoutes.length > 1 && waitSec >= 15) {
+              activeRouteIdx = (activeRouteIdx + 1) % posterRoutes.length;
+              jobManager.log(
+                'warn',
+                `FloodWait ${waitSec}s — handing list indexing to ${posterRoutes[activeRouteIdx].label}.`
+              );
               continue;
             }
             await jobManager.sleepWithAbort((waitSec + 3) * 1000, signal, `List pacing (${waitSec}s)`);
@@ -225,10 +296,12 @@ export async function populateListChannelFromDestination(params: {
 
     return indexedCount;
   } finally {
-    for (const c of pool.values()) {
-      await c.disconnect().catch(() => {});
+    if (ownsPool) {
+      for (const c of pool.values()) {
+        await c.disconnect().catch(() => {});
+      }
+      cleanupTempDir();
     }
-    cleanupTempDir();
   }
 }
 
@@ -299,7 +372,80 @@ async function promoteOtherAccountsToCoAdmin(
       }
       await ensureConnected(altClient);
       const meAlt = (await altClient.getMe()) as Api.User;
-      const inputUser = await creatorClient.getInputEntity(meAlt.username ? `@${meAlt.username}` : meAlt.id);
+      let inputUser: Api.TypeInputPeer | Api.TypeInputUser | null = null;
+
+      if (meAlt.username) {
+        try {
+          inputUser = await creatorClient.getInputEntity(`@${meAlt.username}`);
+        } catch {
+          inputUser = null;
+        }
+      }
+
+      if (!inputUser) {
+        try {
+          inputUser = await creatorClient.getInputEntity(meAlt.id);
+        } catch {
+          // Try importing phone contact so creatorClient learns alt's accessHash
+          try {
+            const imported = await creatorClient.invoke(
+              new Api.contacts.ImportContacts({
+                contacts: [
+                  new Api.InputPhoneContact({
+                    clientId: BigInt(Date.now()) as unknown as Api.long,
+                    phone: alt.phone,
+                    firstName: meAlt.firstName || 'Backup',
+                    lastName: meAlt.lastName || 'CoAdmin',
+                  }),
+                ],
+              })
+            );
+            const foundUser = (imported.users || []).find(
+              (u): u is Api.User => u instanceof Api.User && String(u.id) === String(meAlt.id)
+            );
+            if (foundUser && foundUser.accessHash) {
+              inputUser = new Api.InputUser({
+                userId: foundUser.id,
+                accessHash: foundUser.accessHash,
+              });
+            }
+          } catch {
+            // Fall through to invite-link join below
+          }
+        }
+      }
+
+      // If still unresolved (no username & private phone), have alt join via invite link first
+      if (!inputUser) {
+        try {
+          const exported = await creatorClient.invoke(
+            new Api.messages.ExportChatInvite({ peer: channelEntity })
+          );
+          const link = (exported as { link?: string })?.link || '';
+          const hashMatch = link.match(/(?:\+|joinchat\/)([A-Za-z0-9_-]+)/);
+          if (hashMatch) {
+            await altClient.invoke(new Api.messages.ImportChatInvite({ hash: hashMatch[1] })).catch(() => {});
+            const participants = await creatorClient.getParticipants(channelEntity, { limit: 20 });
+            const matched = participants.find((u) => String(u.id) === String(meAlt.id));
+            if (matched && matched.accessHash) {
+              inputUser = new Api.InputUser({
+                userId: matched.id,
+                accessHash: matched.accessHash,
+              });
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!inputUser) {
+        jobManager.log(
+          'warn',
+          `Could not auto-promote ${accountDisplayName(alt)} in "${title}" (set a Telegram @username or add as contact to enable automatic Co-Admin promotion).`
+        );
+        continue;
+      }
 
       try {
         await creatorClient.invoke(
@@ -343,8 +489,13 @@ async function promoteOtherAccountsToCoAdmin(
         });
       }
       jobManager.log('info', `Promoted ${accountDisplayName(alt)} to Co-Admin in "${title}".`);
-    } catch {
-      // Non-fatal co-admin promotion note
+    } catch (err) {
+      jobManager.log(
+        'warn',
+        `Co-Admin promotion skipped for ${accountDisplayName(alt)} in "${title}": ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
     }
   }
 }
@@ -417,6 +568,7 @@ export async function runCreateImageListChannelJob(params: {
       strictPhotosOnly,
       resetProgress,
       signal,
+      pool,
     });
 
     return `Image List Channel "${listTitle}" updated with ${indexed} new image post(s).`;
@@ -451,6 +603,7 @@ export async function runPdfCatalogJob(params: {
 
     while (!signal.aborted) {
       try {
+        const prevOffset = scanOffset;
         const batch = await resolved.client.getMessages(resolved.peer, {
           offsetId: scanOffset,
           reverse: true,
@@ -458,8 +611,9 @@ export async function runPdfCatalogJob(params: {
         });
         if (!batch || batch.length === 0) break;
         for (const m of batch) {
+          const rawId = Number((m as { id?: number })?.id || 0);
+          if (rawId > scanOffset) scanOffset = rawId;
           if (!(m instanceof Api.Message)) continue;
-          scanOffset = m.id;
           if (m.groupedId && (m.message || '').trim()) {
             const gid = m.groupedId.toString();
             if (!albumCaptions.has(gid)) albumCaptions.set(gid, (m.message || '').trim());
@@ -468,11 +622,13 @@ export async function runPdfCatalogJob(params: {
             imageMsgs.push(m);
           }
         }
+        if (scanOffset <= prevOffset) break;
         jobManager.update({
           action: `Scanned up to Msg #${scanOffset.toLocaleString()} — found ${imageMsgs.length} image(s)`,
         });
         await jobManager.sleepWithAbort(50, signal);
       } catch (err) {
+        if (signal.aborted) break;
         const w = extractFloodSeconds(err);
         if (w) {
           await jobManager.sleepWithAbort((w + 2) * 1000, signal, `PDF scan pacing (${w}s)`);
@@ -482,15 +638,20 @@ export async function runPdfCatalogJob(params: {
       }
     }
 
+    if (signal.aborted) {
+      return 'PDF catalog generation stopped safely.';
+    }
+
     if (imageMsgs.length === 0) {
       return `No images were found in "${resolved.channel.title}".`;
     }
 
     const cleanTitle = resolved.channel.title.replace(/[^\w\s-]/g, '_').trim() || 'Channel';
-    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 15);
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
     const suffix = style === 'photobook' ? 'PhotoBook' : 'Catalog';
     const pdfFilename = `${cleanTitle}_${suffix}_${stamp}.pdf`;
     const pdfPath = path.join(PDF_DIR, pdfFilename);
+    const tempPdfPath = `${pdfPath}.tmp`;
 
     jobManager.update({
       phase: 'Building PDF Catalog',
@@ -501,100 +662,146 @@ export async function runPdfCatalogJob(params: {
 
     const margin = style === 'photobook' ? 20 : 36;
     const doc = new PDFDocument({ size: 'A4', margin, autoFirstPage: false });
-    const stream = fs.createWriteStream(pdfPath);
+    const unicodeFont = findUnicodeFontPath();
+    const regularFont = unicodeFont ? 'StudioUnicode' : 'Helvetica';
+    const boldFont = unicodeFont ? 'StudioUnicode' : 'Helvetica-Bold';
+    if (unicodeFont) {
+      try {
+        doc.registerFont('StudioUnicode', unicodeFont);
+      } catch {
+        // fallback to Helvetica
+      }
+    }
+
+    const stream = fs.createWriteStream(tempPdfPath);
     doc.pipe(stream);
 
     let included = 0;
+    let finalized = false;
 
-    for (let i = 0; i < imageMsgs.length; i++) {
-      if (signal.aborted) break;
-      const msg = imageMsgs[i];
-      jobManager.update({
-        overall_done: i + 1,
-        action: `Downloading & embedding image ${i + 1}/${imageMsgs.length} (Msg #${msg.id})`,
-      });
+    try {
+      for (let i = 0; i < imageMsgs.length; i++) {
+        if (signal.aborted) break;
+        const msg = imageMsgs[i];
+        jobManager.update({
+          overall_done: i + 1,
+          action: `Downloading & embedding image ${i + 1}/${imageMsgs.length} (Msg #${msg.id})`,
+        });
 
-      let buf: Buffer | null = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          const downloaded = await resolved.client.downloadMedia(msg, {});
-          if (downloaded instanceof Buffer && downloaded.length > 0) {
-            buf = downloaded;
+        let buf: Buffer | null = null;
+        for (let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
+          try {
+            const downloaded = await resolved.client.downloadMedia(msg, {});
+            if (downloaded instanceof Buffer && downloaded.length > 0) {
+              buf = downloaded;
+            }
+            break;
+          } catch (err) {
+            if (signal.aborted) break;
+            const w = extractFloodSeconds(err);
+            if (w) await jobManager.sleepWithAbort((w + 2) * 1000, signal, `PDF download wait (${w}s)`);
+            else break;
           }
-          break;
-        } catch (err) {
-          const w = extractFloodSeconds(err);
-          if (w) await jobManager.sleepWithAbort((w + 2) * 1000, signal, `PDF download wait (${w}s)`);
-          else break;
         }
-      }
 
-      if (!buf) continue;
-      // PDFKit natively embeds JPEG and PNG buffers; check magic headers to avoid crashes on WebP
-      const isJpeg = buf[0] === 0xff && buf[1] === 0xd8;
-      const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
-      if (!isJpeg && !isPng) continue;
+        if (!buf || signal.aborted) continue;
+        // PDFKit natively embeds JPEG and PNG buffers; check magic headers & validate before adding a page
+        const isJpeg = buf[0] === 0xff && buf[1] === 0xd8;
+        const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+        if (!isJpeg && !isPng) continue;
 
-      doc.addPage();
-      const pageW = doc.page.width - margin * 2;
-      const pageH = doc.page.height - margin * 2;
+        try {
+          (doc as unknown as { openImage: (src: Buffer) => unknown }).openImage(buf);
+        } catch {
+          continue;
+        }
 
-      if (style === 'catalog' && included === 0) {
-        doc
-          .font('Helvetica-Bold')
-          .fontSize(15)
-          .fillColor('#0F172A')
-          .text(`${resolved.channel.title} — Image Catalog`, { align: 'center' });
-        doc.moveDown(0.75);
-      }
+        doc.addPage();
+        const pageW = doc.page.width - margin * 2;
+        const pageH = doc.page.height - margin * 2;
 
-      const topY = doc.y;
-      const availH = style === 'catalog' ? Math.max(240, pageH - (topY - margin) - 140) : pageH;
+        if (style === 'catalog' && included === 0) {
+          doc
+            .font(boldFont)
+            .fontSize(15)
+            .fillColor('#0F172A')
+            .text(`${resolved.channel.title} — Image Catalog`, { align: 'center' });
+          doc.moveDown(0.75);
+        }
 
-      try {
+        const topY = doc.y;
+        const availH = style === 'catalog' ? Math.max(240, pageH - (topY - margin) - 140) : pageH;
+
         doc.image(buf, margin, topY, {
           fit: [pageW, availH],
           align: 'center',
           valign: 'center',
         });
-      } catch {
-        continue;
+
+        if (style === 'catalog') {
+          const postLink = getPostDirectLink(resolved.entity, chanId, msg.id);
+          let caption = (msg.message || '').trim();
+          if (!caption && msg.groupedId) {
+            caption = albumCaptions.get(msg.groupedId.toString()) || '';
+          }
+          if (caption.length > 320) caption = `${caption.slice(0, 317)}...`;
+
+          doc.y = topY + availH + 14;
+          if (caption) {
+            doc.font(regularFont).fontSize(10).fillColor('#334155').text(caption, { align: 'left' });
+            doc.moveDown(0.5);
+          }
+          doc
+            .font(boldFont)
+            .fontSize(10)
+            .fillColor('#0284C7')
+            .text(`Open Post #${msg.id} in Telegram`, { link: postLink, underline: true, align: 'center' });
+        }
+        included++;
       }
 
-      if (style === 'catalog') {
-        const postLink = getPostDirectLink(resolved.entity, chanId, msg.id);
-        let caption = (msg.message || '').trim();
-        if (!caption && msg.groupedId) {
-          caption = albumCaptions.get(msg.groupedId.toString()) || '';
-        }
-        if (caption.length > 320) caption = `${caption.slice(0, 317)}...`;
-
-        doc.y = topY + availH + 14;
-        if (caption) {
-          doc.font('Helvetica').fontSize(10).fillColor('#334155').text(caption, { align: 'left' });
-          doc.moveDown(0.5);
-        }
-        doc
-          .font('Helvetica-Bold')
-          .fontSize(10)
-          .fillColor('#0284C7')
-          .text(`Open Post #${msg.id} in Telegram`, { link: postLink, underline: true, align: 'center' });
+      if (signal.aborted) {
+        doc.end();
+        await new Promise<void>((resolve) => {
+          stream.on('finish', resolve);
+          stream.on('close', resolve);
+          stream.on('error', () => resolve());
+        });
+        if (fs.existsSync(tempPdfPath)) fs.rmSync(tempPdfPath, { force: true });
+        return 'PDF catalog generation stopped safely (partial file discarded).';
       }
-      included++;
+
+      if (included === 0) {
+        doc.addPage();
+        doc.font(regularFont).fontSize(12).text('No JPEG/PNG images could be embedded from this channel.');
+      }
+
+      doc.end();
+      await new Promise<void>((resolve, reject) => {
+        stream.on('finish', resolve);
+        stream.on('error', reject);
+      });
+      fs.renameSync(tempPdfPath, pdfPath);
+      finalized = true;
+
+      return `PDF ready: ${pdfFilename} (${included}/${imageMsgs.length} images embedded).`;
+    } finally {
+      if (!finalized) {
+        try {
+          doc.end();
+        } catch {
+          // ignore
+        }
+        try {
+          stream.destroy();
+        } catch {
+          // ignore
+        }
+        if (fs.existsSync(tempPdfPath)) {
+          fs.rmSync(tempPdfPath, { force: true });
+        }
+      }
     }
-
-    if (included === 0) {
-      doc.addPage();
-      doc.font('Helvetica').fontSize(12).text('No JPEG/PNG images could be embedded from this channel.');
-    }
-
-    doc.end();
-    await new Promise<void>((resolve, reject) => {
-      stream.on('finish', resolve);
-      stream.on('error', reject);
-    });
-
-    return `PDF ready: ${pdfFilename} (${included}/${imageMsgs.length} images embedded).`;
   } finally {
     for (const c of pool.values()) {
       await c.disconnect().catch(() => {});
@@ -614,6 +821,7 @@ export async function runChannelMultiplierJob(params: {
   const { sourceTarget, includeList, signal } = params;
   const count = Math.min(20, Math.max(1, Math.floor(params.count)));
   const pool = new Map<string, TelegramClient>();
+  let sourcePhotoPath: string | null = null;
 
   try {
     jobManager.update({
@@ -636,6 +844,35 @@ export async function runChannelMultiplierJob(params: {
     let step = 0;
     const createdTitles: string[] = [];
 
+    // Download source channel profile photo once (if present) so new backups inherit it
+    try {
+      const photoBuf = await resolved.client.downloadProfilePhoto(resolved.entity, { isBig: true });
+      if (photoBuf instanceof Buffer && photoBuf.length > 0) {
+        sourcePhotoPath = path.join(TEMP_FOLDER, `source_avatar_${Date.now()}.jpg`);
+        fs.writeFileSync(sourcePhotoPath, photoBuf);
+      }
+    } catch {
+      sourcePhotoPath = null;
+    }
+
+    const applyChannelPhoto = async (entity: Api.Channel) => {
+      if (!sourcePhotoPath || !fs.existsSync(sourcePhotoPath)) return;
+      try {
+        const uploaded = await resolved.client.uploadFile({
+          file: sourcePhotoPath as unknown as Parameters<TelegramClient['uploadFile']>[0]['file'],
+          workers: 1,
+        });
+        await resolved.client.invoke(
+          new Api.channels.EditPhoto({
+            channel: entity,
+            photo: new Api.InputChatUploadedPhoto({ file: uploaded }),
+          })
+        );
+      } catch {
+        // Non-fatal profile photo copy failure
+      }
+    };
+
     const ensureDestChannel = async (title: string, about: string): Promise<Api.Channel> => {
       const lower = title.trim().toLowerCase();
       const existingDb = existingDests.get(lower);
@@ -655,6 +892,7 @@ export async function runChannelMultiplierJob(params: {
         }
       }
       const created = await createBroadcastChannelSafe(resolved.client, title, about, signal);
+      await applyChannelPhoto(created);
       jobManager.log('success', `Created channel "${title}".`);
       return created;
     };
@@ -738,6 +976,9 @@ export async function runChannelMultiplierJob(params: {
 
     return `Configured ${createdTitles.length} backup channel(s) and linked all connected accounts as Co-Admin.`;
   } finally {
+    if (sourcePhotoPath && fs.existsSync(sourcePhotoPath)) {
+      fs.rmSync(sourcePhotoPath, { force: true });
+    }
     for (const c of pool.values()) {
       await c.disconnect().catch(() => {});
     }

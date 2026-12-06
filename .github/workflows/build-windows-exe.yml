@@ -29,11 +29,37 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run build:win
 
+      - name: Publish direct .exe downloads to GitHub Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "latest" }
+          $title = if ($env:GITHUB_REF_TYPE -eq "tag") { "MirrorGram $tag" } else { "MirrorGram (Latest Windows Build)" }
+          $files = @(Get-ChildItem -Path "release" -Filter "MirrorGram-*.exe" | ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { throw "No .exe files found in release/" }
+
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = 'Stop'
+
+          if ($releaseExists) {
+            gh release upload $tag $files --clobber
+            gh release edit $tag --title $title --latest
+          } else {
+            gh release create $tag $files `
+              --target "$env:GITHUB_SHA" `
+              --title $title `
+              --notes "Download **MirrorGram-Setup-1.0.0.exe** for one-click install with Windows Start Menu search, or **MirrorGram-Portable-1.0.0.exe** to run without installing." `
+              --latest
+          }
+
       - name: Upload Windows .exe installers
         uses: actions/upload-artifact@v4
         with:
-          name: Telegram-Studio-Windows-Installer
+          name: MirrorGram-Windows-Installer
           path: |
-            release/Telegram-Studio-Setup-*.exe
-            release/Telegram-Studio-Portable-*.exe
+            release/MirrorGram-Setup-*.exe
+            release/MirrorGram-Portable-*.exe
           if-no-files-found: error

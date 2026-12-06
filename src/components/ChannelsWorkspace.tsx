@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Search,
   Download,
@@ -79,6 +79,13 @@ export function ChannelsWorkspace({
 
   const jobBusy = snapshot.job.status === 'running' || snapshot.job.status === 'stopping';
 
+  useEffect(() => {
+    const stillExists = snapshot.accounts.some((a) => a.phone === importPhone);
+    if (!stillExists) {
+      setImportPhone(snapshot.accounts[0]?.phone || '');
+    }
+  }, [snapshot.accounts, importPhone]);
+
   const filteredChannels = snapshot.channels.filter((ch) => {
     if (filter === 'sources' && (ch.channel_type !== 'source' || ch.is_list)) return false;
     if (filter === 'active_dest' && (ch.channel_type !== 'destination' || ch.is_list || ch.is_completed === 1))
@@ -147,14 +154,16 @@ export function ChannelsWorkspace({
   };
 
   const handleOpenImport = async () => {
-    const defaultPhone = importPhone || snapshot.accounts[0]?.phone || '';
-    setImportPhone(defaultPhone);
+    const validPhone = snapshot.accounts.some((a) => a.phone === importPhone)
+      ? importPhone
+      : snapshot.accounts[0]?.phone || '';
+    setImportPhone(validPhone);
     setDialogs([]);
     setSelectedDialogs({});
     setDialogSearch('');
     setImportOpen(true);
-    if (defaultPhone) {
-      await loadDialogsFor(defaultPhone);
+    if (validPhone) {
+      await loadDialogsFor(validPhone);
     }
   };
 
@@ -321,16 +330,35 @@ export function ChannelsWorkspace({
     );
   });
 
-  const nonListSources = snapshot.channels.filter((c) => !c.is_list);
+  const nonListSources = useMemo(() => {
+    const map = new Map<
+      string,
+      { channel_id: string; title: string; roles: Array<'source' | 'destination'> }
+    >();
+    for (const c of snapshot.channels) {
+      if (c.is_list) continue;
+      const existing = map.get(c.channel_id);
+      if (!existing) {
+        map.set(c.channel_id, {
+          channel_id: c.channel_id,
+          title: c.title,
+          roles: [c.channel_type],
+        });
+      } else if (!existing.roles.includes(c.channel_type)) {
+        existing.roles.push(c.channel_type);
+      }
+    }
+    return Array.from(map.values());
+  }, [snapshot.channels]);
 
   return (
     <div className="space-y-6">
       {/* Main Channel Directory Card */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      <section className="bg-[#17212B] border border-[#232E3C] rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-[#232E3C] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Channel Directory & Tools</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <h2 className="text-base font-semibold text-[#F5F5F5]">Channel Directory & Tools</h2>
+            <p className="text-xs text-[#7F91A4] mt-0.5">
               Import source and destination channels, verify access hashes, pin photos, or spin up
               matching backup channels.
             </p>
@@ -340,7 +368,7 @@ export function ChannelsWorkspace({
               type="button"
               onClick={handleOpenImport}
               disabled={snapshot.accounts.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
               Import from Dialogs
@@ -349,7 +377,7 @@ export function ChannelsWorkspace({
               type="button"
               onClick={() => setManualOpen(true)}
               disabled={snapshot.accounts.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#E2EBF3] bg-[#202B36] hover:bg-[#283544] border border-[#2B3948] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <Plus className="w-3.5 h-3.5" />
               Add Manually
@@ -362,7 +390,7 @@ export function ChannelsWorkspace({
                 setMultOpen(true);
               }}
               disabled={jobBusy || snapshot.accounts.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#E2EBF3] bg-[#202B36] hover:bg-[#283544] border border-[#2B3948] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <CopyPlus className="w-3.5 h-3.5" />
               Auto-Create Backups
@@ -371,8 +399,8 @@ export function ChannelsWorkspace({
         </div>
 
         {/* Filter & Search Toolbar */}
-        <div className="px-6 py-3 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200/80">
+        <div className="px-6 py-3 bg-[#1E2A36]/50 border-b border-[#232E3C] flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex flex-wrap items-center gap-1 bg-[#0E1621] p-1 rounded-lg border border-[#232E3C]">
             {(
               [
                 ['all', `All (${counts.all})`],
@@ -388,8 +416,8 @@ export function ChannelsWorkspace({
                 onClick={() => setFilter(key)}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   filter === key
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#243447] text-[#6AB2F2]'
+                    : 'text-[#8E9FAD] hover:text-[#F5F5F5]'
                 }`}
               >
                 {label}
@@ -398,25 +426,25 @@ export function ChannelsWorkspace({
           </div>
 
           <div className="relative w-full sm:w-64">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-[#7F91A4] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search title, @username, or ID..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+              className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#0E1621] text-[#F5F5F5] placeholder:text-[#5B6E82] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
             />
           </div>
         </div>
 
         {filteredChannels.length === 0 ? (
           <div className="px-6 py-12 text-center">
-            <p className="text-sm text-slate-600">
+            <p className="text-sm text-[#A8B7C5]">
               {snapshot.channels.length === 0
                 ? 'No channels registered yet.'
                 : 'No channels match this filter.'}
             </p>
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-xs text-[#7F91A4] mt-1">
               {snapshot.channels.length === 0
                 ? 'Use Import from Dialogs to pick channels from a connected Telegram account, or Add Manually.'
                 : 'Try switching the filter tab or clearing your search query.'}
@@ -426,24 +454,24 @@ export function ChannelsWorkspace({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                <tr className="border-b border-[#232E3C] bg-[#1E2A36]/70 text-xs font-medium text-[#8E9FAD]">
                   <th className="py-3 px-6">Channel</th>
                   <th className="py-3 px-4">Role & Status</th>
                   <th className="py-3 px-4">Verified Accounts</th>
                   <th className="py-3 px-6 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-[#1E2A36] text-sm">
                 {filteredChannels.map((ch) => {
                   const rowKey = `${ch.channel_id}:${ch.channel_type}`;
                   const canPostCount = ch.access_summary.filter((a) => a.can_post).length;
                   const canReadCount = ch.access_summary.filter((a) => a.can_read).length;
 
                   return (
-                    <tr key={rowKey} className="hover:bg-slate-50/60 transition-colors">
+                    <tr key={rowKey} className="hover:bg-[#1E2A36]/60 transition-colors">
                       <td className="py-3.5 px-6">
-                        <div className="font-medium text-slate-900">{ch.title}</div>
-                        <div className="text-xs text-slate-500 mt-0.5">
+                        <div className="font-medium text-[#F5F5F5]">{ch.title}</div>
+                        <div className="text-xs text-[#7F91A4] mt-0.5">
                           <span className="font-mono tabular-nums">{ch.channel_id}</span>
                           {ch.username ? ` · @${ch.username}` : ''}
                           {ch.is_list ? ' · List Index' : ''}
@@ -453,10 +481,10 @@ export function ChannelsWorkspace({
                         <div
                           className={
                             ch.channel_type === 'source'
-                              ? 'font-medium text-sky-700'
+                              ? 'font-medium text-[#6AB2F2]'
                               : ch.is_completed === 1
-                                ? 'font-medium text-emerald-700'
-                                : 'font-medium text-slate-800'
+                                ? 'font-medium text-emerald-400'
+                                : 'font-medium text-[#E2EBF3]'
                           }
                         >
                           {ch.channel_type === 'source'
@@ -466,22 +494,22 @@ export function ChannelsWorkspace({
                               : 'Destination · Active'}
                         </div>
                         {ch.progress && (
-                          <div className="text-slate-500 font-mono tabular-nums mt-0.5">
+                          <div className="text-[#7F91A4] font-mono tabular-nums mt-0.5">
                             {ch.progress.completed_count.toLocaleString()} done · cursor #
                             {ch.progress.last_scanned_id}
                           </div>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-600">
+                      <td className="py-3.5 px-4 text-xs text-[#A8B7C5]">
                         {ch.access_summary.length === 0 ? (
-                          <span className="text-slate-400">Not verified yet</span>
+                          <span className="text-[#7F91A4]">Not verified yet</span>
                         ) : (
                           <div>
-                            <span className="font-mono tabular-nums text-slate-900">
+                            <span className="font-mono tabular-nums text-[#F5F5F5]">
                               {canReadCount}
                             </span>{' '}
                             read ·{' '}
-                            <span className="font-mono tabular-nums text-slate-900">
+                            <span className="font-mono tabular-nums text-[#F5F5F5]">
                               {canPostCount}
                             </span>{' '}
                             post
@@ -494,7 +522,7 @@ export function ChannelsWorkspace({
                             type="button"
                             onClick={() => handleToggleType(ch)}
                             disabled={busyKey === `toggle:${rowKey}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#E2EBF3] bg-[#202B36] border border-[#2B3948] hover:bg-[#283544] rounded-lg transition-colors whitespace-nowrap"
                             title="Switch between Source and Destination"
                           >
                             <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -504,7 +532,7 @@ export function ChannelsWorkspace({
                             type="button"
                             onClick={() => handleRepair(ch)}
                             disabled={busyKey === `repair:${rowKey}` || snapshot.accounts.length === 0}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#E2EBF3] bg-[#202B36] border border-[#2B3948] hover:bg-[#283544] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
                             title="Validate and repair entity access hash"
                           >
                             <Wrench className="w-3.5 h-3.5" />
@@ -518,7 +546,7 @@ export function ChannelsWorkspace({
                               setPinSilent(true);
                             }}
                             disabled={jobBusy || snapshot.accounts.length === 0}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#E2EBF3] bg-[#202B36] border border-[#2B3948] hover:bg-[#283544] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
                             title="Pin latest images in this channel"
                           >
                             <Pin className="w-3.5 h-3.5" />
@@ -529,7 +557,7 @@ export function ChannelsWorkspace({
                               type="button"
                               onClick={() => handleRemove(ch)}
                               disabled={busyKey === `remove:${rowKey}`}
-                              className="px-2.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors whitespace-nowrap"
+                              className="px-2.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-500 rounded-lg transition-colors whitespace-nowrap"
                             >
                               Confirm
                             </button>
@@ -537,7 +565,7 @@ export function ChannelsWorkspace({
                             <button
                               type="button"
                               onClick={() => setConfirmRemove(rowKey)}
-                              className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg transition-colors"
+                              className="p-1.5 text-[#7F91A4] hover:text-red-400 rounded-lg transition-colors"
                               title="Remove channel"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -555,61 +583,61 @@ export function ChannelsWorkspace({
       </section>
 
       {/* Uncertain Transfers Recovery Queue (Option 13) */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+      <section className="bg-[#17212B] border border-[#232E3C] rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-[#232E3C] flex items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
               <AlertTriangle
                 className={`w-4 h-4 ${
-                  snapshot.uncertain.length > 0 ? 'text-amber-600' : 'text-slate-400'
+                  snapshot.uncertain.length > 0 ? 'text-amber-400' : 'text-[#7F91A4]'
                 }`}
               />
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-[#F5F5F5]">
                 Uncertain Transfers Recovery Queue
               </h2>
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-[#7F91A4] mt-0.5">
               Messages paused due to network drops or ambiguous Telegram confirmation. Rewind and
               retry safely, or mark resolved if already delivered.
             </p>
           </div>
-          <span className="text-xs font-mono tabular-nums text-slate-600 whitespace-nowrap">
+          <span className="text-xs font-mono tabular-nums text-[#8E9FAD] whitespace-nowrap">
             {snapshot.uncertain.length} item(s)
           </span>
         </div>
 
         {snapshot.uncertain.length === 0 ? (
-          <div className="px-6 py-10 text-center text-sm text-slate-500">
+          <div className="px-6 py-10 text-center text-sm text-[#7F91A4]">
             No uncertain transfers waiting for recovery. Everything is clean.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                <tr className="border-b border-[#232E3C] bg-[#1E2A36]/70 text-xs font-medium text-[#8E9FAD]">
                   <th className="py-3 px-6">Backup Pair</th>
                   <th className="py-3 px-4">Message ID</th>
                   <th className="py-3 px-4">Reason</th>
                   <th className="py-3 px-6 text-right">Recovery Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-[#1E2A36] text-sm">
                 {snapshot.uncertain.map((item) => {
                   const key = `uncertain:${item.source_id}:${item.dest_id}:${item.msg_id}`;
                   return (
-                    <tr key={key} className="hover:bg-slate-50/60">
+                    <tr key={key} className="hover:bg-[#1E2A36]/60 transition-colors">
                       <td className="py-3.5 px-6">
-                        <div className="font-medium text-slate-900">
+                        <div className="font-medium text-[#F5F5F5]">
                           {item.source_title} → {item.dest_title}
                         </div>
-                        <div className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                        <div className="text-xs text-[#7F91A4] font-mono tabular-nums mt-0.5">
                           {new Date(item.timestamp * 1000).toLocaleString()}
                         </div>
                       </td>
-                      <td className="py-3.5 px-4 font-mono tabular-nums text-slate-800">
+                      <td className="py-3.5 px-4 font-mono tabular-nums text-[#E2EBF3]">
                         #{item.msg_id}
                       </td>
-                      <td className="py-3.5 px-4 text-xs text-amber-800 max-w-md">
+                      <td className="py-3.5 px-4 text-xs text-amber-400 max-w-md">
                         {item.detail || item.status}
                       </td>
                       <td className="py-3.5 px-6 text-right whitespace-nowrap">
@@ -625,7 +653,7 @@ export function ChannelsWorkspace({
                               )
                             }
                             disabled={busyKey === key}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#6AB2F2] bg-[#2B5278]/35 hover:bg-[#2B5278]/55 border border-[#3390EC]/30 rounded-lg transition-colors whitespace-nowrap"
                           >
                             <RotateCcw className="w-3.5 h-3.5" />
                             Retry & Rewind
@@ -641,7 +669,7 @@ export function ChannelsWorkspace({
                               )
                             }
                             disabled={busyKey === key}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#E2EBF3] bg-[#202B36] hover:bg-[#283544] border border-[#2B3948] rounded-lg transition-colors whitespace-nowrap"
                           >
                             <Check className="w-3.5 h-3.5" />
                             Mark Resolved
@@ -660,17 +688,17 @@ export function ChannelsWorkspace({
       {/* Modal 1: Import from Account Dialogs */}
       {importOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-[1px] p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-3xl max-h-[85vh] flex flex-col bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+          <div className="w-full max-w-3xl max-h-[85vh] flex flex-col bg-[#17212B] border border-[#232E3C] rounded-xl shadow-2xl shadow-black/50 overflow-hidden">
+            <div className="px-6 py-4 border-b border-[#232E3C] flex items-center justify-between gap-4">
               <div>
-                <h3 className="text-base font-semibold text-slate-900">
+                <h3 className="text-base font-semibold text-[#F5F5F5]">
                   Import Channels from Telegram Account
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-[#7F91A4] mt-0.5">
                   Pick channels from your live Telegram dialogs and assign each as Source or
                   Destination.
                 </p>
@@ -678,20 +706,20 @@ export function ChannelsWorkspace({
               <button
                 type="button"
                 onClick={() => setImportOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+                className="p-1.5 text-[#7F91A4] hover:text-[#F5F5F5] rounded-lg transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-3">
+            <div className="px-6 py-3 bg-[#1E2A36]/60 border-b border-[#232E3C] flex flex-wrap items-center gap-3">
               <select
                 value={importPhone}
                 onChange={(e) => {
                   setImportPhone(e.target.value);
                   loadDialogsFor(e.target.value);
                 }}
-                className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                className="px-3 py-1.5 text-xs bg-[#0E1621] text-[#F5F5F5] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
               >
                 {snapshot.accounts.map((acc) => (
                   <option key={acc.phone} value={acc.phone}>
@@ -701,24 +729,24 @@ export function ChannelsWorkspace({
               </select>
 
               <div className="relative flex-1 min-w-[200px]">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-[#7F91A4] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="search"
                   value={dialogSearch}
                   onChange={(e) => setDialogSearch(e.target.value)}
                   placeholder="Filter channels..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#0E1621] text-[#F5F5F5] placeholder:text-[#5B6E82] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
                 />
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+            <div className="flex-1 overflow-y-auto divide-y divide-[#1E2A36]">
               {dialogsLoading ? (
-                <div className="py-12 text-center text-sm text-slate-500">
+                <div className="py-12 text-center text-sm text-[#7F91A4]">
                   Loading channels from Telegram...
                 </div>
               ) : visibleDialogs.length === 0 ? (
-                <div className="py-12 text-center text-sm text-slate-500">
+                <div className="py-12 text-center text-sm text-[#7F91A4]">
                   No channels found for this account.
                 </div>
               ) : (
@@ -727,20 +755,20 @@ export function ChannelsWorkspace({
                   return (
                     <div
                       key={d.channel_id}
-                      className="px-6 py-3 flex items-center justify-between gap-4 hover:bg-slate-50/70"
+                      className="px-6 py-3 flex items-center justify-between gap-4 hover:bg-[#1E2A36]/60 transition-colors"
                     >
                       <label className="flex items-start gap-3 cursor-pointer flex-1 min-w-0">
                         <input
                           type="checkbox"
                           checked={Boolean(chosenRole)}
                           onChange={() => toggleDialogSelection(d)}
-                          className="mt-1 h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                          className="mt-1 h-4 w-4 rounded border-[#2B3948] bg-[#0E1621] accent-[#3390EC]"
                         />
                         <div className="min-w-0">
-                          <div className="text-sm font-medium text-slate-900 truncate">
+                          <div className="text-sm font-medium text-[#F5F5F5] truncate">
                             {d.title}
                           </div>
-                          <div className="text-xs text-slate-500 mt-0.5">
+                          <div className="text-xs text-[#7F91A4] mt-0.5">
                             <span className="font-mono tabular-nums">{d.channel_id}</span>
                             {d.username ? ` · @${d.username}` : ''}
                             {d.is_owner
@@ -767,7 +795,7 @@ export function ChannelsWorkspace({
                               [d.channel_id]: e.target.value as 'source' | 'destination',
                             }))
                           }
-                          className="px-2.5 py-1 text-xs bg-white border border-slate-300 rounded-lg shrink-0"
+                          className="px-2.5 py-1 text-xs bg-[#0E1621] text-[#F5F5F5] border border-[#2B3948] rounded-lg shrink-0 focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
                         >
                           <option value="source">Save as Source</option>
                           <option value="destination">Save as Destination</option>
@@ -779,15 +807,15 @@ export function ChannelsWorkspace({
               )}
             </div>
 
-            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
-              <span className="text-xs text-slate-600 font-mono tabular-nums">
+            <div className="px-6 py-4 border-t border-[#232E3C] bg-[#1E2A36]/60 flex items-center justify-between gap-3">
+              <span className="text-xs text-[#A8B7C5] font-mono tabular-nums">
                 {Object.keys(selectedDialogs).length} selected
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setImportOpen(false)}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  className="px-3.5 py-2 text-xs font-medium text-[#E2EBF3] bg-[#202B36] border border-[#2B3948] rounded-lg hover:bg-[#283544] transition-colors whitespace-nowrap shrink-0"
                 >
                   Cancel
                 </button>
@@ -795,7 +823,7 @@ export function ChannelsWorkspace({
                   type="button"
                   onClick={handleConfirmImport}
                   disabled={importing || Object.keys(selectedDialogs).length === 0}
-                  className="px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50"
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   {importing ? 'Importing...' : 'Import Selected'}
                 </button>
@@ -808,24 +836,24 @@ export function ChannelsWorkspace({
       {/* Modal 2: Add Channel Manually */}
       {manualOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-[1px] p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">Register Channel Manually</h3>
+          <div className="w-full max-w-md bg-[#17212B] border border-[#232E3C] rounded-xl shadow-2xl shadow-black/50 overflow-hidden">
+            <div className="px-6 py-4 border-b border-[#232E3C] flex items-center justify-between">
+              <h3 className="text-base font-semibold text-[#F5F5F5]">Register Channel Manually</h3>
               <button
                 type="button"
                 onClick={() => setManualOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+                className="p-1.5 text-[#7F91A4] hover:text-[#F5F5F5] rounded-lg transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleManualSubmit} className="p-6 space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label className="block text-xs font-medium text-[#A8B7C5] mb-1.5">
                   Channel @username, t.me link, or numeric ID
                 </label>
                 <input
@@ -834,17 +862,17 @@ export function ChannelsWorkspace({
                   onChange={(e) => setManualLocator(e.target.value)}
                   placeholder="@mychannel, https://t.me/mychannel, or -1001234567890"
                   required
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+                  className="w-full px-3 py-2 text-sm bg-[#0E1621] text-[#F5F5F5] placeholder:text-[#5B6E82] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label className="block text-xs font-medium text-[#A8B7C5] mb-1.5">
                   Channel Role
                 </label>
                 <select
                   value={manualType}
                   onChange={(e) => setManualType(e.target.value as 'source' | 'destination')}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+                  className="w-full px-3 py-2 text-sm bg-[#0E1621] text-[#F5F5F5] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
                 >
                   <option value="source">Source Channel (read from)</option>
                   <option value="destination">Destination Channel (backup to)</option>
@@ -854,14 +882,14 @@ export function ChannelsWorkspace({
                 <button
                   type="button"
                   onClick={() => setManualOpen(false)}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                  className="px-3.5 py-2 text-xs font-medium text-[#E2EBF3] bg-[#202B36] border border-[#2B3948] rounded-lg hover:bg-[#283544] transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={manualBusy}
-                  className="px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50"
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors disabled:opacity-50"
                 >
                   {manualBusy ? 'Resolving...' : 'Register Channel'}
                 </button>
@@ -874,36 +902,38 @@ export function ChannelsWorkspace({
       {/* Modal 3: Auto-Create Backup Channels Multiplier (Option 17) */}
       {multOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-[1px] p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">
+          <div className="w-full max-w-lg bg-[#17212B] border border-[#232E3C] rounded-xl shadow-2xl shadow-black/50 overflow-hidden">
+            <div className="px-6 py-4 border-b border-[#232E3C] flex items-center justify-between">
+              <h3 className="text-base font-semibold text-[#F5F5F5]">
                 Auto-Create Backup Channels
               </h3>
               <button
                 type="button"
                 onClick={() => setMultOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+                className="p-1.5 text-[#7F91A4] hover:text-[#F5F5F5] rounded-lg transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleMultiplierSubmit} className="p-6 space-y-4">
-              <p className="text-xs text-slate-600 leading-relaxed">
+              <p className="text-xs text-[#A8B7C5] leading-relaxed">
                 Automatically creates numbered destination channels matching your source title,
                 copies the channel profile photo, promotes your other accounts as co-admins, and
                 reuses existing channels if they already exist.
               </p>
 
-              <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200/80">
+              <div className="inline-flex items-center gap-1 bg-[#0E1621] p-1 rounded-lg border border-[#232E3C]">
                 <button
                   type="button"
                   onClick={() => setMultMode('saved')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md ${
-                    multMode === 'saved' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                    multMode === 'saved'
+                      ? 'bg-[#243447] text-[#6AB2F2]'
+                      : 'text-[#8E9FAD] hover:text-[#F5F5F5]'
                   }`}
                 >
                   Saved Channel
@@ -911,8 +941,10 @@ export function ChannelsWorkspace({
                 <button
                   type="button"
                   onClick={() => setMultMode('outside')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md ${
-                    multMode === 'outside' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                    multMode === 'outside'
+                      ? 'bg-[#243447] text-[#6AB2F2]'
+                      : 'text-[#8E9FAD] hover:text-[#F5F5F5]'
                   }`}
                 >
                   Outside Link / ID
@@ -921,16 +953,16 @@ export function ChannelsWorkspace({
 
               {multMode === 'saved' ? (
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-[#A8B7C5] mb-1.5">
                     Reference Source Channel
                   </label>
                   <select
                     value={multSavedId}
                     onChange={(e) => setMultSavedId(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-[#0E1621] text-[#F5F5F5] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
                   >
                     {nonListSources.map((ch) => (
-                      <option key={`${ch.channel_id}:${ch.channel_type}`} value={ch.channel_id}>
+                      <option key={ch.channel_id} value={ch.channel_id}>
                         {ch.title} ({ch.channel_id})
                       </option>
                     ))}
@@ -938,7 +970,7 @@ export function ChannelsWorkspace({
                 </div>
               ) : (
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-[#A8B7C5] mb-1.5">
                     Outside Channel @username, t.me link, or ID
                   </label>
                   <input
@@ -946,13 +978,13 @@ export function ChannelsWorkspace({
                     value={multOutside}
                     onChange={(e) => setMultOutside(e.target.value)}
                     placeholder="@sourcechannel or -100..."
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-[#0E1621] text-[#F5F5F5] placeholder:text-[#5B6E82] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
                   />
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label className="block text-xs font-medium text-[#A8B7C5] mb-1.5">
                   Number of Backup Copies (1–20)
                 </label>
                 <input
@@ -961,31 +993,31 @@ export function ChannelsWorkspace({
                   max={20}
                   value={multCount}
                   onChange={(e) => setMultCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
-                  className="w-32 px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                  className="w-32 px-3 py-2 text-sm font-mono tabular-nums bg-[#0E1621] text-[#F5F5F5] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
                 />
               </div>
 
               <div className="space-y-2">
-                <label className="block text-xs font-medium text-slate-700">Creation Style</label>
-                <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                <label className="block text-xs font-medium text-[#A8B7C5]">Creation Style</label>
+                <label className="flex items-start gap-2.5 text-xs text-[#A8B7C5] cursor-pointer">
                   <input
                     type="radio"
                     checked={!multIncludeList}
                     onChange={() => setMultIncludeList(false)}
-                    className="mt-0.5 text-sky-600"
+                    className="mt-0.5 border-[#2B3948] bg-[#0E1621] accent-[#3390EC]"
                   />
                   <span>Destination Channel Only (one backup channel per copy)</span>
                 </label>
-                <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                <label className="flex items-start gap-2.5 text-xs text-[#A8B7C5] cursor-pointer">
                   <input
                     type="radio"
                     checked={multIncludeList}
                     onChange={() => setMultIncludeList(true)}
-                    className="mt-0.5 text-sky-600"
+                    className="mt-0.5 border-[#2B3948] bg-[#0E1621] accent-[#3390EC]"
                   />
                   <span>
                     Destination + Matching Image List Channel (creates both backup and{' '}
-                    <span className="font-mono">&lt;Title&gt; list</span>)
+                    <span className="font-mono text-[#F5F5F5]">&lt;Title&gt; list</span>)
                   </span>
                 </label>
               </div>
@@ -994,14 +1026,14 @@ export function ChannelsWorkspace({
                 <button
                   type="button"
                   onClick={() => setMultOpen(false)}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                  className="px-3.5 py-2 text-xs font-medium text-[#E2EBF3] bg-[#202B36] border border-[#2B3948] rounded-lg hover:bg-[#283544] transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={multBusy}
-                  className="px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50"
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors disabled:opacity-50"
                 >
                   {multBusy ? 'Starting...' : 'Create Backup Channels'}
                 </button>
@@ -1014,27 +1046,27 @@ export function ChannelsWorkspace({
       {/* Modal 4: Pin Images (Option 9) */}
       {pinChannel && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-[1px] p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">Pin Images in Channel</h3>
+          <div className="w-full max-w-md bg-[#17212B] border border-[#232E3C] rounded-xl shadow-2xl shadow-black/50 overflow-hidden">
+            <div className="px-6 py-4 border-b border-[#232E3C] flex items-center justify-between">
+              <h3 className="text-base font-semibold text-[#F5F5F5]">Pin Images in Channel</h3>
               <button
                 type="button"
                 onClick={() => setPinChannel(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+                className="p-1.5 text-[#7F91A4] hover:text-[#F5F5F5] rounded-lg transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handlePinSubmit} className="p-6 space-y-4">
-              <p className="text-xs text-slate-600">
-                Channel: <span className="font-medium text-slate-900">{pinChannel.title}</span>
+              <p className="text-xs text-[#A8B7C5]">
+                Channel: <span className="font-medium text-[#F5F5F5]">{pinChannel.title}</span>
               </p>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label className="block text-xs font-medium text-[#A8B7C5] mb-1.5">
                   Maximum Images to Pin (1–200)
                 </label>
                 <input
@@ -1043,15 +1075,15 @@ export function ChannelsWorkspace({
                   max={200}
                   value={pinLimit}
                   onChange={(e) => setPinLimit(Math.max(1, Math.min(200, Number(e.target.value) || 1)))}
-                  className="w-32 px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                  className="w-32 px-3 py-2 text-sm font-mono tabular-nums bg-[#0E1621] text-[#F5F5F5] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
                 />
               </div>
-              <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+              <label className="flex items-center gap-2.5 text-xs text-[#A8B7C5] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={pinSilent}
                   onChange={(e) => setPinSilent(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-sky-600"
+                  className="h-4 w-4 rounded border-[#2B3948] bg-[#0E1621] accent-[#3390EC]"
                 />
                 <span>Pin silently (do not notify channel subscribers)</span>
               </label>
@@ -1059,14 +1091,14 @@ export function ChannelsWorkspace({
                 <button
                   type="button"
                   onClick={() => setPinChannel(null)}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                  className="px-3.5 py-2 text-xs font-medium text-[#E2EBF3] bg-[#202B36] border border-[#2B3948] rounded-lg hover:bg-[#283544] transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={pinBusy}
-                  className="px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50"
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors disabled:opacity-50"
                 >
                   {pinBusy ? 'Starting...' : 'Start Pinning'}
                 </button>

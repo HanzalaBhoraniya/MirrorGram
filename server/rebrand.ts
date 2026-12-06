@@ -101,25 +101,34 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function hasRebrandChanges(rawText: string | null | undefined, rules?: RebrandRules): boolean {
+export function hasRebrandChanges(
+  rawText: string | null | undefined,
+  rules?: RebrandRules,
+  isMedia = true
+): boolean {
   const r = rules || loadRebrandRules();
   if (!r.enabled) return false;
   const text = rawText || '';
-  if ((r.custom_footer || '').trim()) return true;
-  if (r.strip_all_unlisted_links && /https?:\/\/\S+/i.test(text)) return true;
-  for (const oldU of Object.keys(r.username_replacements || {})) {
-    if (oldU && new RegExp(escapeRegExp(oldU), 'i').test(text)) return true;
-  }
-  for (const oldL of Object.keys(r.link_replacements || {})) {
-    if (oldL && new RegExp(escapeRegExp(oldL), 'i').test(text)) return true;
-  }
-  return false;
+  if (!text.trim()) return false;
+  const maxLen = isMedia ? 1024 : 4096;
+  const rewritten = applyRebrandCaption(text, r, false, maxLen);
+  return rewritten !== text;
+}
+
+function normalizeUrlForAllowlist(url: string): string {
+  return url
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/\/+$/, '');
 }
 
 export function applyRebrandCaption(
   rawText: string | null | undefined,
   rules?: RebrandRules,
-  forceApply = false
+  forceApply = false,
+  maxLength = 1024
 ): string {
   const r = rules || loadRebrandRules();
   const base = rawText || '';
@@ -141,10 +150,11 @@ export function applyRebrandCaption(
     const allowedTargets = new Set(
       Object.values(r.link_replacements || {})
         .filter(Boolean)
-        .map((s) => s.toLowerCase())
+        .map(normalizeUrlForAllowlist)
     );
-    formatted = formatted.replace(/https?:\/\/[^\s<>'"]+/gi, (match) =>
-      allowedTargets.has(match.toLowerCase()) ? match : ''
+    const linkPattern = /(?:https?:\/\/[^\s<>'"]+|(?:www\.)?(?:t|telegram)\.me\/[^\s<>'"]+)/gi;
+    formatted = formatted.replace(linkPattern, (match) =>
+      allowedTargets.has(normalizeUrlForAllowlist(match)) ? match : ''
     );
   }
 
@@ -154,6 +164,7 @@ export function applyRebrandCaption(
         /^[ \t]*(?:join|link|channel|telegram|sponsored|official)[ \t]*(?:our|by)?[ \t]*(?:group|channel)?[ \t]*:[ \t]*$/gim,
         ''
       )
+      .replace(/[ \t]+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   }
@@ -163,13 +174,13 @@ export function applyRebrandCaption(
     formatted = formatted ? `${formatted}\n\n${footer}` : footer;
   }
 
-  // Enforce Telegram's 1,024-character media caption limit
-  if (formatted.length > 1024) {
-    if (footer) {
-      const maxBody = Math.max(50, 1024 - footer.length - 5);
+  // Enforce Telegram's character limit (1,024 for media captions, 4,096 for text posts)
+  if (formatted.length > maxLength) {
+    if (footer && footer.length + 8 < maxLength) {
+      const maxBody = Math.max(20, maxLength - footer.length - 5);
       formatted = `${formatted.slice(0, maxBody).trimEnd()}...\n\n${footer}`;
     } else {
-      formatted = `${formatted.slice(0, 1021).trimEnd()}...`;
+      formatted = `${formatted.slice(0, Math.max(1, maxLength - 3)).trimEnd()}...`;
     }
   }
 

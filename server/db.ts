@@ -261,7 +261,7 @@ class TeleManagerDatabase {
 
   public createSafetyBackup(label = 'manual'): DbBackupFile {
     ensureWorkspaceDirs();
-    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 15);
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
     const filename = `tele_manager_${label}_${stamp}.db`;
     const target = path.join(DB_BACKUP_DIR, filename);
     fs.copyFileSync(DB_PATH, target);
@@ -278,7 +278,7 @@ class TeleManagerDatabase {
 
     const stat = fs.statSync(target);
     appendDiagnosticLog('INFO', 'db_safety_backup_created', { filename, size_bytes: stat.size });
-    return { filename, size_bytes: stat.size, created_at: stat.mtimeMs };
+    return { filename, size_bytes: stat.size, created_at: Math.floor(stat.mtimeMs / 1000) };
   }
 
   public listBackups(): DbBackupFile[] {
@@ -288,7 +288,7 @@ class TeleManagerDatabase {
       .filter((f) => f.endsWith('.db'))
       .map((filename) => {
         const st = fs.statSync(path.join(DB_BACKUP_DIR, filename));
-        return { filename, size_bytes: st.size, created_at: st.mtimeMs };
+        return { filename, size_bytes: st.size, created_at: Math.floor(st.mtimeMs / 1000) };
       })
       .sort((a, b) => b.created_at - a.created_at);
   }
@@ -764,8 +764,72 @@ class TeleManagerDatabase {
       accessByKey.set(key, list);
     }
 
+    const destCursorRows = this.db
+      .prepare(
+        `SELECT dest_id, MAX(last_scanned_id) AS last_scanned_id, MAX(last_verified_id) AS last_verified_id
+         FROM cursors GROUP BY dest_id`
+      )
+      .all() as unknown as Array<{ dest_id: number; last_scanned_id: number; last_verified_id: number | null }>;
+    const srcCursorRows = this.db
+      .prepare(
+        `SELECT source_id, MAX(last_scanned_id) AS last_scanned_id, MAX(last_verified_id) AS last_verified_id
+         FROM cursors GROUP BY source_id`
+      )
+      .all() as unknown as Array<{ source_id: number; last_scanned_id: number; last_verified_id: number | null }>;
+
+    const destTallyRows = this.db
+      .prepare(
+        `SELECT dest_id,
+                SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_count,
+                SUM(CASE WHEN status = 'completed' AND (method = 'relay' OR method LIKE '%relay%') THEN 1 ELSE 0 END) AS relayed_count,
+                SUM(CASE WHEN status = 'uncertain' THEN 1 ELSE 0 END) AS uncertain_count,
+                SUM(CASE WHEN status LIKE 'skipped_%' THEN 1 ELSE 0 END) AS skipped_count
+         FROM transfer_history GROUP BY dest_id`
+      )
+      .all() as unknown as Array<{
+      dest_id: number;
+      completed_count: number;
+      relayed_count: number;
+      uncertain_count: number;
+      skipped_count: number;
+    }>;
+    const srcTallyRows = this.db
+      .prepare(
+        `SELECT source_id,
+                SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_count,
+                SUM(CASE WHEN status = 'completed' AND (method = 'relay' OR method LIKE '%relay%') THEN 1 ELSE 0 END) AS relayed_count,
+                SUM(CASE WHEN status = 'uncertain' THEN 1 ELSE 0 END) AS uncertain_count,
+                SUM(CASE WHEN status LIKE 'skipped_%' THEN 1 ELSE 0 END) AS skipped_count
+         FROM transfer_history GROUP BY source_id`
+      )
+      .all() as unknown as Array<{
+      source_id: number;
+      completed_count: number;
+      relayed_count: number;
+      uncertain_count: number;
+      skipped_count: number;
+    }>;
+
+    const destCursorMap = new Map(destCursorRows.map((r) => [r.dest_id, r]));
+    const srcCursorMap = new Map(srcCursorRows.map((r) => [r.source_id, r]));
+    const destTallyMap = new Map(destTallyRows.map((r) => [r.dest_id, r]));
+    const srcTallyMap = new Map(srcTallyRows.map((r) => [r.source_id, r]));
+
     return channels.map((c) => {
       const key = `${c.channel_id}:${c.channel_type}`;
+      const cur = c.channel_type === 'destination' ? destCursorMap.get(c.channel_id) : srcCursorMap.get(c.channel_id);
+      const tally = c.channel_type === 'destination' ? destTallyMap.get(c.channel_id) : srcTallyMap.get(c.channel_id);
+      const progress =
+        cur || tally
+          ? {
+              last_scanned_id: Number(cur?.last_scanned_id || 0),
+              last_verified_id: cur?.last_verified_id != null ? Number(cur.last_verified_id) : null,
+              completed_count: Number(tally?.completed_count || 0),
+              relayed_count: Number(tally?.relayed_count || 0),
+              uncertain_count: Number(tally?.uncertain_count || 0),
+              skipped_count: Number(tally?.skipped_count || 0),
+            }
+          : undefined;
       return {
         channel_id: String(c.channel_id),
         title: c.title,
@@ -778,6 +842,7 @@ class TeleManagerDatabase {
         updated_at: c.updated_at,
         is_list: isListChannelTitle(c.title),
         access_summary: accessByKey.get(key) || [],
+        progress,
       };
     });
   }
@@ -1006,7 +1071,7 @@ class TeleManagerDatabase {
       .all(destChannelId) as Array<{ dest_id: number }>;
     for (const r of cursorRows) {
       const ch = this.getChannel(r.dest_id, 'destination');
-      if (ch && ch.title.toLowerCase().includes('list')) return ch;
+      if (ch && isListChannelTitle(ch.title)) return ch;
     }
     const expected = `${destTitle.trim()} list`.toLowerCase();
     for (const ch of this.listChannelsRaw('destination')) {

@@ -1,6 +1,6 @@
-appId: com.telegramstudio.app
-productName: Telegram Studio
-copyright: Copyright © 2026 Telegram Studio
+appId: com.mirrorgram.app
+productName: MirrorGram
+copyright: Copyright © 2026 MirrorGram
 directories:
   output: release
   buildResources: build
@@ -37,9 +37,9 @@ nsis:
   perMachine: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Telegram Studio
+  shortcutName: MirrorGram
   runAfterFinish: true
-  artifactName: Telegram-Studio-Setup-${version}.exe
+  artifactName: MirrorGram-Setup-${version}.exe
 
 portable:
-  artifactName: Telegram-Studio-Portable-${version}.exe
+  artifactName: MirrorGram-Portable-${version}.exe

@@ -33,7 +33,6 @@ import {
   applyRebrandCaption,
   loadRebrandRules,
   resolveThumbnailPath,
-  sanitizeCaption,
   saveRebrandRules,
 } from './server/rebrand.ts';
 import {
@@ -52,6 +51,49 @@ ensureWorkspaceDirs();
 
 const app = express();
 app.use(express.json({ limit: '2mb' }));
+
+function isSameHostOrigin(originHeader: string | undefined, hostHeader: string | undefined): boolean {
+  if (!originHeader || !hostHeader) return true;
+  try {
+    const originHost = new URL(originHeader).host.toLowerCase();
+    const expectedHosts = hostHeader
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
+    return expectedHosts.includes(originHost);
+  } catch {
+    return false;
+  }
+}
+
+// Same-origin CSRF guard for local API mutations and sensitive exports
+app.use('/api', (req, res, next) => {
+  const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+  const isSensitiveExport =
+    req.method.toUpperCase() === 'GET' &&
+    (req.path === '/database/export' ||
+      req.path.startsWith('/database/backups/') ||
+      req.path === '/logs/download');
+
+  if (!isMutation && !isSensitiveExport) {
+    next();
+    return;
+  }
+
+  const expectedHost = (req.get('x-forwarded-host') || req.get('host') || '').trim();
+  const origin = req.get('origin');
+  const referer = req.get('referer');
+
+  if (origin && !isSameHostOrigin(origin, expectedHost)) {
+    res.status(403).json({ error: 'Cross-origin request blocked.' });
+    return;
+  }
+  if (!origin && referer && !isSameHostOrigin(referer, expectedHost)) {
+    res.status(403).json({ error: 'Cross-origin request blocked.' });
+    return;
+  }
+  next();
+});
 
 const uploadDb = multer({
   dest: TEMP_FOLDER,
@@ -498,8 +540,7 @@ app.put('/api/rebrand', (req, res) => {
 app.post('/api/rebrand/preview', (req, res) => {
   const sample = String(req.body?.sample || '');
   const rules = (req.body?.rules as RebrandRules | undefined) || loadRebrandRules();
-  const sanitized = sanitizeCaption(sample);
-  const output = applyRebrandCaption(sanitized, rules, true);
+  const output = applyRebrandCaption(sample, rules, true, 1024);
   res.json({ ok: true, output, length: output.length });
 });
 
@@ -511,10 +552,17 @@ app.post('/api/rebrand/thumbnail', uploadThumb.single('thumbnail'), (req, res) =
   }
   try {
     const buf = fs.readFileSync(file.path);
-    const isJpeg = buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8;
-    const isPng = buf.length > 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
-    if (!isJpeg && !isPng) {
-      res.status(400).json({ error: 'Please upload a valid JPEG or PNG cover image.' });
+    const isJpeg = buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    if (!isJpeg) {
+      res.status(400).json({
+        error: 'Telegram video covers must be JPEG images. Upload a .jpg file or use the studio uploader to convert PNG automatically.',
+      });
+      return;
+    }
+    if (buf.length > 512 * 1024) {
+      res.status(400).json({
+        error: 'Cover thumbnail is too large. Please keep JPEG covers under 512 KB (ideally under 200 KB for Telegram).',
+      });
       return;
     }
     fs.copyFileSync(file.path, DEFAULT_THUMBNAIL_PATH);
@@ -611,6 +659,11 @@ app.get('/api/logs/download', (_req, res) => {
   res.download(LOG_PATH, 'backup.log');
 });
 
+// Return JSON 404 for unknown /api routes instead of falling through to SPA HTML
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'API route not found.' });
+});
+
 // Error handler returning clean JSON messages
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   const msg = err instanceof Error ? err.message : String(err || 'Internal server error');
@@ -625,7 +678,16 @@ async function startServer() {
   cleanupTempDir();
 
   const httpServer = http.createServer(app);
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+  const wss = new WebSocketServer({
+    server: httpServer,
+    path: '/ws',
+    verifyClient: (info: { origin: string; secure: boolean; req: http.IncomingMessage }) => {
+      const origin = info.origin || info.req.headers.origin;
+      const expectedHost =
+        String(info.req.headers['x-forwarded-host'] || info.req.headers.host || '').trim();
+      return isSameHostOrigin(typeof origin === 'string' ? origin : undefined, expectedHost);
+    },
+  });
 
   wss.on('connection', (ws) => {
     if (ws.readyState === WebSocket.OPEN) {
@@ -661,19 +723,34 @@ async function startServer() {
 
   const rawPort = process.env.PORT !== undefined ? Number(process.env.PORT) : 3000;
   const PORT = Number.isFinite(rawPort) && rawPort >= 0 ? rawPort : 3000;
-  const HOST = process.env.HOST || '0.0.0.0';
+  const HOST = process.env.HOST || (process.env.APP_URL ? '0.0.0.0' : '127.0.0.1');
 
   httpServer.listen(PORT, HOST, () => {
     const addr = httpServer.address();
     const actualPort = typeof addr === 'object' && addr ? addr.port : PORT;
     console.log(`TELEGRAM_STUDIO_READY:${JSON.stringify({ port: actualPort, host: HOST })}`);
-    console.log(`Telegram Backup & Channel Studio running on http://localhost:${actualPort}`);
+    console.log(`MirrorGram running on http://localhost:${actualPort}`);
   });
 
+  let shuttingDown = false;
   const shutdown = () => {
-    cleanupTempDir();
-    wss.close();
-    httpServer.close(() => process.exit(0));
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const wasRunning = jobManager.isRunning();
+    if (wasRunning) {
+      jobManager.requestStop();
+    }
+    const finalize = () => {
+      cleanupTempDir();
+      wss.close();
+      httpServer.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 1500).unref();
+    };
+    if (wasRunning) {
+      setTimeout(finalize, 1000).unref();
+    } else {
+      finalize();
+    }
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);

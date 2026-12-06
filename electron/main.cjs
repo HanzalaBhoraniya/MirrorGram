@@ -1,10 +1,15 @@
 const { app, BrowserWindow, Menu, dialog, shell, utilityProcess } = require('electron');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 
 let mainWindow = null;
 let serverProc = null;
 let activeDataDir = '';
+let activeDistDir = '';
+let activePort = 0;
+let isQuitting = false;
+let gracefulExitStarted = false;
 
 function isWritableDir(dirPath) {
   try {
@@ -21,7 +26,7 @@ function isWritableDir(dirPath) {
 /**
  * Storage location strategy:
  * - Portable .exe: stores TelegramBackup/ right next to the .exe if writable.
- * - Installed Start Menu app (or read-only folder): stores in AppData\Roaming\Telegram Studio\TelegramBackup
+ * - Installed Start Menu app (or read-only folder): stores in AppData\Roaming\MirrorGram\TelegramBackup
  *   so updates never overwrite user data and no admin permissions are required.
  */
 function resolveDataDirectory() {
@@ -134,8 +139,79 @@ function startLocalBackend(dataDir, distDir) {
         settled = true;
         clearTimeout(timer);
         reject(new Error(`Local server exited early (code ${code}).\n${stderrBuf.slice(-500)}`));
+        return;
+      }
+      if (!isQuitting && serverProc === child) {
+        serverProc = null;
+        activePort = 0;
+        void handleUnexpectedBackendExit(code, stderrBuf.slice(-400));
       }
     });
+  });
+}
+
+async function handleUnexpectedBackendExit(code, stderrTail) {
+  if (isQuitting) return;
+  const result = await dialog.showMessageBox(mainWindow || undefined, {
+    type: 'error',
+    title: 'Local Server Stopped Unexpectedly',
+    message: `The local MirrorGram engine stopped (exit code ${code ?? 'unknown'}).`,
+    detail: stderrTail || 'You can restart the local engine without losing saved data.',
+    buttons: ['Restart Engine', 'Quit'],
+    defaultId: 0,
+    cancelId: 1,
+  });
+
+  if (result.response === 0 && !isQuitting) {
+    try {
+      const port = await startLocalBackend(activeDataDir, activeDistDir);
+      activePort = port;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.loadURL(`http://127.0.0.1:${port}`);
+      } else {
+        createMainWindow(port);
+      }
+    } catch (err) {
+      dialog.showErrorBox(
+        'Failed to Restart Local Engine',
+        err instanceof Error ? err.message : String(err)
+      );
+      isQuitting = true;
+      app.quit();
+    }
+  } else {
+    isQuitting = true;
+    app.quit();
+  }
+}
+
+function requestGracefulJobStop(port) {
+  return new Promise((resolve) => {
+    if (!port) {
+      resolve();
+      return;
+    }
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: '/api/jobs/stop',
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': 2 },
+        timeout: 800,
+      },
+      (res) => {
+        res.resume();
+        res.on('end', () => resolve());
+      }
+    );
+    req.on('error', () => resolve());
+    req.on('timeout', () => {
+      req.destroy();
+      resolve();
+    });
+    req.write('{}');
+    req.end();
   });
 }
 
@@ -192,8 +268,8 @@ function createMainWindow(port) {
     height: 860,
     minWidth: 960,
     minHeight: 640,
-    title: 'Telegram Backup & Channel Studio',
-    backgroundColor: '#F8FAFC',
+    title: 'MirrorGram',
+    backgroundColor: '#0E1621',
     icon: resolveIconPath(),
     autoHideMenuBar: false,
     webPreferences: {
@@ -242,13 +318,14 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(async () => {
     try {
       activeDataDir = resolveDataDirectory();
-      const distDir = resolveDistDirectory();
+      activeDistDir = resolveDistDirectory();
       buildAppMenu();
-      const port = await startLocalBackend(activeDataDir, distDir);
+      const port = await startLocalBackend(activeDataDir, activeDistDir);
+      activePort = port;
       createMainWindow(port);
     } catch (err) {
       dialog.showErrorBox(
-        'Telegram Studio Failed to Start',
+        'MirrorGram Failed to Start',
         err instanceof Error ? err.message : String(err)
       );
       app.quit();
@@ -259,14 +336,26 @@ if (!gotSingleInstanceLock) {
     app.quit();
   });
 
-  app.on('before-quit', () => {
-    if (serverProc) {
-      try {
-        serverProc.kill();
-      } catch {
-        // ignore
-      }
+  app.on('before-quit', (event) => {
+    isQuitting = true;
+    if (serverProc && !gracefulExitStarted) {
+      gracefulExitStarted = true;
+      event.preventDefault();
+      const portToStop = activePort;
+      const procToKill = serverProc;
       serverProc = null;
+      activePort = 0;
+
+      void requestGracefulJobStop(portToStop)
+        .then(() => new Promise((r) => setTimeout(r, 400)))
+        .finally(() => {
+          try {
+            procToKill.kill();
+          } catch {
+            // ignore
+          }
+          app.exit(0);
+        });
     }
   });
 }

@@ -77,11 +77,11 @@ export function AccountsWorkspace({
   return (
     <div className="space-y-6">
       {/* Accounts Table */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      <section className="bg-[#17212B] border border-[#232E3C] rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-[#232E3C] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Connected Telegram Accounts</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <h2 className="text-base font-semibold text-[#F5F5F5]">Connected Telegram Accounts</h2>
+            <p className="text-xs text-[#7F91A4] mt-0.5">
               Connect 2 or more accounts to enable automatic protected-channel relay and upload
               failover.
             </p>
@@ -91,7 +91,7 @@ export function AccountsWorkspace({
               type="button"
               onClick={handleCheckAll}
               disabled={checkingAll || snapshot.accounts.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#E2EBF3] bg-[#202B36] hover:bg-[#283544] border border-[#2B3948] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checkingAll ? 'animate-spin' : ''}`} />
               Check All Sessions
@@ -99,7 +99,7 @@ export function AccountsWorkspace({
             <button
               type="button"
               onClick={() => onOpenAddAccount()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <UserPlus className="w-3.5 h-3.5" />
               Connect Account
@@ -109,8 +109,8 @@ export function AccountsWorkspace({
 
         {snapshot.accounts.length === 0 ? (
           <div className="px-6 py-12 text-center">
-            <p className="text-sm text-slate-600">No Telegram accounts connected yet.</p>
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-sm text-[#A8B7C5]">No Telegram accounts connected yet.</p>
+            <p className="text-xs text-[#7F91A4] mt-1">
               Click Connect Account to sign in with your Telegram phone number and API keys.
             </p>
           </div>
@@ -118,7 +118,7 @@ export function AccountsWorkspace({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                <tr className="border-b border-[#232E3C] bg-[#1E2A36]/70 text-xs font-medium text-[#8E9FAD]">
                   <th className="py-3 px-6">Account</th>
                   <th className="py-3 px-4">Phone</th>
                   <th className="py-3 px-4">Session Health</th>
@@ -126,16 +126,16 @@ export function AccountsWorkspace({
                   <th className="py-3 px-6 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-[#1E2A36] text-sm">
                 {snapshot.accounts.map((acc) => {
                   const statusTone =
                     acc.account_status === 'active'
-                      ? 'text-emerald-700'
+                      ? 'text-emerald-400'
                       : acc.account_status === 'logged_out'
-                        ? 'text-red-700'
+                        ? 'text-red-400'
                         : acc.account_status === 'unreachable'
-                          ? 'text-amber-700'
-                          : 'text-slate-500';
+                          ? 'text-amber-400'
+                          : 'text-[#7F91A4]';
                   const statusText =
                     acc.account_status === 'active'
                       ? 'Active'
@@ -145,30 +145,30 @@ export function AccountsWorkspace({
                           ? 'Unreachable'
                           : 'Not checked';
                   return (
-                    <tr key={acc.phone} className="hover:bg-slate-50/60 transition-colors">
+                    <tr key={acc.phone} className="hover:bg-[#1E2A36]/60 transition-colors">
                       <td className="py-3.5 px-6">
-                        <div className="font-medium text-slate-900">
+                        <div className="font-medium text-[#F5F5F5]">
                           {acc.first_name || 'Telegram User'}
                         </div>
-                        <div className="text-xs text-slate-500 mt-0.5">
+                        <div className="text-xs text-[#7F91A4] mt-0.5">
                           {acc.username ? `@${acc.username}` : 'No username'}
                           {acc.premium ? ' · Telegram Premium' : ''}
                           {' · API ID '}
                           <span className="font-mono tabular-nums">{acc.api_id}</span>
                         </div>
                       </td>
-                      <td className="py-3.5 px-4 font-mono tabular-nums text-slate-700">
+                      <td className="py-3.5 px-4 font-mono tabular-nums text-[#A8B7C5]">
                         {acc.masked_phone}
                       </td>
                       <td className="py-3.5 px-4">
                         <div className={`text-xs font-medium ${statusTone}`}>{statusText}</div>
                         {acc.status_detail && (
-                          <div className="text-xs text-slate-500 mt-0.5 max-w-[240px] truncate">
+                          <div className="text-xs text-[#7F91A4] mt-0.5 max-w-[240px] truncate">
                             {acc.status_detail}
                           </div>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-slate-500">
+                      <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-[#7F91A4]">
                         {acc.last_checked_at
                           ? new Date(acc.last_checked_at * 1000).toLocaleString()
                           : 'Never'}
@@ -179,14 +179,14 @@ export function AccountsWorkspace({
                             type="button"
                             onClick={() => handleCheckOne(acc.phone)}
                             disabled={checkingPhone === acc.phone}
-                            className="px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                            className="px-2.5 py-1.5 text-xs font-medium text-[#E2EBF3] bg-[#202B36] border border-[#2B3948] hover:bg-[#283544] rounded-lg transition-colors whitespace-nowrap"
                           >
                             {checkingPhone === acc.phone ? 'Checking...' : 'Check'}
                           </button>
                           <button
                             type="button"
                             onClick={() => onOpenAddAccount({ phone: acc.phone, api_id: acc.api_id })}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-sky-700 border border-sky-200 bg-sky-50 hover:bg-sky-100 rounded-lg transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#6AB2F2] border border-[#3390EC]/30 bg-[#2B5278]/35 hover:bg-[#2B5278]/55 rounded-lg transition-colors whitespace-nowrap"
                           >
                             <KeyRound className="w-3.5 h-3.5" />
                             Re-Login
@@ -195,7 +195,7 @@ export function AccountsWorkspace({
                             <button
                               type="button"
                               onClick={() => handleDelete(acc.phone)}
-                              className="px-2.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors whitespace-nowrap"
+                              className="px-2.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-500 rounded-lg transition-colors whitespace-nowrap"
                             >
                               Confirm Remove
                             </button>
@@ -203,7 +203,7 @@ export function AccountsWorkspace({
                             <button
                               type="button"
                               onClick={() => setConfirmDelete(acc.phone)}
-                              className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg transition-colors"
+                              className="p-1.5 text-[#7F91A4] hover:text-red-400 rounded-lg transition-colors"
                               title="Remove account"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -221,13 +221,13 @@ export function AccountsWorkspace({
       </section>
 
       {/* Account × Channel Permission Matrix (Option 12) */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      <section className="bg-[#17212B] border border-[#232E3C] rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-[#232E3C] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-semibold text-[#F5F5F5]">
               Account × Channel Permission Matrix
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-[#7F91A4] mt-0.5">
               Live verified reading, posting, admin, and ownership permissions across all saved
               channels.
             </p>
@@ -236,7 +236,7 @@ export function AccountsWorkspace({
             type="button"
             onClick={handleRefreshMatrix}
             disabled={jobBusy || snapshot.accounts.length === 0 || snapshot.channels.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#E2EBF3] bg-[#202B36] hover:bg-[#283544] border border-[#2B3948] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <Shield className="w-3.5 h-3.5" />
             Refresh All Permissions
@@ -244,14 +244,14 @@ export function AccountsWorkspace({
         </div>
 
         {snapshot.accounts.length === 0 || snapshot.channels.length === 0 ? (
-          <div className="px-6 py-10 text-center text-sm text-slate-500">
+          <div className="px-6 py-10 text-center text-sm text-[#7F91A4]">
             Connect accounts and register channels to populate the permission matrix.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                <tr className="border-b border-[#232E3C] bg-[#1E2A36]/70 text-xs font-medium text-[#8E9FAD]">
                   <th className="py-3 px-6">Channel</th>
                   {snapshot.accounts.map((acc) => (
                     <th key={acc.phone} className="py-3 px-4 whitespace-nowrap">
@@ -260,12 +260,12 @@ export function AccountsWorkspace({
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-[#1E2A36] text-sm">
                 {snapshot.channels.map((ch) => (
-                  <tr key={`${ch.channel_id}:${ch.channel_type}`} className="hover:bg-slate-50/60">
+                  <tr key={`${ch.channel_id}:${ch.channel_type}`} className="hover:bg-[#1E2A36]/60">
                     <td className="py-3 px-6">
-                      <div className="font-medium text-slate-900">{ch.title}</div>
-                      <div className="text-xs text-slate-500">
+                      <div className="font-medium text-[#F5F5F5]">{ch.title}</div>
+                      <div className="text-xs text-[#7F91A4]">
                         {ch.channel_type === 'source' ? 'Source' : 'Destination'} ·{' '}
                         <span className="font-mono tabular-nums">{ch.channel_id}</span>
                       </div>
@@ -275,26 +275,26 @@ export function AccountsWorkspace({
                         `${acc.phone}:${ch.channel_id}:${ch.channel_type}`
                       );
                       let label = 'Not checked';
-                      let tone = 'text-slate-400';
+                      let tone = 'text-[#64778A]';
                       if (row) {
                         if (row.access_state === 'no_access') {
                           label = 'No access';
-                          tone = 'text-red-600';
+                          tone = 'text-red-400';
                         } else if (row.access_state === 'unreachable') {
                           label = 'Unreachable';
-                          tone = 'text-amber-700';
+                          tone = 'text-amber-400';
                         } else if (row.is_owner) {
                           label = 'Owner';
-                          tone = 'text-emerald-700 font-medium';
+                          tone = 'text-emerald-400 font-medium';
                         } else if (row.is_admin) {
                           label = 'Admin';
-                          tone = 'text-emerald-700 font-medium';
+                          tone = 'text-emerald-400 font-medium';
                         } else if (row.can_post) {
                           label = 'Can Post';
-                          tone = 'text-sky-700 font-medium';
+                          tone = 'text-[#6AB2F2] font-medium';
                         } else if (row.can_read) {
                           label = 'Read-Only';
-                          tone = 'text-slate-700';
+                          tone = 'text-[#A8B7C5]';
                         }
                       }
                       return (

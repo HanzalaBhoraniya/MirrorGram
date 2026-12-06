@@ -137,6 +137,7 @@ export function markedChannelIdFromEntity(entity: unknown): number | null {
 
 export function inspectRightsFromEntity(entity: unknown): RightsSnapshot {
   const e = (entity || {}) as {
+    className?: string;
     creator?: boolean;
     adminRights?: Record<string, unknown>;
     bannedRights?: Record<string, unknown>;
@@ -147,6 +148,19 @@ export function inspectRightsFromEntity(entity: unknown): RightsSnapshot {
     title?: string;
     username?: string;
   };
+  if (!entity || e.className === 'ChannelForbidden') {
+    return {
+      can_read: false,
+      can_post: false,
+      is_admin: false,
+      is_owner: false,
+      restricted: true,
+      broadcast: false,
+      left: true,
+      title: e.title || null,
+      username: null,
+    };
+  }
   const isOwner = Boolean(e.creator);
   const admin = e.adminRights || null;
   const banned = e.bannedRights || null;
@@ -483,9 +497,57 @@ export async function resolveChannelForAccount(
   );
 }
 
+type ParsedLocator =
+  | { kind: 'id'; markedId: number }
+  | { kind: 'invite'; hash: string }
+  | { kind: 'username'; username: string };
+
+function parseTelegramLocator(raw: string): ParsedLocator | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const numeric = normalizeChannelId(trimmed);
+  if (numeric !== null) {
+    return { kind: 'id', markedId: numeric };
+  }
+
+  // Handle https://t.me/c/<channelId>(/<postId>)?
+  const cLinkMatch = trimmed.match(/(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\/c\/(\d+)(?:\/\d+)?/i);
+  if (cLinkMatch) {
+    const mid = normalizeChannelId(cLinkMatch[1]);
+    if (mid !== null) return { kind: 'id', markedId: mid };
+  }
+
+  // Handle invite links: https://t.me/+<hash>, https://t.me/joinchat/<hash>, or +<hash>
+  const inviteMatch = trimmed.match(
+    /(?:(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\/(?:\+|joinchat\/)|^\+)([A-Za-z0-9_-]+)/i
+  );
+  if (inviteMatch) {
+    return { kind: 'invite', hash: inviteMatch[1] };
+  }
+
+  // Handle public links/post links: https://t.me/<username>(/<postId>)? or @username
+  let clean = trimmed;
+  if (/^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\//i.test(clean)) {
+    clean = clean
+      .replace(/^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\//i, '')
+      .split(/[?#]/)[0]
+      .split('/')[0]
+      .trim();
+  }
+  clean = clean.replace(/^@+/, '').split('/')[0].trim();
+  if (!clean) return null;
+  return { kind: 'username', username: `@${clean}` };
+}
+
 export async function findWorkingAccountForChannel(
   target: string | number | RawChannelRecord,
-  options: { requireCanPost?: boolean; pool?: Map<string, TelegramClient> } = {}
+  options: {
+    requireCanPost?: boolean;
+    pool?: Map<string, TelegramClient>;
+    persist?: boolean;
+    channelType?: 'source' | 'destination';
+  } = {}
 ): Promise<{
   account: AccountRecord;
   client: TelegramClient;
@@ -504,22 +566,19 @@ export async function findWorkingAccountForChannel(
 
   let chanDict: RawChannelRecord | null = null;
   let markedId: number | null = null;
-  let locator: string | null = null;
+  let parsedLocator: ParsedLocator | null = null;
 
   if (typeof target === 'object' && target !== null) {
     chanDict = target;
     markedId = Number(target.channel_id);
   } else if (typeof target === 'number') {
     markedId = normalizeChannelId(target);
-    if (markedId) chanDict = db.getChannel(markedId);
+    if (markedId) chanDict = db.getChannel(markedId, options.channelType);
   } else {
-    const trimmed = target.trim();
-    const numeric = normalizeChannelId(trimmed);
-    if (numeric !== null) {
-      markedId = numeric;
-      chanDict = db.getChannel(markedId);
-    } else {
-      locator = trimmed;
+    parsedLocator = parseTelegramLocator(target);
+    if (parsedLocator?.kind === 'id') {
+      markedId = parsedLocator.markedId;
+      chanDict = db.getChannel(markedId, options.channelType);
     }
   }
 
@@ -556,12 +615,13 @@ export async function findWorkingAccountForChannel(
       await ensureConnected(client);
       let peer: Api.InputPeerChannel | null = null;
       let entity: Api.Channel | null = null;
+      let resolvedId: number | null = markedId;
 
-      if (markedId !== null) {
+      if (resolvedId !== null) {
         const probe: RawChannelRecord = chanDict || {
-          channel_id: markedId,
-          title: `Channel ${markedId}`,
-          channel_type: options.requireCanPost ? 'destination' : 'source',
+          channel_id: resolvedId,
+          title: `Channel ${resolvedId}`,
+          channel_type: options.channelType || (options.requireCanPost ? 'destination' : 'source'),
           username: null,
           active: 1,
           is_completed: 0,
@@ -572,48 +632,82 @@ export async function findWorkingAccountForChannel(
         const res = await resolveChannelForAccount(client, acc, probe);
         peer = res.peer;
         entity = res.entity;
-      } else if (locator) {
-        let clean = locator;
-        if (clean.includes('t.me/') || clean.includes('telegram.me/')) {
-          clean = clean.split(/t\.me\/|telegram\.me\//i).pop()!.split(/[?#]/)[0].replace(/^\/+|\/+$/g, '');
+      } else if (parsedLocator?.kind === 'invite') {
+        const invite = await client.invoke(
+          new Api.messages.CheckChatInvite({ hash: parsedLocator.hash })
+        );
+        if (invite instanceof Api.ChatInviteAlready && invite.chat instanceof Api.Channel) {
+          const ent = invite.chat;
+          const mid = markedChannelIdFromEntity(ent);
+          if (mid !== null) {
+            resolvedId = mid;
+            entity = ent;
+            peer = new Api.InputPeerChannel({
+              channelId: ent.id,
+              accessHash: ent.accessHash || toBigIntArg(0),
+            });
+          }
+        } else {
+          throw new Error(
+            'This account has not joined the invite link yet. Join the channel in Telegram first.'
+          );
         }
-        if (!clean.startsWith('@') && !clean.startsWith('+')) {
-          clean = `@${clean}`;
-        }
-        const input = await client.getInputEntity(clean);
+      } else if (parsedLocator?.kind === 'username') {
+        const input = await client.getInputEntity(parsedLocator.username);
         if (input instanceof Api.InputPeerChannel) {
           const ent = (await client.getEntity(input)) as Api.Channel;
           const mid = markedChannelIdFromEntity(ent);
           if (mid !== null) {
-            markedId = mid;
+            resolvedId = mid;
             peer = input;
             entity = ent;
           }
         }
       }
 
-      if (peer && entity && markedId !== null) {
+      if (peer && entity && resolvedId !== null) {
         const rights = inspectRightsFromEntity(entity);
+        if (!rights.can_read) {
+          continue;
+        }
         if (options.requireCanPost && !rights.can_post) {
           continue;
         }
-        const title = entity.title || chanDict?.title || `Channel ${markedId}`;
+        const title = entity.title || chanDict?.title || `Channel ${resolvedId}`;
         const ctype: 'source' | 'destination' =
-          chanDict?.channel_type || (options.requireCanPost ? 'destination' : 'source');
-        db.addChannel(markedId, title, ctype, entity.username || null);
-        db.saveChannelAccess({
-          ...rights,
-          account_phone: acc.phone,
-          channel_id: markedId,
-          channel_type: ctype,
-          access_hash: peer.accessHash.toString(),
+          options.channelType || chanDict?.channel_type || (options.requireCanPost ? 'destination' : 'source');
+
+        const shouldPersist = Boolean(options.persist || chanDict);
+        if (shouldPersist) {
+          db.addChannel(resolvedId, title, ctype, entity.username || null);
+          db.saveChannelAccess({
+            ...rights,
+            account_phone: acc.phone,
+            channel_id: resolvedId,
+            channel_type: ctype,
+            access_hash: peer.accessHash.toString(),
+            title,
+            username: entity.username || null,
+            access_state: 'verified',
+            permission_detail: rights as unknown as Record<string, unknown>,
+          });
+          const saved = db.getChannel(resolvedId, ctype)!;
+          return { account: acc, client, peer, entity, channel: saved };
+        }
+
+        const now = Date.now() / 1000;
+        const ephemeral: RawChannelRecord = {
+          channel_id: resolvedId,
           title,
+          channel_type: ctype,
           username: entity.username || null,
-          access_state: 'verified',
-          permission_detail: rights as unknown as Record<string, unknown>,
-        });
-        const saved = db.getChannel(markedId, ctype)!;
-        return { account: acc, client, peer, entity, channel: saved };
+          active: 1,
+          is_completed: 0,
+          last_verified_at: now,
+          created_at: now,
+          updated_at: now,
+        };
+        return { account: acc, client, peer, entity, channel: ephemeral };
       }
     } catch (err) {
       lastErr = err;
@@ -693,22 +787,10 @@ export async function registerChannelManual(
     const res = await findWorkingAccountForChannel(locator, {
       requireCanPost: false,
       pool,
+      persist: true,
+      channelType,
     });
-    const markedId = Number(res.channel.channel_id);
-    db.addChannel(markedId, res.entity.title || res.channel.title, channelType, res.entity.username || null);
-    const rights = inspectRightsFromEntity(res.entity);
-    db.saveChannelAccess({
-      ...rights,
-      account_phone: res.account.phone,
-      channel_id: markedId,
-      channel_type: channelType,
-      access_hash: res.peer.accessHash.toString(),
-      title: res.entity.title || res.channel.title,
-      username: res.entity.username || null,
-      access_state: 'verified',
-      permission_detail: rights as unknown as Record<string, unknown>,
-    });
-    return db.getChannel(markedId, channelType)!;
+    return res.channel;
   } finally {
     for (const c of pool.values()) {
       await c.disconnect().catch(() => {});
@@ -954,7 +1036,7 @@ export async function discoverRolesForPair(
   const downloader = forwarder || readers[0]?.acc || null;
   const restrictedChannel = probes.some((p) => Boolean(p.src?.restricted));
   const relayCandidates = posters.filter((p) => !downloader || p.acc.phone !== downloader.phone);
-  const uploader = relayCandidates[0]?.acc || (restrictedChannel ? posters[0]?.acc || null : null);
+  const uploader = relayCandidates[0]?.acc || posters[0]?.acc || null;
   const standbyUploader =
     uploader && downloader && downloader.phone !== uploader.phone && both.some((p) => p.acc.phone === downloader.phone)
       ? downloader

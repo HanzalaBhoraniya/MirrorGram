@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -7,19 +8,24 @@
 }
 
 :root {
-  --background: #F8FAFC;
-  --surface: #FFFFFF;
-  --border: #E2E8F0;
-  --primary: #0284C7;
-  --primary-hover: #0369A1;
-  --text-primary: #0F172A;
-  --text-muted: #475569;
+  color-scheme: dark;
+  --background: #0E1621;
+  --surface: #17212B;
+  --surface-elevated: #202B36;
+  --border: #232E3C;
+  --primary: #3390EC;
+  --primary-hover: #2A7ED0;
+  --accent-text: #6AB2F2;
+  --text-primary: #F5F5F5;
+  --text-secondary: #A8B7C5;
+  --text-muted: #7F91A4;
 }
 
 body {
   font-family: var(--font-sans);
   background-color: var(--background);
   color: var(--text-primary);
+  letter-spacing: 0.005em;
 }
 
 h1, h2, h3, h4, .font-display {
@@ -29,6 +35,25 @@ h1, h2, h3, h4, .font-display {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Telegram-inspired subtle dark scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0E1621;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2B3948;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3A4D61;
 }
 
 @media (prefers-reduced-motion: reduce) {
