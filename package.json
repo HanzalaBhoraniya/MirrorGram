@@ -13,7 +13,7 @@
     "build:icon": "node scripts/generate-icon.mjs",
     "build:server": "node scripts/build-server.mjs",
     "build:desktop": "npm run build:icon && npm run build && npm run build:server",
-    "build:win": "npm run build:desktop && electron-builder --win --config electron-builder.yml",
+    "build:win": "npm run build:desktop && electron-builder --win --config electron-builder.yml --publish never",
     "electron:dev": "npm run build:desktop && electron .",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-server release server.js",
