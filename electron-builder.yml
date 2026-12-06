@@ -35,7 +35,6 @@ win:
 nsis:
   oneClick: true
   perMachine: false
-  allowToChangeInstallationDirectory: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Telegram Studio
