@@ -46,11 +46,36 @@ import {
   startAccountAuth,
   verifyAccountAuth,
 } from './server/telegramClient.ts';
+import {
+  createSecurityMiddleware,
+  hasValidAuthHeaders,
+  isLoopbackHostHeader,
+  registerAuthRoutes,
+  resolveSecurityConfig,
+} from './server/security.ts';
+import {
+  isJpegBuffer,
+  isWithinThumbnailLimit,
+  MAX_THUMBNAIL_BYTES,
+} from './server/imageValidation.ts';
 
 ensureWorkspaceDirs();
 
+function loadSecurityConfig() {
+  try {
+    return resolveSecurityConfig();
+  } catch (err) {
+    console.error(`MirrorGram security configuration error: ${err instanceof Error ? err.message : err}`);
+    process.exit(1);
+  }
+}
+
+const security = loadSecurityConfig();
 const app = express();
+app.disable('x-powered-by');
 app.use(express.json({ limit: '2mb' }));
+app.use(createSecurityMiddleware(security));
+registerAuthRoutes(app, security);
 
 function isSameHostOrigin(originHeader: string | undefined, hostHeader: string | undefined): boolean {
   if (!originHeader || !hostHeader) return true;
@@ -69,18 +94,22 @@ function isSameHostOrigin(originHeader: string | undefined, hostHeader: string |
 // Same-origin CSRF guard for local API mutations and sensitive exports
 app.use('/api', (req, res, next) => {
   const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+  const requestPath = req.path.toLowerCase();
   const isSensitiveExport =
     req.method.toUpperCase() === 'GET' &&
-    (req.path === '/database/export' ||
-      req.path.startsWith('/database/backups/') ||
-      req.path === '/logs/download');
+    (requestPath === '/database/export' ||
+      requestPath.startsWith('/database/backups/') ||
+      requestPath === '/logs/download');
 
   if (!isMutation && !isSensitiveExport) {
     next();
     return;
   }
 
-  const expectedHost = (req.get('x-forwarded-host') || req.get('host') || '').trim();
+  // Trust the Host header, not a client-supplied X-Forwarded-Host. A proxy
+  // that rewrites Host can set it to the public origin without weakening this
+  // check for direct connections.
+  const expectedHost = (req.get('host') || '').trim();
   const origin = req.get('origin');
   const referer = req.get('referer');
 
@@ -540,8 +569,9 @@ app.put('/api/rebrand', (req, res) => {
 app.post('/api/rebrand/preview', (req, res) => {
   const sample = String(req.body?.sample || '');
   const rules = (req.body?.rules as RebrandRules | undefined) || loadRebrandRules();
-  const output = applyRebrandCaption(sample, rules, true, 1024);
-  res.json({ ok: true, output, length: output.length });
+  const isMedia = req.body?.is_media !== false;
+  const output = applyRebrandCaption(sample, rules, true, isMedia ? 1024 : 4096);
+  res.json({ ok: true, output, length: output.length, limit: isMedia ? 1024 : 4096 });
 });
 
 app.post('/api/rebrand/thumbnail', uploadThumb.single('thumbnail'), (req, res) => {
@@ -552,16 +582,17 @@ app.post('/api/rebrand/thumbnail', uploadThumb.single('thumbnail'), (req, res) =
   }
   try {
     const buf = fs.readFileSync(file.path);
-    const isJpeg = buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-    if (!isJpeg) {
+    if (!isJpegBuffer(buf)) {
       res.status(400).json({
         error: 'Telegram video covers must be JPEG images. Upload a .jpg file or use the studio uploader to convert PNG automatically.',
       });
       return;
     }
-    if (buf.length > 512 * 1024) {
+    if (!isWithinThumbnailLimit(buf.length)) {
       res.status(400).json({
-        error: 'Cover thumbnail is too large. Please keep JPEG covers under 512 KB (ideally under 200 KB for Telegram).',
+        error: `Cover thumbnail is too large. Please keep JPEG covers under ${Math.floor(
+          MAX_THUMBNAIL_BYTES / 1024
+        )} KB (ideally under 200 KB for Telegram).`,
       });
       return;
     }
@@ -682,10 +713,15 @@ async function startServer() {
     server: httpServer,
     path: '/ws',
     verifyClient: (info: { origin: string; secure: boolean; req: http.IncomingMessage }) => {
+      if (security.loopbackOnly && !isLoopbackHostHeader(info.req.headers.host)) {
+        return false;
+      }
       const origin = info.origin || info.req.headers.origin;
-      const expectedHost =
-        String(info.req.headers['x-forwarded-host'] || info.req.headers.host || '').trim();
-      return isSameHostOrigin(typeof origin === 'string' ? origin : undefined, expectedHost);
+      const expectedHost = String(info.req.headers.host || '').trim();
+      return (
+        hasValidAuthHeaders(info.req.headers, security.token) &&
+        isSameHostOrigin(typeof origin === 'string' ? origin : undefined, expectedHost)
+      );
     },
   });
 
@@ -723,13 +759,19 @@ async function startServer() {
 
   const rawPort = process.env.PORT !== undefined ? Number(process.env.PORT) : 3000;
   const PORT = Number.isFinite(rawPort) && rawPort >= 0 ? rawPort : 3000;
-  const HOST = process.env.HOST || (process.env.APP_URL ? '0.0.0.0' : '127.0.0.1');
+  const HOST = security.host;
 
   httpServer.listen(PORT, HOST, () => {
     const addr = httpServer.address();
     const actualPort = typeof addr === 'object' && addr ? addr.port : PORT;
     console.log(`TELEGRAM_STUDIO_READY:${JSON.stringify({ port: actualPort, host: HOST })}`);
     console.log(`MirrorGram running on http://localhost:${actualPort}`);
+    if (security.authRequired) {
+      console.log('MirrorGram API authentication is enabled (HttpOnly cookie or Bearer token).');
+    }
+    if (!security.loopbackOnly) {
+      console.log('MirrorGram is exposed beyond loopback. Use HTTPS or a trusted VPN/reverse proxy.');
+    }
   });
 
   let shuttingDown = false;

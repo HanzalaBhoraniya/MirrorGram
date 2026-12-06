@@ -22,10 +22,13 @@ This project builds two Windows executables using Electron + Node 22 built-in SQ
 
 ## Option 2: Build Locally on Any Windows PC
 
-1. Install **Node.js 22 LTS** from [nodejs.org](https://nodejs.org).
+1. Install **Node.js 22.13.0 or newer** from [nodejs.org](https://nodejs.org).
 2. Open Command Prompt inside the project folder and run:
    ```bat
-   npm install
+   npm ci --legacy-peer-deps
    npm run build:win
    ```
 3. Your `.exe` files will appear inside the `release/` folder.
+
+
+For network exposure, API authentication, and credential-encryption details, see [SECURITY.md](SECURITY.md).

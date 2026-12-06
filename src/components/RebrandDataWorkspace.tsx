@@ -602,8 +602,8 @@ export function RebrandDataWorkspace({
                 Database & Diagnostics (<span className="font-mono text-[#A8B7C5]">tele_manager.db</span>)
               </h2>
               <p className="text-xs text-[#7F91A4] mt-0.5">
-                Fully compatible with your existing Python script database. Import, export, snapshot,
-                or verify SQLite integrity at any time.
+                Import legacy Python databases, export snapshots, or verify SQLite integrity.
+                Account secrets are encrypted at rest.
               </p>
             </div>
           </div>
@@ -643,6 +643,14 @@ export function RebrandDataWorkspace({
               {integrityBusy ? 'Checking...' : 'Check Integrity & Repair'}
             </button>
           </div>
+        </div>
+
+        <div className="px-6 py-3 text-[11px] leading-relaxed text-[#8FA3B8] bg-[#2B5278]/15 border-b border-[#3390EC]/15">
+          Database exports contain encrypted account credentials. To restore sessions on another
+          machine, also copy <span className="font-mono text-[#B8CCE0]">.mirrorgram-data-key</span>{' '}
+          from the MirrorGram data folder (or configure{' '}
+          <span className="font-mono text-[#B8CCE0]">MIRRORGRAM_DATA_KEY</span>). Never share the key
+          with the database.
         </div>
 
         {/* DB Metrics Strip */}

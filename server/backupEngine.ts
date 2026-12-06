@@ -1,4 +1,4 @@
-import crypto from 'crypto';
+import { messageFingerprint } from './fingerprint.ts';
 import fs from 'fs';
 import path from 'path';
 import { Api, TelegramClient, helpers } from 'telegram';
@@ -10,6 +10,7 @@ import {
   hasRebrandChanges,
   loadRebrandRules,
   resolveThumbnailPath,
+  splitTelegramText,
 } from './rebrand.ts';
 import {
   accountDisplayName,
@@ -18,6 +19,7 @@ import {
   ensureConnected,
   extractFloodSeconds,
   isFatalTelegramError,
+  isTelegramPermissionError,
   resolveChannelForAccount,
 } from './telegramClient.ts';
 import { populateListChannelFromDestination } from './catalogEngine.ts';
@@ -31,43 +33,7 @@ const UPLOAD_FAILOVER_WINDOW_MS = 120_000;
 const UPLOAD_FAILOVER_REST_MS = 180_000;
 const MAX_UPLOAD_BYTES = 2000 * 1024 * 1024;
 
-function normalizeTextForFingerprint(text: string | null | undefined): string {
-  return String(text || '').replace(/\s+/g, ' ').trim().slice(0, 4000);
-}
-
-function getPhotoDimensionSignature(photo: Api.Photo): string {
-  let maxW = 0;
-  let maxH = 0;
-  for (const s of photo.sizes || []) {
-    const w = Number((s as { w?: number }).w || 0);
-    const h = Number((s as { h?: number }).h || 0);
-    if (w * h > maxW * maxH) {
-      maxW = w;
-      maxH = h;
-    }
-  }
-  return maxW > 0 && maxH > 0 ? `photo:${maxW}x${maxH}` : 'photo';
-}
-
-export function messageFingerprint(msg: Api.Message, overrideText?: string): string {
-  const hash = crypto.createHash('sha256');
-  const text = overrideText !== undefined ? overrideText : msg.message || '';
-  hash.update(normalizeTextForFingerprint(text));
-  hash.update(msg.media ? msg.media.className : 'None');
-  if (msg.document && msg.document instanceof Api.Document) {
-    hash.update(String(msg.document.size?.toString() || '0'));
-    hash.update(msg.document.mimeType || '');
-    for (const attr of msg.document.attributes || []) {
-      if (attr instanceof Api.DocumentAttributeFilename) hash.update(attr.fileName || '');
-      if (attr instanceof Api.DocumentAttributeVideo) {
-        hash.update(`v:${attr.w}x${attr.h}:${attr.duration}`);
-      }
-    }
-  } else if (msg.photo && msg.photo instanceof Api.Photo) {
-    hash.update(getPhotoDimensionSignature(msg.photo));
-  }
-  return hash.digest('hex');
-}
+export { messageFingerprint };
 
 function getMessageFileSize(msg: Api.Message): number {
   if (msg.document && msg.document instanceof Api.Document) {
@@ -127,6 +93,9 @@ async function findExistingDestinationCopy(
   const rules = loadRebrandRules();
   const isMedia = Boolean(sourceMsg.media && !(sourceMsg.media instanceof Api.MessageMediaWebPage));
   const expectedFps = new Set<string>([messageFingerprint(sourceMsg)]);
+  // Relay uploads receive a new Telegram document ID. Reuse the fingerprint
+  // recorded for the destination copy so retries can still recognize it.
+  if (row?.dest_fingerprint) expectedFps.add(row.dest_fingerprint);
   if (rules.enabled) {
     const rewritten = applyRebrandCaption(sourceMsg.message || '', rules, false, isMedia ? 1024 : 4096);
     expectedFps.add(messageFingerprint(sourceMsg, rewritten));
@@ -374,8 +343,16 @@ export async function runBackupJob(params: {
       const rawText = msg.message || '';
       const isWebPreview = msg.media instanceof Api.MessageMediaWebPage;
       const hasDownloadableMedia = Boolean(msg.media && !isWebPreview);
+      // Media captions are capped at Telegram's 1,024-character limit. Text
+      // posts are transformed with the full text budget, then split below
+      // instead of being truncated to the media-caption limit.
       const caption = rules.enabled
-        ? applyRebrandCaption(rawText, rules, false, hasDownloadableMedia ? 1024 : 4096)
+        ? applyRebrandCaption(
+            rawText,
+            rules,
+            false,
+            hasDownloadableMedia ? 1024 : 100_000
+          )
         : rawText;
 
       if (!hasDownloadableMedia) {
@@ -395,32 +372,19 @@ export async function runBackupJob(params: {
           return;
         }
 
+        const chunks = splitTelegramText(caption, 4096);
+        const sentMessages: Api.Message[] = [];
+        let chunkIndex = 0;
         let textAttempts = 0;
-        while (!signal.aborted) {
+
+        while (chunkIndex < chunks.length && !signal.aborted) {
           route = await chooseUploadRoute();
           try {
             await ensureConnected(route.client);
-            const sent = await route.client.sendMessage(route.peer, { message: caption });
-            db.upsertTransferRecord({
-              source_id: sourceId,
-              dest_id: destId,
-              msg_id: msg.id,
-              status: 'completed',
-              detail: 'relay_text',
-              dest_msg_id: sent.id,
-              method: 'relay',
-              account_phone: route.account.phone,
-              source_fingerprint: messageFingerprint(msg),
-              dest_fingerprint: messageFingerprint(sent),
-              verified: true,
-            });
-            processedSet.add(msg.id);
-            jobManager.update({
-              overall_done: processedSet.size,
-              relayed_count: jobManager.getState().relayed_count + 1,
-              protected_done: jobManager.getState().protected_done + 1,
-            });
-            return;
+            const sent = await route.client.sendMessage(route.peer, { message: chunks[chunkIndex] });
+            sentMessages.push(sent);
+            chunkIndex++;
+            textAttempts = 0;
           } catch (txErr) {
             const waitSec = extractFloodSeconds(txErr);
             if (waitSec) {
@@ -440,13 +404,13 @@ export async function runBackupJob(params: {
               continue;
             }
             textAttempts++;
-            if (isFatalTelegramError(txErr) || textAttempts >= 5) {
+            if (isFatalTelegramError(txErr) || isTelegramPermissionError(txErr) || textAttempts >= 5) {
               db.upsertTransferRecord({
                 source_id: sourceId,
                 dest_id: destId,
                 msg_id: msg.id,
                 status: 'uncertain',
-                detail: `Text relay failed after ${textAttempts} attempt(s): ${txErr instanceof Error ? txErr.message : String(txErr)}`,
+                detail: `Text relay failed after ${textAttempts} attempt(s) on part ${chunkIndex + 1}/${chunks.length}: ${txErr instanceof Error ? txErr.message : String(txErr)}`,
                 method: 'relay',
                 account_phone: route.account.phone,
                 source_fingerprint: messageFingerprint(msg),
@@ -458,6 +422,43 @@ export async function runBackupJob(params: {
             }
             await jobManager.sleepWithAbort(Math.min(30_000, 3000 * textAttempts), signal, `Text retry ${textAttempts}/5`);
           }
+        }
+
+        if (chunkIndex === chunks.length) {
+          const lastSent = sentMessages[sentMessages.length - 1] ?? null;
+          db.upsertTransferRecord({
+            source_id: sourceId,
+            dest_id: destId,
+            msg_id: msg.id,
+            status: 'completed',
+            detail: chunks.length > 1 ? `relay_text_${chunks.length}_parts` : 'relay_text',
+            dest_msg_id: lastSent?.id ?? null,
+            method: 'relay',
+            account_phone: route.account.phone,
+            source_fingerprint: messageFingerprint(msg),
+            dest_fingerprint: lastSent ? messageFingerprint(lastSent) : null,
+            verified: lastSent !== null,
+          });
+          processedSet.add(msg.id);
+          jobManager.update({
+            overall_done: processedSet.size,
+            relayed_count: jobManager.getState().relayed_count + 1,
+            protected_done: jobManager.getState().protected_done + 1,
+          });
+        } else if (sentMessages.length > 0) {
+          db.upsertTransferRecord({
+            source_id: sourceId,
+            dest_id: destId,
+            msg_id: msg.id,
+            status: 'uncertain',
+            detail: `Text relay stopped after ${chunkIndex}/${chunks.length} part(s); reconcile before retrying.`,
+            method: 'relay',
+            account_phone: route.account.phone,
+            source_fingerprint: messageFingerprint(msg),
+          });
+          jobManager.markPausedUncertain(
+            `Text relay of Msg #${msg.id} stopped part-way through. Review it before retrying.`
+          );
         }
         return;
       }
@@ -567,7 +568,7 @@ export async function runBackupJob(params: {
               continue;
             }
             dlAttempts++;
-            if (isFatalTelegramError(dlErr) || dlAttempts >= 5) {
+            if (isFatalTelegramError(dlErr) || isTelegramPermissionError(dlErr) || dlAttempts >= 5) {
               throw dlErr;
             }
             await jobManager.sleepWithAbort(Math.min(30_000, 3000 * dlAttempts), signal, `Download retry ${dlAttempts}/5`);
@@ -686,7 +687,7 @@ export async function runBackupJob(params: {
               continue;
             }
             ulAttempts++;
-            if (isFatalTelegramError(ulErr) || ulAttempts >= 5) {
+            if (isFatalTelegramError(ulErr) || isTelegramPermissionError(ulErr) || ulAttempts >= 5) {
               db.upsertTransferRecord({
                 source_id: sourceId,
                 dest_id: destId,
@@ -745,10 +746,13 @@ export async function runBackupJob(params: {
         });
 
         let attempt = 0;
+        // Telegram treats random_id as an idempotency key. Reuse the exact same
+        // IDs across retries so an accepted-but-unacknowledged forward is not
+        // duplicated when the response is lost.
+        const randomIds = ids.map(() => helpers.generateRandomLong());
         while (!signal.aborted) {
           try {
             await ensureConnected(fwdClient);
-            const randomIds = ids.map(() => helpers.generateRandomLong());
             const res = await fwdClient.invoke(
               new Api.messages.ForwardMessages({
                 fromPeer: sFwdPeer,
@@ -888,7 +892,7 @@ export async function runBackupJob(params: {
             }
 
             attempt++;
-            if (isFatalTelegramError(err) || attempt >= 5) {
+            if (isFatalTelegramError(err) || isTelegramPermissionError(err) || attempt >= 5) {
               for (const mid of ids) {
                 db.upsertTransferRecord({
                   source_id: sourceId,

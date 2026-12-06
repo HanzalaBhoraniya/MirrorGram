@@ -128,7 +128,7 @@ export function applyRebrandCaption(
   rawText: string | null | undefined,
   rules?: RebrandRules,
   forceApply = false,
-  maxLength = 1024
+  maxLength = 4096
 ): string {
   const r = rules || loadRebrandRules();
   const base = rawText || '';
@@ -174,15 +174,41 @@ export function applyRebrandCaption(
     formatted = formatted ? `${formatted}\n\n${footer}` : footer;
   }
 
-  // Enforce Telegram's character limit (1,024 for media captions, 4,096 for text posts)
-  if (formatted.length > maxLength) {
-    if (footer && footer.length + 8 < maxLength) {
-      const maxBody = Math.max(20, maxLength - footer.length - 5);
+  // Enforce Telegram's character limit (1,024 for media captions, 4,096 for text posts).
+  // Media callers must pass the caption limit explicitly; text callers use 4,096.
+  const limit = Math.max(1, Math.min(100_000, Math.floor(maxLength)));
+  if (formatted.length > limit) {
+    if (footer && footer.length + 8 < limit) {
+      const maxBody = Math.max(20, limit - footer.length - 5);
       formatted = `${formatted.slice(0, maxBody).trimEnd()}...\n\n${footer}`;
     } else {
-      formatted = `${formatted.slice(0, Math.max(1, maxLength - 3)).trimEnd()}...`;
+      formatted = `${formatted.slice(0, Math.max(1, limit - 3)).trimEnd()}...`;
     }
   }
 
   return formatted;
+}
+
+/**
+ * Splits a rebranded text-only post into Telegram-safe messages without
+ * truncating content. Prefers paragraph/word boundaries near the limit.
+ */
+export function splitTelegramText(text: string | null | undefined, maxLength = 4096): string[] {
+  const limit = Math.max(1, Math.min(100_000, Math.floor(maxLength)));
+  let remaining = String(text || '');
+  if (!remaining) return [];
+
+  const chunks: string[] = [];
+  while (remaining.length > limit) {
+    const window = remaining.slice(0, limit + 1);
+    let splitAt = window.lastIndexOf('\n');
+    if (splitAt < Math.floor(limit * 0.5)) splitAt = window.lastIndexOf(' ');
+    if (splitAt < Math.floor(limit * 0.5)) splitAt = limit;
+
+    const chunk = remaining.slice(0, splitAt);
+    if (chunk) chunks.push(chunk);
+    remaining = remaining.slice(splitAt);
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
 }

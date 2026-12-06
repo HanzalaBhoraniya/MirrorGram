@@ -7,7 +7,37 @@ on:
     tags: ['v*']
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22.13.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.13.0'
+          cache: npm
+
+      - name: Install frozen dependencies
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run lint
+
+      - name: Run regression tests
+        run: npm test
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Build server bundle
+        run: npm run build:server
+
   build-windows:
+    needs: verify
     runs-on: windows-latest
     permissions:
       contents: write
@@ -16,13 +46,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 22
+      - name: Set up Node.js 22.13.0
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.13.0'
+          cache: npm
 
-      - name: Install dependencies
-        run: npm install --legacy-peer-deps
+      - name: Install frozen dependencies
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
 
       - name: Build Windows Setup & Portable .exe
         env:

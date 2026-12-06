@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="androidBackground" x1="128" y1="64" x2="880" y2="984" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#48C6F7"/>
+      <stop offset="0.48" stop-color="#27A9E1"/>
+      <stop offset="1" stop-color="#147EB8"/>
+    </linearGradient>
+    <radialGradient id="androidLight" cx="0" cy="0" r="1" gradientTransform="translate(218 88) rotate(48) scale(850)">
+      <stop stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="0.62" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#androidBackground)"/>
+  <rect width="1024" height="1024" fill="url(#androidLight)"/>
+</svg>

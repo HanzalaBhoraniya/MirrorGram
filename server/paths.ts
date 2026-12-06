@@ -14,9 +14,19 @@ export const REBRAND_RULES_FILE = path.join(RESOURCES_DIR, 'rebrand_rules.json')
 export const TEMP_FOLDER = path.join(BASE_DIR, 'temp_relay');
 export const LOG_PATH = path.join(BASE_DIR, 'backup.log');
 
+export function restrictPathMode(targetPath: string, mode: number): void {
+  if (process.platform === 'win32') return;
+  try {
+    fs.chmodSync(targetPath, mode);
+  } catch {
+    // Some network/removable filesystems do not support POSIX modes.
+  }
+}
+
 export function ensureWorkspaceDirs(): void {
   for (const dir of [BASE_DIR, DB_BACKUP_DIR, RESOURCES_DIR, PDF_DIR, THUMBNAILS_DIR, TEMP_FOLDER]) {
     fs.mkdirSync(dir, { recursive: true });
+    restrictPathMode(dir, 0o700);
   }
 }
 

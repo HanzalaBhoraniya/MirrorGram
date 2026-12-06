@@ -13,6 +13,7 @@ import { jobManager } from './jobManager.ts';
 import { PDF_DIR, TEMP_FOLDER, cleanupTempDir, ensureWorkspaceDirs } from './paths.ts';
 import {
   accountDisplayName,
+  classifyTelegramError,
   createTelegramClient,
   ensureConnected,
   extractFloodSeconds,
@@ -21,6 +22,7 @@ import {
   markedChannelIdFromEntity,
   resolveChannelForAccount,
 } from './telegramClient.ts';
+import { chooseLinkedChannel } from './channelReuse.ts';
 
 export function isImageMessage(msg: Api.Message, strictPhotosOnly: boolean): boolean {
   if (!msg || (msg as unknown as { className?: string }).className === 'MessageService') return false;
@@ -122,6 +124,7 @@ export async function populateListChannelFromDestination(params: {
     db.clearProgress(dstId, targetId);
     jobManager.log('info', `Reset list progress for "${targetChan.title}". Indexing from post #1.`);
   }
+  db.linkChannels(dstId, targetId, 'image_list');
 
   const ownsPool = !params.pool;
   const pool = params.pool || new Map<string, TelegramClient>();
@@ -223,46 +226,84 @@ export async function populateListChannelFromDestination(params: {
       const ext = getImageTempExtension(msg);
       const tempFile = path.join(TEMP_FOLDER, `list_img_${msg.id}${ext}`);
       let sent = false;
+      let downloadAttempts = 0;
+      let routeAttempts = 0;
 
       while (!sent && !signal.aborted) {
         const route = posterRoutes[activeRouteIdx];
+        let downloaded = false;
+
+        // Download and upload are deliberately separate stages: a source-read
+        // failure must not be reported as a target-posting permission failure.
         try {
           await ensureConnected(reader.client);
           if (fs.existsSync(tempFile)) fs.rmSync(tempFile, { force: true });
           await reader.client.downloadMedia(msg, { outputFile: tempFile });
           if (!fs.existsSync(tempFile) || fs.statSync(tempFile).size === 0) {
+            throw new Error('Telegram returned an empty image download.');
+          }
+          downloaded = true;
+        } catch (err) {
+          if (signal.aborted) break;
+          const waitSec = extractFloodSeconds(err);
+          if (waitSec) {
+            await jobManager.sleepWithAbort(
+              (waitSec + 3) * 1000,
+              signal,
+              `List download pacing (${waitSec}s)`
+            );
+            continue;
+          }
+
+          const errorKind = classifyTelegramError(err);
+          const detail = err instanceof Error ? err.message : String(err);
+          if (errorKind === 'permission' || errorKind === 'fatal_auth') {
             db.upsertTransferRecord({
               source_id: dstId,
               dest_id: targetId,
               msg_id: msg.id,
-              status: 'skipped_empty',
-              detail: 'Empty image download',
+              status: errorKind === 'permission' ? 'failed_permission' : 'failed_auth',
+              detail: `Could not read source post #${msg.id}: ${detail}`,
             });
-            processedSet.add(msg.id);
-            db.setCursor(dstId, targetId, msg.id);
-            break;
+            throw new Error(
+              `Could not read post #${msg.id} from "${destChan.title}": ${detail}. ` +
+                'The post was not marked complete.'
+            );
           }
+
+          downloadAttempts++;
+          if (downloadAttempts >= 5) {
+            db.upsertTransferRecord({
+              source_id: dstId,
+              dest_id: targetId,
+              msg_id: msg.id,
+              status: errorKind === 'transient' ? 'failed_transient' : 'failed_unknown',
+              detail: `Source download failed without marking the post complete: ${detail}`,
+            });
+            throw new Error(
+              `Could not download post #${msg.id} from "${destChan.title}": ${detail}. ` +
+                'The post was not marked complete and will be retried on the next run.'
+            );
+          }
+
+          await jobManager.sleepWithAbort(
+            Math.min(30_000, 2000 * downloadAttempts),
+            signal,
+            `List download retry ${downloadAttempts}/5`
+          );
+          continue;
+        } finally {
+          if (!downloaded && fs.existsSync(tempFile)) fs.rmSync(tempFile, { force: true });
+        }
+
+        if (signal.aborted) {
+          if (fs.existsSync(tempFile)) fs.rmSync(tempFile, { force: true });
+          break;
+        }
+
+        try {
           await ensureConnected(route.client);
           await route.client.sendFile(route.peer, { file: tempFile, caption: newCaption });
-          sent = true;
-          indexedCount++;
-          if (gid) seenAlbums.add(gid);
-          processedSet.add(msg.id);
-          db.upsertTransferRecord({
-            source_id: dstId,
-            dest_id: targetId,
-            msg_id: msg.id,
-            status: 'completed',
-            detail: gid ? `album:${gid}` : 'list_catalog_indexed',
-            method: 'list_catalog',
-          });
-          db.setCursor(dstId, targetId, msg.id);
-          jobManager.update({
-            overall_done: processedSet.size,
-            relayed_count: indexedCount,
-            action: `[${route.label}] Indexed post #${msg.id} (${indexedCount} new)`,
-          });
-          await jobManager.sleepWithAbort(1000 + Math.random() * 800, signal);
         } catch (err) {
           if (signal.aborted) break;
           const waitSec = extractFloodSeconds(err);
@@ -278,19 +319,82 @@ export async function populateListChannelFromDestination(params: {
             await jobManager.sleepWithAbort((waitSec + 3) * 1000, signal, `List pacing (${waitSec}s)`);
             continue;
           }
-          db.upsertTransferRecord({
-            source_id: dstId,
-            dest_id: targetId,
-            msg_id: msg.id,
-            status: 'skipped_empty',
-            detail: err instanceof Error ? err.message : String(err),
-          });
-          processedSet.add(msg.id);
-          db.setCursor(dstId, targetId, msg.id);
-          break;
+
+          const errorKind = classifyTelegramError(err);
+          const detail = err instanceof Error ? err.message : String(err);
+
+          if (errorKind === 'permission' || errorKind === 'fatal_auth') {
+            const failedRoute = posterRoutes.splice(activeRouteIdx, 1)[0];
+            jobManager.log(
+              'warn',
+              `${failedRoute?.label || 'Posting account'} cannot post in "${targetChan.title}": ${detail}`
+            );
+            if (posterRoutes.length === 0) {
+              db.upsertTransferRecord({
+                source_id: dstId,
+                dest_id: targetId,
+                msg_id: msg.id,
+                status: errorKind === 'permission' ? 'failed_permission' : 'failed_auth',
+                detail: `No usable posting account for "${targetChan.title}": ${detail}`,
+              });
+              throw new Error(
+                `No connected account can post in "${targetChan.title}". Fix channel permissions and rerun the job.`
+              );
+            }
+            activeRouteIdx = activeRouteIdx % posterRoutes.length;
+            routeAttempts = 0;
+            continue;
+          }
+
+          routeAttempts++;
+          if (routeAttempts >= 5) {
+            db.upsertTransferRecord({
+              source_id: dstId,
+              dest_id: targetId,
+              msg_id: msg.id,
+              status: errorKind === 'transient' ? 'failed_transient' : 'failed_unknown',
+              detail: `List indexing stopped without marking post #${msg.id} complete: ${detail}`,
+            });
+            throw new Error(
+              `Could not index post #${msg.id} in "${targetChan.title}": ${detail}. ` +
+                'The post was not marked complete and will be retried on the next run.'
+            );
+          }
+
+          if (posterRoutes.length > 1 && routeAttempts % 2 === 0) {
+            activeRouteIdx = (activeRouteIdx + 1) % posterRoutes.length;
+          }
+          await jobManager.sleepWithAbort(
+            Math.min(30_000, 2000 * routeAttempts),
+            signal,
+            `List indexing retry ${routeAttempts}/5`
+          );
+          continue;
         } finally {
           if (fs.existsSync(tempFile)) fs.rmSync(tempFile, { force: true });
         }
+
+        sent = true;
+        routeAttempts = 0;
+        downloadAttempts = 0;
+        indexedCount++;
+        if (gid) seenAlbums.add(gid);
+        processedSet.add(msg.id);
+        db.upsertTransferRecord({
+          source_id: dstId,
+          dest_id: targetId,
+          msg_id: msg.id,
+          status: 'completed',
+          detail: gid ? `album:${gid}` : 'list_catalog_indexed',
+          method: 'list_catalog',
+        });
+        db.setCursor(dstId, targetId, msg.id);
+        jobManager.update({
+          overall_done: processedSet.size,
+          relayed_count: indexedCount,
+          action: `[${route.label}] Indexed post #${msg.id} (${indexedCount} new)`,
+        });
+        await jobManager.sleepWithAbort(1000 + Math.random() * 800, signal);
       }
     }
 
@@ -350,16 +454,19 @@ async function promoteOtherAccountsToCoAdmin(
     .listAccountsRaw()
     .filter((a) => a.phone !== creatorPhone && a.account_status !== 'logged_out');
 
-  const fullRights = new Api.ChatAdminRights({
-    changeInfo: true,
+  // Least privilege for backup/list automation: no banning, deleting, or
+  // delegating admin rights. The accounts need to publish, edit captions,
+  // pin media, and bring the other local accounts into the channel.
+  const automationRights = new Api.ChatAdminRights({
+    changeInfo: false,
     postMessages: true,
     editMessages: true,
-    deleteMessages: true,
-    banUsers: true,
+    deleteMessages: false,
+    banUsers: false,
     inviteUsers: true,
     pinMessages: true,
-    addAdmins: true,
-    manageCall: true,
+    addAdmins: false,
+    manageCall: false,
   });
 
   for (const alt of others) {
@@ -461,7 +568,7 @@ async function promoteOtherAccountsToCoAdmin(
             new Api.channels.EditAdmin({
               channel: channelEntity,
               userId: inputUser,
-              adminRights: fullRights,
+              adminRights: automationRights,
               rank: 'Co-Admin',
             })
           );
@@ -475,20 +582,40 @@ async function promoteOtherAccountsToCoAdmin(
 
       const altPeer = await altClient.getInputEntity(channelEntity);
       if (altPeer instanceof Api.InputPeerChannel) {
+        // Read a fresh channel object instead of trusting a cached entity whose
+        // admin rights may predate the EditAdmin call.
+        const inputChannel = new Api.InputChannel({
+          channelId: altPeer.channelId,
+          accessHash: altPeer.accessHash,
+        });
+        const fresh = await altClient.invoke(
+          new Api.channels.GetChannels({ id: [inputChannel] })
+        );
+        const freshEntity = fresh.chats.find(
+          (chat): chat is Api.Channel => chat instanceof Api.Channel
+        );
+        const altEntity = freshEntity || ((await altClient.getEntity(altPeer)) as Api.Channel);
+        const rights = inspectRightsFromEntity(altEntity);
         db.saveChannelAccess({
           account_phone: alt.phone,
           channel_id: markedId,
           channel_type: 'destination',
           access_hash: altPeer.accessHash.toString(),
           title,
-          can_read: true,
-          can_post: true,
-          is_admin: true,
-          is_owner: false,
+          can_read: rights.can_read,
+          can_post: rights.can_post,
+          is_admin: rights.is_admin,
+          is_owner: rights.is_owner,
           access_state: 'verified',
+          permission_detail: rights as unknown as Record<string, unknown>,
         });
+        jobManager.log(
+          rights.is_admin ? 'info' : 'warn',
+          `${rights.is_admin ? 'Promoted' : 'Promotion incomplete for'} ${accountDisplayName(alt)} in "${title}".`
+        );
+      } else {
+        jobManager.log('warn', `Could not verify ${accountDisplayName(alt)} in "${title}".`);
       }
-      jobManager.log('info', `Promoted ${accountDisplayName(alt)} to Co-Admin in "${title}".`);
     } catch (err) {
       jobManager.log(
         'warn',
@@ -511,19 +638,29 @@ export async function runCreateImageListChannelJob(params: {
   try {
     jobManager.update({ phase: 'Preparing List Channel', action: 'Resolving target channel...' }, true);
     const resolved = await findWorkingAccountForChannel(target, { requireCanPost: false, pool });
+    const sourceId = Number(resolved.channel.channel_id);
     const listTitle = `${resolved.channel.title} list`;
+    const linkedLists = db.getKnownListChannels(sourceId);
+    const linkedChoice = chooseLinkedChannel(linkedLists, listTitle, true);
 
-    let listEntity: Api.Channel | null = null;
-    const dialogs = await resolved.client.getDialogs({ limit: 150 });
-    for (const d of dialogs) {
-      if (d.entity instanceof Api.Channel && (d.entity.title || '').trim().toLowerCase() === listTitle.trim().toLowerCase()) {
-        listEntity = d.entity;
-        jobManager.log('info', `Reusing existing catalog channel "${d.entity.title}".`);
-        break;
-      }
+    if (linkedChoice.kind === 'ambiguous') {
+      throw new Error(
+        `More than one list channel is explicitly linked to "${resolved.channel.title}". ` +
+          'Unlink or remove the extra list channel before running this job again.'
+      );
     }
 
-    if (!listEntity) {
+    let listEntity: Api.Channel;
+    if (linkedChoice.kind === 'reuse') {
+      const linked = await resolveChannelForAccount(
+        resolved.client,
+        resolved.account,
+        linkedChoice.channel
+      );
+      listEntity = linked.entity;
+      jobManager.log('info', `Reusing explicitly linked list channel "${listEntity.title}".`);
+    } else {
+      // Never adopt an unrelated Telegram channel just because its title matches.
       jobManager.update({ action: `Creating broadcast channel "${listTitle}"...` });
       listEntity = await createBroadcastChannelSafe(
         resolved.client,
@@ -534,32 +671,47 @@ export async function runCreateImageListChannelJob(params: {
       jobManager.log('success', `Created catalog channel "${listTitle}".`);
     }
 
+    const rights = inspectRightsFromEntity(listEntity);
+    if (!rights.can_read || !rights.can_post) {
+      throw new Error(
+        `The selected account cannot post in list channel "${listEntity.title}". ` +
+          'Grant posting rights or link a different list channel.'
+      );
+    }
+
     const listMarkedId = markedChannelIdFromEntity(listEntity);
     if (listMarkedId === null) throw new Error('Failed to determine marked channel ID.');
+    const actualTitle = listEntity.title || listTitle;
 
-    db.addChannel(listMarkedId, listTitle, 'destination', listEntity.username || null);
+    db.addChannel(listMarkedId, actualTitle, 'destination', listEntity.username || null);
     db.saveChannelAccess({
       account_phone: resolved.account.phone,
       channel_id: listMarkedId,
       channel_type: 'destination',
       access_hash: (listEntity.accessHash || 0).toString(),
-      title: listTitle,
-      can_read: true,
-      can_post: true,
-      is_admin: true,
-      is_owner: true,
+      title: actualTitle,
+      can_read: rights.can_read,
+      can_post: rights.can_post,
+      is_admin: rights.is_admin,
+      is_owner: rights.is_owner,
       access_state: 'verified',
+      permission_detail: rights as unknown as Record<string, unknown>,
     });
+    db.linkChannels(sourceId, listMarkedId, 'image_list');
 
-    await promoteOtherAccountsToCoAdmin(
-      resolved.client,
-      resolved.account.phone,
-      listEntity,
-      listMarkedId,
-      listTitle,
-      pool,
-      signal
-    );
+    if (rights.is_admin || rights.is_owner) {
+      await promoteOtherAccountsToCoAdmin(
+        resolved.client,
+        resolved.account.phone,
+        listEntity,
+        listMarkedId,
+        actualTitle,
+        pool,
+        signal
+      );
+    } else {
+      jobManager.log('warn', `Skipping Co-Admin promotion in "${actualTitle}": account is not an admin.`);
+    }
 
     const targetChan = db.getChannel(listMarkedId, 'destination')!;
     const indexed = await populateListChannelFromDestination({
@@ -571,7 +723,7 @@ export async function runCreateImageListChannelJob(params: {
       pool,
     });
 
-    return `Image List Channel "${listTitle}" updated with ${indexed} new image post(s).`;
+    return `Image List Channel "${actualTitle}" updated with ${indexed} new image post(s).`;
   } finally {
     for (const c of pool.values()) {
       await c.disconnect().catch(() => {});
@@ -837,10 +989,7 @@ export async function runChannelMultiplierJob(params: {
       cleanBase = cleanBase.slice(0, -7).trim();
     }
 
-    const existingDests = new Map(
-      db.listChannelsRaw('destination').map((c) => [c.title.trim().toLowerCase(), c])
-    );
-    const dialogs = await resolved.client.getDialogs({ limit: 150 });
+    const sourceId = Number(resolved.channel.channel_id);
     let step = 0;
     const createdTitles: string[] = [];
 
@@ -873,28 +1022,48 @@ export async function runChannelMultiplierJob(params: {
       }
     };
 
-    const ensureDestChannel = async (title: string, about: string): Promise<Api.Channel> => {
-      const lower = title.trim().toLowerCase();
-      const existingDb = existingDests.get(lower);
-      if (existingDb) {
-        try {
-          const { entity } = await resolveChannelForAccount(resolved.client, resolved.account, existingDb);
-          jobManager.log('info', `Reusing existing channel from DB: "${title}".`);
-          return entity;
-        } catch {
-          // fall through
-        }
+    const ensureDestChannel = async (
+      title: string,
+      about: string,
+      parentId: number,
+      relation: 'backup' | 'image_list'
+    ): Promise<{ entity: Api.Channel; rights: ReturnType<typeof inspectRightsFromEntity> }> => {
+      // Only reuse channels explicitly linked through channel_links (or a
+      // legacy backup cursor). Telegram title matches are not ownership proof.
+      const linked =
+        relation === 'backup'
+          ? db.getKnownBackupDestinations(parentId)
+          : db.getKnownListChannels(parentId);
+      const choice = chooseLinkedChannel(linked, title, false);
+      if (choice.kind === 'ambiguous') {
+        throw new Error(
+          `Multiple explicitly linked ${relation === 'backup' ? 'backup' : 'list'} channels match "${title}". ` +
+            'Remove the duplicate link before continuing.'
+        );
       }
-      for (const d of dialogs) {
-        if (d.entity instanceof Api.Channel && (d.entity.title || '').trim().toLowerCase() === lower) {
-          jobManager.log('info', `Reusing existing channel in Telegram: "${title}".`);
-          return d.entity;
-        }
+
+      let entity: Api.Channel;
+      if (choice.kind === 'reuse') {
+        const resolvedLinked = await resolveChannelForAccount(
+          resolved.client,
+          resolved.account,
+          choice.channel
+        );
+        entity = resolvedLinked.entity;
+        jobManager.log('info', `Reusing explicitly linked channel "${entity.title}".`);
+      } else {
+        entity = await createBroadcastChannelSafe(resolved.client, title, about, signal);
+        await applyChannelPhoto(entity);
+        jobManager.log('success', `Created channel "${title}".`);
       }
-      const created = await createBroadcastChannelSafe(resolved.client, title, about, signal);
-      await applyChannelPhoto(created);
-      jobManager.log('success', `Created channel "${title}".`);
-      return created;
+
+      const rights = inspectRightsFromEntity(entity);
+      if (!rights.can_read || !rights.can_post) {
+        throw new Error(
+          `Account ${accountDisplayName(resolved.account)} cannot read/post in "${entity.title || title}".`
+        );
+      }
+      return { entity, rights };
     };
 
     for (let i = 1; i <= count; i++) {
@@ -902,34 +1071,46 @@ export async function runChannelMultiplierJob(params: {
       const destTitle = count === 1 ? `${cleanBase} Destination` : `${cleanBase} Backup ${i}`;
       jobManager.update({ action: `Setting up "${destTitle}" (${i}/${count})...` });
 
-      const destEntity = await ensureDestChannel(destTitle, `Official Backup for ${resolved.channel.title}`);
+      const { entity: destEntity, rights: destRights } = await ensureDestChannel(
+        destTitle,
+        `Official Backup for ${resolved.channel.title}`,
+        sourceId,
+        'backup'
+      );
       const destMarkedId = markedChannelIdFromEntity(destEntity);
       if (destMarkedId === null) throw new Error(`Could not derive ID for ${destTitle}`);
+      const actualDestTitle = destEntity.title || destTitle;
 
-      db.addChannel(destMarkedId, destTitle, 'destination', destEntity.username || null);
+      db.addChannel(destMarkedId, actualDestTitle, 'destination', destEntity.username || null);
       db.saveChannelAccess({
         account_phone: resolved.account.phone,
         channel_id: destMarkedId,
         channel_type: 'destination',
         access_hash: (destEntity.accessHash || 0).toString(),
-        title: destTitle,
-        can_read: true,
-        can_post: true,
-        is_admin: true,
-        is_owner: true,
+        title: actualDestTitle,
+        can_read: destRights.can_read,
+        can_post: destRights.can_post,
+        is_admin: destRights.is_admin,
+        is_owner: destRights.is_owner,
         access_state: 'verified',
+        permission_detail: destRights as unknown as Record<string, unknown>,
       });
+      db.linkChannels(sourceId, destMarkedId, 'backup');
 
-      await promoteOtherAccountsToCoAdmin(
-        resolved.client,
-        resolved.account.phone,
-        destEntity,
-        destMarkedId,
-        destTitle,
-        pool,
-        signal
-      );
-      createdTitles.push(destTitle);
+      if (destRights.is_admin || destRights.is_owner) {
+        await promoteOtherAccountsToCoAdmin(
+          resolved.client,
+          resolved.account.phone,
+          destEntity,
+          destMarkedId,
+          actualDestTitle,
+          pool,
+          signal
+        );
+      } else {
+        jobManager.log('warn', `Skipping Co-Admin promotion in "${actualDestTitle}": account is not an admin.`);
+      }
+      createdTitles.push(actualDestTitle);
       step++;
       jobManager.update({ overall_done: step });
 
@@ -938,32 +1119,47 @@ export async function runChannelMultiplierJob(params: {
         jobManager.update({ action: `Setting up matching list channel "${listTitle}"...` });
         await jobManager.sleepWithAbort(2000, signal);
 
-        const listEntity = await ensureDestChannel(listTitle, `Official Image Index & Directory for ${destTitle}`);
+        const { entity: listEntity, rights: listRights } = await ensureDestChannel(
+          listTitle,
+          `Official Image Index & Directory for ${destTitle}`,
+          destMarkedId,
+          'image_list'
+        );
         const listMarkedId = markedChannelIdFromEntity(listEntity);
         if (listMarkedId !== null) {
-          db.addChannel(listMarkedId, listTitle, 'destination', listEntity.username || null);
+          const actualListTitle = listEntity.title || listTitle;
+          db.addChannel(listMarkedId, actualListTitle, 'destination', listEntity.username || null);
           db.saveChannelAccess({
             account_phone: resolved.account.phone,
             channel_id: listMarkedId,
             channel_type: 'destination',
             access_hash: (listEntity.accessHash || 0).toString(),
-            title: listTitle,
-            can_read: true,
-            can_post: true,
-            is_admin: true,
-            is_owner: true,
+            title: actualListTitle,
+            can_read: listRights.can_read,
+            can_post: listRights.can_post,
+            is_admin: listRights.is_admin,
+            is_owner: listRights.is_owner,
             access_state: 'verified',
+            permission_detail: listRights as unknown as Record<string, unknown>,
           });
-          await promoteOtherAccountsToCoAdmin(
-            resolved.client,
-            resolved.account.phone,
-            listEntity,
-            listMarkedId,
-            listTitle,
-            pool,
-            signal
-          );
-          createdTitles.push(listTitle);
+          db.linkChannels(destMarkedId, listMarkedId, 'image_list');
+          if (listRights.is_admin || listRights.is_owner) {
+            await promoteOtherAccountsToCoAdmin(
+              resolved.client,
+              resolved.account.phone,
+              listEntity,
+              listMarkedId,
+              actualListTitle,
+              pool,
+              signal
+            );
+          } else {
+            jobManager.log(
+              'warn',
+              `Skipping Co-Admin promotion in "${actualListTitle}": account is not an admin.`
+            );
+          }
+          createdTitles.push(actualListTitle);
         }
         step++;
         jobManager.update({ overall_done: step });

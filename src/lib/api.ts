@@ -200,11 +200,14 @@ export const api = {
       body: JSON.stringify(rules),
     }),
 
-  previewRebrand: (sample: string, rules: RebrandRules) =>
-    requestJson<{ ok: boolean; output: string; length: number }>('/api/rebrand/preview', {
-      method: 'POST',
-      body: JSON.stringify({ sample, rules }),
-    }),
+  previewRebrand: (sample: string, rules: RebrandRules, isMedia = true) =>
+    requestJson<{ ok: boolean; output: string; length: number; limit: number }>(
+      '/api/rebrand/preview',
+      {
+        method: 'POST',
+        body: JSON.stringify({ sample, rules, is_media: isMedia }),
+      }
+    ),
 
   uploadThumbnail: async (file: File) => {
     const fd = new FormData();

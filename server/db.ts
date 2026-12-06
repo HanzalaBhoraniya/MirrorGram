@@ -15,7 +15,15 @@ import {
   appendDiagnosticLog,
   ensureWorkspaceDirs,
   maskPhone,
+  restrictPathMode,
 } from './paths.ts';
+import {
+  decryptSecret,
+  encryptSecret,
+  isEncryptedSecret,
+  resolveDataKey,
+  type SecretPurpose,
+} from './secretStore.ts';
 
 export interface AccountRecord {
   phone: string;
@@ -106,6 +114,7 @@ export function rawChannelIdFromMarked(markedId: number): bigint {
 
 class TeleManagerDatabase {
   private db!: DatabaseSync;
+  private dataKey!: Buffer;
 
   constructor() {
     ensureWorkspaceDirs();
@@ -113,12 +122,128 @@ class TeleManagerDatabase {
   }
 
   private openAndInit(): void {
+    this.dataKey = resolveDataKey();
     this.db = new DatabaseSync(DB_PATH);
+    restrictPathMode(DB_PATH, 0o600);
     this.db.exec('PRAGMA busy_timeout = 30000;');
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.db.exec('PRAGMA journal_mode = DELETE;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.initSchema();
+    this.migratePlaintextAccountSecrets();
+    this.migrateLegacyBackupCredentials();
+  }
+
+  private decryptAccountSecret(
+    value: string | null | undefined,
+    purpose: SecretPurpose
+  ): string {
+    return decryptSecret(value, this.dataKey, purpose);
+  }
+
+  private decryptAccountRow(row: AccountRecord): AccountRecord {
+    return {
+      ...row,
+      api_hash: this.decryptAccountSecret(row.api_hash, 'api_hash'),
+      session_string: this.decryptAccountSecret(row.session_string, 'session_string'),
+    };
+  }
+
+  /**
+   * Migrates legacy plaintext credentials to authenticated encryption. The key
+   * lives outside the database and is created once per installation.
+   */
+  private encryptPlaintextAccountRows(database: DatabaseSync): number {
+    const columns = database.prepare('PRAGMA table_info(accounts)').all() as Array<{
+      name: string;
+    }>;
+    const names = new Set(columns.map((column) => column.name));
+    if (!names.has('phone') || !names.has('api_hash') || !names.has('session_string')) {
+      return 0;
+    }
+
+    const rows = database
+      .prepare('SELECT phone, api_hash, session_string FROM accounts')
+      .all() as Array<{ phone: string; api_hash: string; session_string: string }>;
+    const update = database.prepare(
+      'UPDATE accounts SET api_hash = ?, session_string = ? WHERE phone = ?'
+    );
+
+    let migrated = 0;
+    database.exec('BEGIN IMMEDIATE;');
+    try {
+      for (const row of rows) {
+        if (
+          (!row.api_hash || isEncryptedSecret(row.api_hash)) &&
+          (!row.session_string || isEncryptedSecret(row.session_string))
+        ) {
+          continue;
+        }
+        update.run(
+          encryptSecret(row.api_hash, this.dataKey, 'api_hash'),
+          encryptSecret(row.session_string, this.dataKey, 'session_string'),
+          row.phone
+        );
+        migrated++;
+      }
+      database.exec('COMMIT;');
+    } catch (err) {
+      try {
+        database.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+    return migrated;
+  }
+
+  private migratePlaintextAccountSecrets(): void {
+    if (this.encryptPlaintextAccountRows(this.db) > 0) {
+      // Rebuild once after migration so stale plaintext pages are not left in
+      // free space inside the exported database file.
+      try {
+        this.db.exec('VACUUM;');
+      } catch {
+        // Encryption is already committed; VACUUM is defense-in-depth only.
+      }
+    }
+  }
+
+  /**
+   * Older safety backups may contain plaintext accounts from before credential
+   * encryption was enabled. Migrate those files with the installation key so a
+   * downloaded legacy backup does not bypass encryption of the live database.
+   */
+  public migrateLegacyBackupCredentials(): void {
+    ensureWorkspaceDirs();
+    for (const filename of fs.readdirSync(DB_BACKUP_DIR)) {
+      if (!filename.endsWith('.db')) continue;
+      const fullPath = path.join(DB_BACKUP_DIR, filename);
+      let backup: DatabaseSync | null = null;
+      try {
+        backup = new DatabaseSync(fullPath);
+        backup.exec('PRAGMA busy_timeout = 2000;');
+        if (this.encryptPlaintextAccountRows(backup) > 0) {
+          restrictPathMode(fullPath, 0o600);
+          try {
+            backup.exec('VACUUM;');
+          } catch {
+            // Keep the encrypted row values even if a full rebuild is not possible.
+          }
+          appendDiagnosticLog('INFO', 'legacy_backup_credentials_encrypted', { filename });
+        }
+      } catch {
+        // Ignore malformed/unrelated SQLite files; they are never served as
+        // trusted backups without an explicit download.
+      } finally {
+        try {
+          backup?.close();
+        } catch {
+          // ignore close errors
+        }
+      }
+    }
   }
 
   private runInTransaction<T>(fn: () => T): T {
@@ -216,8 +341,17 @@ class TeleManagerDatabase {
         verified_at REAL,
         PRIMARY KEY(source_id, dest_id)
       );
+      CREATE TABLE IF NOT EXISTS channel_links (
+        source_id INTEGER NOT NULL,
+        dest_id INTEGER NOT NULL,
+        relation TEXT NOT NULL CHECK(relation IN ('backup', 'image_list')),
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL,
+        PRIMARY KEY(source_id, dest_id, relation)
+      );
       CREATE INDEX IF NOT EXISTS idx_transfer_lookup ON transfer_history (source_id, dest_id, status);
       CREATE INDEX IF NOT EXISTS idx_transfer_method ON transfer_history (source_id, dest_id, method);
+      CREATE INDEX IF NOT EXISTS idx_channel_links_source ON channel_links (source_id, relation);
     `);
 
     // Backwards-compatible column migrations matching Python Telethon suite
@@ -265,6 +399,7 @@ class TeleManagerDatabase {
     const filename = `tele_manager_${label}_${stamp}.db`;
     const target = path.join(DB_BACKUP_DIR, filename);
     fs.copyFileSync(DB_PATH, target);
+    restrictPathMode(target, 0o600);
 
     // Keep most recent 25 backups like Python script
     const files = this.listBackups();
@@ -325,6 +460,7 @@ class TeleManagerDatabase {
     this.db.close();
     try {
       fs.copyFileSync(tempUploadPath, DB_PATH);
+      restrictPathMode(DB_PATH, 0o600);
       this.openAndInit();
     } catch (err) {
       this.openAndInit();
@@ -365,16 +501,17 @@ class TeleManagerDatabase {
   // ---------------- ACCOUNTS ----------------
 
   public listAccountsRaw(): AccountRecord[] {
-    return this.db
+    const rows = this.db
       .prepare('SELECT * FROM accounts ORDER BY first_name COLLATE NOCASE, phone')
       .all() as unknown as AccountRecord[];
+    return rows.map((row) => this.decryptAccountRow(row));
   }
 
   public getAccountRaw(phone: string): AccountRecord | null {
     const row = this.db.prepare('SELECT * FROM accounts WHERE phone = ? LIMIT 1').get(phone) as
       | AccountRecord
       | undefined;
-    return row || null;
+    return row ? this.decryptAccountRow(row) : null;
   }
 
   public listAccountsDTO(): AccountDTO[] {
@@ -404,6 +541,12 @@ class TeleManagerDatabase {
     premium?: boolean;
   }): void {
     const now = Date.now() / 1000;
+    const encryptedApiHash = encryptSecret(params.api_hash, this.dataKey, 'api_hash');
+    const encryptedSession = encryptSecret(
+      params.session_string,
+      this.dataKey,
+      'session_string'
+    );
     this.db
       .prepare(
         `INSERT OR IGNORE INTO accounts
@@ -413,8 +556,8 @@ class TeleManagerDatabase {
       .run(
         params.phone,
         params.api_id,
-        params.api_hash,
-        params.session_string,
+        encryptedApiHash,
+        encryptedSession,
         params.username || null,
         params.first_name || null,
         now,
@@ -431,8 +574,8 @@ class TeleManagerDatabase {
       )
       .run(
         params.api_id,
-        params.api_hash,
-        params.session_string,
+        encryptedApiHash,
+        encryptedSession,
         params.username || null,
         params.first_name || null,
         now,
@@ -529,6 +672,63 @@ class TeleManagerDatabase {
     return this.db
       .prepare('SELECT * FROM channels WHERE active = 1 ORDER BY channel_type, title COLLATE NOCASE')
       .all() as unknown as RawChannelRecord[];
+  }
+
+  public linkChannels(
+    sourceId: number,
+    destId: number,
+    relation: 'backup' | 'image_list'
+  ): void {
+    if (!Number.isSafeInteger(sourceId) || !Number.isSafeInteger(destId)) return;
+    const now = Date.now() / 1000;
+    this.db
+      .prepare(
+        `INSERT INTO channel_links (source_id, dest_id, relation, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(source_id, dest_id, relation) DO UPDATE SET updated_at = excluded.updated_at`
+      )
+      .run(sourceId, destId, relation, now, now);
+  }
+
+  public getLinkedChannels(
+    sourceId: number,
+    relation: 'backup' | 'image_list'
+  ): RawChannelRecord[] {
+    return this.db
+      .prepare(
+        `SELECT c.* FROM channel_links l
+         JOIN channels c ON c.channel_id = l.dest_id AND c.channel_type = 'destination'
+         WHERE l.source_id = ? AND l.relation = ? AND c.active = 1
+         ORDER BY l.updated_at DESC, c.title COLLATE NOCASE`
+      )
+      .all(sourceId, relation) as unknown as RawChannelRecord[];
+  }
+
+  /**
+   * Destinations that have an explicit relationship to this source through a
+   * prior link or backup cursor. Title-only matches are intentionally excluded.
+   */
+  public getKnownListChannels(parentId: number): RawChannelRecord[] {
+    const linked = this.getLinkedChannels(parentId, 'image_list');
+    if (linked.length > 0) return linked;
+    const legacy = this.findAssociatedListChannel(parentId);
+    return legacy ? [legacy] : [];
+  }
+
+  public getKnownBackupDestinations(sourceId: number): RawChannelRecord[] {
+    const byId = new Map<number, RawChannelRecord>();
+    for (const channel of this.getLinkedChannels(sourceId, 'backup')) {
+      byId.set(channel.channel_id, channel);
+    }
+    const cursorRows = this.db
+      .prepare('SELECT dest_id FROM cursors WHERE source_id = ?')
+      .all(sourceId) as Array<{ dest_id: number }>;
+    for (const row of cursorRows) {
+      if (byId.has(row.dest_id)) continue;
+      const channel = this.getChannel(row.dest_id, 'destination');
+      if (channel) byId.set(channel.channel_id, channel);
+    }
+    return [...byId.values()];
   }
 
   public setChannelCompleted(channelId: number, isCompleted: boolean): void {
@@ -1065,19 +1265,24 @@ class TeleManagerDatabase {
     }
   }
 
-  public findAssociatedListChannel(destChannelId: number, destTitle: string): RawChannelRecord | null {
+  public findAssociatedListChannel(destChannelId: number, _destTitle?: string): RawChannelRecord | null {
+    // An explicit image_list link remains authoritative even if the channel was
+    // later renamed outside the conventional "… list" title format.
+    const explicit = this.getLinkedChannels(destChannelId, 'image_list');
+    if (explicit.length === 1) return explicit[0];
+    if (explicit.length > 1) return null;
+
+    // Legacy fallback: a cursor is an explicit source/list relationship created
+    // by the indexer. Never associate channels merely because titles match.
     const cursorRows = this.db
-      .prepare('SELECT dest_id FROM cursors WHERE source_id = ?')
+      .prepare('SELECT dest_id FROM cursors WHERE source_id = ? ORDER BY updated_at DESC')
       .all(destChannelId) as Array<{ dest_id: number }>;
-    for (const r of cursorRows) {
-      const ch = this.getChannel(r.dest_id, 'destination');
-      if (ch && isListChannelTitle(ch.title)) return ch;
+    const legacy = new Map<number, RawChannelRecord>();
+    for (const row of cursorRows) {
+      const channel = this.getChannel(row.dest_id, 'destination');
+      if (channel && isListChannelTitle(channel.title)) legacy.set(channel.channel_id, channel);
     }
-    const expected = `${destTitle.trim()} list`.toLowerCase();
-    for (const ch of this.listChannelsRaw('destination')) {
-      if (ch.title.trim().toLowerCase() === expected) return ch;
-    }
-    return null;
+    return legacy.size === 1 ? [...legacy.values()][0] : null;
   }
 
   public listBackupPairsDTO(): BackupPairSummaryDTO[] {

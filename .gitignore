@@ -9,3 +9,6 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local MirrorGram credential-encryption key material
+.mirrorgram-data-key

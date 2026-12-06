@@ -13,6 +13,21 @@ import {
 import { jobManager } from './jobManager.ts';
 import { appendDiagnosticLog, maskPhone } from './paths.ts';
 import { buildGramJsSession, serializeTelethonCompatibleSession } from './sessionBridge.ts';
+import {
+  classifyTelegramError,
+  extractFloodSeconds,
+  isFatalTelegramError,
+  isForwardsRestrictedError,
+} from './telegramErrors.ts';
+
+export {
+  classifyTelegramError,
+  extractFloodSeconds,
+  isFatalTelegramError,
+  isForwardsRestrictedError,
+  isTelegramPermissionError,
+  telegramErrorMessage,
+} from './telegramErrors.ts';
 
 export interface RightsSnapshot {
   can_read: boolean;
@@ -50,44 +65,6 @@ setInterval(() => {
 
 export function toBigIntArg(value: string | number | bigint): ReturnType<typeof helpers.returnBigInt> {
   return helpers.returnBigInt(String(value));
-}
-
-export function extractFloodSeconds(err: unknown): number | null {
-  if (!err || typeof err !== 'object') return null;
-  const anyErr = err as { seconds?: number; errorMessage?: string; message?: string };
-  if (typeof anyErr.seconds === 'number' && anyErr.seconds > 0) {
-    return Math.ceil(anyErr.seconds);
-  }
-  const msg = String(anyErr.errorMessage || anyErr.message || '');
-  const match = msg.match(/FLOOD_(?:PREMIUM_)?WAIT_(\d+)/i) || msg.match(/wait of (\d+) seconds/i);
-  if (match) {
-    return Math.max(1, Number(match[1]));
-  }
-  return null;
-}
-
-const FATAL_PATTERNS = [
-  'AUTH_KEY_UNREGISTERED',
-  'AUTH_KEY_INVALID',
-  'AUTH_KEY_DUPLICATED',
-  'SESSION_REVOKED',
-  'SESSION_EXPIRED',
-  'USER_DEACTIVATED',
-  'PHONE_NUMBER_BANNED',
-  'CHANNEL_PRIVATE',
-  'CHANNEL_INVALID',
-  'CHAT_WRITE_FORBIDDEN',
-  'CHAT_ADMIN_REQUIRED',
-];
-
-export function isFatalTelegramError(err: unknown): boolean {
-  const msg = String((err as { errorMessage?: string; message?: string })?.errorMessage || (err as Error)?.message || '');
-  return FATAL_PATTERNS.some((p) => msg.includes(p));
-}
-
-export function isForwardsRestrictedError(err: unknown): boolean {
-  const msg = String((err as { errorMessage?: string; message?: string })?.errorMessage || (err as Error)?.message || '');
-  return msg.includes('CHAT_FORWARDS_RESTRICTED') || msg.includes('MESSAGE_ID_INVALID') === false && msg.toLowerCase().includes('restricted');
 }
 
 export function accountDisplayName(acc: Pick<AccountRecord, 'first_name' | 'username' | 'phone'>): string {
@@ -831,6 +808,9 @@ export async function repairSavedChannelEntity(
       });
       verifiedCount++;
     } catch (err) {
+      const kind = classifyTelegramError(err);
+      const transient = kind === 'transient' || kind === 'flood_wait' || kind === 'fatal_auth';
+      const previous = db.getChannelAccess(acc.phone, channelId, channelType);
       db.saveChannelAccess({
         account_phone: acc.phone,
         channel_id: channelId,
@@ -838,11 +818,11 @@ export async function repairSavedChannelEntity(
         access_hash: 0n,
         title: chan.title,
         username: chan.username,
-        can_read: false,
-        can_post: false,
-        is_admin: false,
-        is_owner: false,
-        access_state: 'no_access',
+        can_read: transient ? Boolean(previous?.can_read) : false,
+        can_post: transient ? Boolean(previous?.can_post) : false,
+        is_admin: transient ? Boolean(previous?.is_admin) : false,
+        is_owner: transient ? Boolean(previous?.is_owner) : false,
+        access_state: transient ? 'unreachable' : 'no_access',
         verify_error: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -888,6 +868,7 @@ export async function runPermissionMatrixRefresh(signal: AbortSignal): Promise<s
 
       if (!authorized) {
         for (const chan of channels) {
+          const previous = db.getChannelAccess(acc.phone, chan.channel_id, chan.channel_type);
           db.saveChannelAccess({
             account_phone: acc.phone,
             channel_id: chan.channel_id,
@@ -895,10 +876,10 @@ export async function runPermissionMatrixRefresh(signal: AbortSignal): Promise<s
             access_hash: 0n,
             title: chan.title,
             username: chan.username,
-            can_read: false,
-            can_post: false,
-            is_admin: false,
-            is_owner: false,
+            can_read: Boolean(previous?.can_read),
+            can_post: Boolean(previous?.can_post),
+            is_admin: Boolean(previous?.is_admin),
+            is_owner: Boolean(previous?.is_owner),
             access_state: 'unreachable',
             verify_error: 'Account session unavailable',
           });
@@ -929,6 +910,10 @@ export async function runPermissionMatrixRefresh(signal: AbortSignal): Promise<s
           });
           jobManager.log('info', `${accountDisplayName(acc)} × ${chan.title} → ${describeRights(rights)}`);
         } catch (err) {
+          const kind = classifyTelegramError(err);
+          const transient =
+            kind === 'transient' || kind === 'flood_wait' || kind === 'fatal_auth';
+          const previous = db.getChannelAccess(acc.phone, chan.channel_id, chan.channel_type);
           db.saveChannelAccess({
             account_phone: acc.phone,
             channel_id: chan.channel_id,
@@ -936,11 +921,11 @@ export async function runPermissionMatrixRefresh(signal: AbortSignal): Promise<s
             access_hash: 0n,
             title: chan.title,
             username: chan.username,
-            can_read: false,
-            can_post: false,
-            is_admin: false,
-            is_owner: false,
-            access_state: 'no_access',
+            can_read: transient ? Boolean(previous?.can_read) : false,
+            can_post: transient ? Boolean(previous?.can_post) : false,
+            is_admin: transient ? Boolean(previous?.is_admin) : false,
+            is_owner: transient ? Boolean(previous?.is_owner) : false,
+            access_state: transient ? 'unreachable' : 'no_access',
             verify_error: err instanceof Error ? err.message : String(err),
           });
         }

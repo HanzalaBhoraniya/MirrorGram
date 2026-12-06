@@ -17,7 +17,8 @@
     "electron:dev": "npm run build:desktop && electron .",
     "preview": "vite preview",
     "clean": "node -e \"import('fs').then(fs=>{for(const p of ['dist','dist-server','release','server.js'])fs.rmSync(p,{recursive:true,force:true})})\"",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -29,7 +30,7 @@
     "pdfkit": "^0.21.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
-    "telegram": "^2.26.22",
+    "telegram": "2.26.22",
     "ws": "^8.23.1"
   },
   "devDependencies": {
@@ -50,5 +51,8 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.0"
+  },
+  "engines": {
+    "node": ">=22.13.0"
   }
 }
