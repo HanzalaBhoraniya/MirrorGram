@@ -167,7 +167,7 @@ export default function App() {
     snapshot?.job.status === 'running' || snapshot?.job.status === 'stopping';
 
   return (
-    <div className="min-h-screen bg-[#0E1621] text-[#F5F5F5] flex">
+    <div className="app-shell min-h-screen text-[#F5F5F5] flex">
       {/* Hidden SQLite DB file input */}
       <input
         ref={dbInputRef}
@@ -187,16 +187,19 @@ export default function App() {
 
       {/* Left Sidebar (260px fixed) */}
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-[260px] shrink-0 bg-[#17212B] border-r border-[#232E3C] flex flex-col transition-transform lg:translate-x-0 ${
+        className={`app-sidebar fixed lg:sticky top-0 left-0 z-40 h-screen w-[260px] shrink-0 bg-[#17212B] border-r border-[#232E3C] flex flex-col transition-transform lg:translate-x-0 ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="h-16 px-5 border-b border-[#232E3C] flex items-center justify-between">
-          <div>
-            <div className="text-sm font-semibold tracking-tight text-[#F5F5F5]">
-              MirrorGram
+        <div className="app-brand h-16 px-5 border-b border-[#232E3C] flex items-center justify-between">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="app-brand-mark" aria-hidden="true">
+              <Radio className="w-[18px] h-[18px]" strokeWidth={2.5} />
             </div>
-            <div className="text-[11px] text-[#7F91A4]">Telegram Backup &amp; Channel Suite</div>
+            <div className="min-w-0">
+              <div className="app-brand-name text-[15px] font-semibold tracking-tight">MirrorGram</div>
+              <div className="app-brand-subtitle text-[9px] font-semibold uppercase mt-0.5">Local Telegram studio</div>
+            </div>
           </div>
           <button
             type="button"
@@ -220,10 +223,9 @@ export default function App() {
                   setActiveTab(item.id);
                   setMobileNavOpen(false);
                 }}
-                className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-[#2B5278]/45 text-[#6AB2F2] font-medium'
-                    : 'text-[#A8B7C5] hover:bg-[#202B36] hover:text-[#F5F5F5]'
+                aria-current={active ? 'page' : undefined}
+                className={`app-nav-item w-full flex items-center justify-between gap-2.5 px-3 py-2.5 text-sm whitespace-nowrap shrink-0 ${
+                  active ? 'is-active font-medium' : ''
                 }`}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
@@ -241,7 +243,7 @@ export default function App() {
         </nav>
 
         {/* Quiet Local Workspace Footer */}
-        <div className="px-5 py-4 border-t border-[#232E3C] text-xs text-[#7F91A4] space-y-1">
+        <div className="app-sidebar-footer px-5 py-4 border-t border-[#232E3C] text-xs text-[#7F91A4] space-y-1">
           <div className="flex items-center justify-between">
             <span>Accounts</span>
             <span className="font-mono tabular-nums text-[#E2EBF3]">
@@ -264,13 +266,17 @@ export default function App() {
               {jobActive ? 'Running' : 'Idle'}
             </span>
           </div>
+          <div className="mt-3 pt-3 border-t border-[#232E3C] flex items-center gap-2 text-[10px]">
+            <span className="live-dot" />
+            <span>Local workspace active</span>
+          </div>
         </div>
       </aside>
 
       {/* Main Column */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="app-main-column flex-1 min-w-0 flex flex-col">
         {/* Top Bar */}
-        <header className="sticky top-0 z-20 h-16 bg-[#17212B]/95 backdrop-blur border-b border-[#232E3C] px-4 sm:px-8 flex items-center justify-between gap-4">
+        <header className="app-topbar sticky top-0 z-20 h-16 border-b border-[#232E3C] px-4 sm:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -280,14 +286,15 @@ export default function App() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm truncate">
-              <span className="text-[#7F91A4] hidden sm:inline">MirrorGram</span>
+            <div className="flex items-center gap-2.5 text-sm truncate">
+              <span className="app-breadcrumb hidden sm:inline">Workspace</span>
               <span className="text-[#3A4A5C] hidden sm:inline">/</span>
               <h1 className="font-semibold text-[#F5F5F5] truncate">{activeNav.label}</h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span className="app-local-pill hidden sm:inline-flex"><span className="live-dot" />Local only</span>
             <button
               type="button"
               onClick={handleManualRefresh}
@@ -322,7 +329,7 @@ export default function App() {
         </header>
 
         {/* Workspace Content */}
-        <main className="flex-1 w-full max-w-[1400px] mx-auto px-4 sm:px-8 py-6 space-y-6">
+        <main className="app-main flex-1 w-full max-w-[1400px] mx-auto px-4 sm:px-8 py-7 space-y-6">
           {loadError ? (
             <div className="bg-[#17212B] border border-red-500/35 rounded-xl p-6 text-center space-y-3">
               <p className="text-sm font-medium text-red-400">{loadError}</p>

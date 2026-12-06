@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Play, RefreshCw, ShieldCheck, Upload, UserPlus, ArrowRight, CheckCircle2 } from 'lucide-react';
 import type { DashboardSnapshot, RoleDiscoveryResult } from '../types.ts';
-import { api } from '../lib/api.ts';
+import { api, formatBytes } from '../lib/api.ts';
 import { LiveJobMonitor } from './LiveJobMonitor.tsx';
 
 interface OverviewWorkspaceProps {
@@ -53,6 +53,23 @@ export function OverviewWorkspace({
   const activeAccounts = snapshot.accounts.filter((a) => a.account_status === 'active').length;
   const totalVerifiedTransfers = snapshot.pairs.reduce((acc, p) => acc + p.completed_count, 0);
   const jobBusy = snapshot.job.status === 'running' || snapshot.job.status === 'stopping';
+  const jobProgress = snapshot.job.overall_total && snapshot.job.overall_total > 0
+    ? Math.min(100, Math.round((snapshot.job.overall_done / snapshot.job.overall_total) * 100))
+    : snapshot.job.status === 'completed'
+      ? 100
+      : 0;
+  const workspaceState = jobBusy
+    ? 'IN PROGRESS'
+    : snapshot.job.status === 'paused_uncertain'
+      ? 'REVIEW NEEDED'
+      : snapshot.job.status === 'failed'
+        ? 'ATTENTION'
+        : 'READY';
+  const workspaceStateClass = jobBusy
+    ? 'is-active'
+    : snapshot.job.status === 'failed' || snapshot.job.status === 'paused_uncertain'
+      ? 'is-warning'
+      : '';
 
   const handleProbeRoles = async () => {
     if (!sourceId || !destId) {
@@ -128,6 +145,87 @@ export function OverviewWorkspace({
 
   return (
     <div className="space-y-6">
+      <section className="overview-hero">
+        <div>
+          <div className="overview-kicker">
+            <span className="live-dot" /> Private by design · local first
+          </div>
+          <h2 className="overview-hero-title">
+            Your Telegram archive,<br /><span>in your hands.</span>
+          </h2>
+          <p className="overview-hero-copy">
+            Back up channels, keep every transfer resumable, and build clean visual catalogs — all
+            from a workspace on your own device.
+          </p>
+          <div className="overview-trust-row">
+            <span><CheckCircle2 /> No cloud storage</span>
+            <span><CheckCircle2 /> Multi-account ready</span>
+            <span><CheckCircle2 /> Resumable jobs</span>
+          </div>
+        </div>
+
+        <div className="overview-console" aria-label="Local workspace status">
+          <div className="console-topbar">
+            <span className="console-window-dots" aria-hidden="true"><i /><i /><i /></span>
+            <span>mirrorgram / workspace</span>
+            <span className="hero-local-pill"><span className="live-dot" />Local</span>
+          </div>
+          <div className="console-job">
+            <div className="console-job-heading">
+              <div>
+                <span className="console-eyebrow">Workspace status</span>
+                <div className="console-job-title">
+                  {jobBusy
+                    ? snapshot.job.title
+                    : snapshot.job.status === 'paused_uncertain'
+                      ? 'Review transfer queue'
+                      : snapshot.job.status === 'failed'
+                        ? 'Last job needs attention'
+                        : snapshot.job.status === 'completed'
+                          ? 'Backup complete'
+                          : 'Ready to back up'}
+                </div>
+              </div>
+              <span className={`console-state ${workspaceStateClass}`}>{workspaceState}</span>
+            </div>
+            <div className="console-meta-row">
+              <span>{jobBusy ? snapshot.job.phase : 'Verified transfers'}</span>
+              <strong>
+                {jobBusy && snapshot.job.overall_total
+                  ? `${snapshot.job.overall_done.toLocaleString()} / ${snapshot.job.overall_total.toLocaleString()}`
+                  : totalVerifiedTransfers.toLocaleString()}
+              </strong>
+            </div>
+            <div
+              className="console-progress-track"
+              role="progressbar"
+              aria-label={`Workspace progress ${jobProgress}%`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={jobProgress}
+            >
+              <div className="console-progress-fill" style={{ width: `${jobProgress}%` }} />
+            </div>
+          </div>
+          <div className="console-stat-row">
+            <div className="console-stat">
+              <span>Accounts</span>
+              <strong>{snapshot.accounts.length}</strong>
+              <small>{activeAccounts} active</small>
+            </div>
+            <div className="console-stat">
+              <span>Channels</span>
+              <strong>{snapshot.channels.length}</strong>
+              <small>saved locally</small>
+            </div>
+          </div>
+          <div className="console-footer">
+            <span>Local database · {formatBytes(snapshot.db_stats.size_bytes)}</span>
+            <strong>{snapshot.db_stats.integrity?.toLowerCase() === 'ok' ? 'INTEGRITY OK' : 'CHECK NEEDED'}</strong>
+          </div>
+        </div>
+      </section>
+
       {/* Zero-State Getting Started Card */}
       {snapshot.accounts.length === 0 && (
         <section className="bg-[#17212B] border border-[#232E3C] rounded-xl p-6">
