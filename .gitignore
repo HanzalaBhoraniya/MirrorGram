@@ -9,6 +9,11 @@ coverage/
 *.log
 .env*
 !.env.example
-
-# Local MirrorGram credential-encryption key material
-.mirrorgram-data-key
+android/.gradle/
+android/build/
+android/app/build/
+android/app/libnode/
+android/app/src/main/assets/nodejs-project/
+android/local.properties
+android/*.jks
+android/*.keystore

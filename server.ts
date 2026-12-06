@@ -15,6 +15,7 @@ import {
   runPinImagesJob,
 } from './server/catalogEngine.ts';
 import { db, normalizeChannelId } from './server/db.ts';
+import { initSqliteEngine } from './server/sqliteAdapter.ts';
 import { jobManager } from './server/jobManager.ts';
 import {
   DB_BACKUP_DIR,
@@ -63,7 +64,16 @@ ensureWorkspaceDirs();
 
 function loadSecurityConfig() {
   try {
-    return resolveSecurityConfig();
+    const isDev = process.env.NODE_ENV !== 'production';
+    const rawHost = String(process.env.HOST || '').trim();
+    const isWildcardDevHost =
+      isDev &&
+      (rawHost === '0.0.0.0' || rawHost === '::') &&
+      !process.env.MIRRORGRAM_ALLOW_REMOTE &&
+      !process.env.MIRRORGRAM_API_TOKEN;
+    return resolveSecurityConfig(
+      isWildcardDevHost ? { ...process.env, HOST: '127.0.0.1' } : process.env
+    );
   } catch (err) {
     console.error(`MirrorGram security configuration error: ${err instanceof Error ? err.message : err}`);
     process.exit(1);
@@ -71,10 +81,13 @@ function loadSecurityConfig() {
 }
 
 const security = loadSecurityConfig();
+const isHostedDevPreview =
+  process.env.NODE_ENV !== 'production' &&
+  (process.env.DISABLE_HMR === 'true' || /\.run\.app$/i.test(String(process.env.APP_URL || '').replace(/^https?:\/\//, '').split('/')[0]));
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '2mb' }));
-app.use(createSecurityMiddleware(security));
+app.use(createSecurityMiddleware(security, { allowPreviewFrame: isHostedDevPreview }));
 registerAuthRoutes(app, security);
 
 function isSameHostOrigin(originHeader: string | undefined, hostHeader: string | undefined): boolean {
@@ -648,6 +661,7 @@ app.post('/api/database/import', uploadDb.single('database'), (req, res) => {
 });
 
 app.get('/api/database/export', (_req, res) => {
+  db.flush();
   if (!fs.existsSync(DB_PATH)) {
     res.status(404).json({ error: 'Database file not found.' });
     return;
@@ -707,6 +721,9 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 async function startServer() {
   ensureWorkspaceDirs();
   cleanupTempDir();
+  const sqliteEngine = await initSqliteEngine();
+  db.ensureOpen();
+  appendDiagnosticLog('INFO', 'server_boot', { sqliteEngine });
 
   const httpServer = http.createServer(app);
   const wss = new WebSocketServer({
@@ -757,7 +774,12 @@ async function startServer() {
     });
   }
 
-  const rawPort = process.env.PORT !== undefined ? Number(process.env.PORT) : 3000;
+  const rawPort =
+    process.env.MIRRORGRAM_PORT !== undefined
+      ? Number(process.env.MIRRORGRAM_PORT)
+      : process.env.NODE_ENV === 'production' && process.env.PORT !== undefined
+        ? Number(process.env.PORT)
+        : 3000;
   const PORT = Number.isFinite(rawPort) && rawPort >= 0 ? rawPort : 3000;
   const HOST = security.host;
 

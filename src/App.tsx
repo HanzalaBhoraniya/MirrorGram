@@ -35,13 +35,14 @@ interface ToastItem {
 const NAV_ITEMS: Array<{
   id: WorkspaceTab;
   label: string;
+  shortLabel: string;
   icon: typeof LayoutDashboard;
 }> = [
-  { id: 'overview', label: 'Overview & Backups', icon: LayoutDashboard },
-  { id: 'accounts', label: 'Accounts & Permissions', icon: Users },
-  { id: 'channels', label: 'Channels & Tools', icon: Radio },
-  { id: 'catalogs', label: 'Catalogs & PDFs', icon: BookOpen },
-  { id: 'rebrand', label: 'Rebranding & Data', icon: SlidersHorizontal },
+  { id: 'overview', label: 'Overview & Backups', shortLabel: 'Overview', icon: LayoutDashboard },
+  { id: 'accounts', label: 'Accounts & Permissions', shortLabel: 'Accounts', icon: Users },
+  { id: 'channels', label: 'Channels & Tools', shortLabel: 'Channels', icon: Radio },
+  { id: 'catalogs', label: 'Catalogs & PDFs', shortLabel: 'Catalogs', icon: BookOpen },
+  { id: 'rebrand', label: 'Rebranding & Data', shortLabel: 'Rebrand', icon: SlidersHorizontal },
 ];
 
 export default function App() {
@@ -167,7 +168,7 @@ export default function App() {
     snapshot?.job.status === 'running' || snapshot?.job.status === 'stopping';
 
   return (
-    <div className="app-shell min-h-screen text-[#F5F5F5] flex">
+    <div className="app-shell min-h-screen text-[#F1F6FC] flex overflow-x-hidden">
       {/* Hidden SQLite DB file input */}
       <input
         ref={dbInputRef}
@@ -180,38 +181,42 @@ export default function App() {
       {/* Mobile Sidebar Backdrop */}
       {mobileNavOpen && (
         <div
-          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-[1px] lg:hidden"
+          className="fixed inset-0 z-30 bg-black/65 backdrop-blur-[2px] lg:hidden"
           onClick={() => setMobileNavOpen(false)}
         />
       )}
 
-      {/* Left Sidebar (260px fixed) */}
+      {/* Left Sidebar (240px fixed) */}
       <aside
-        className={`app-sidebar fixed lg:sticky top-0 left-0 z-40 h-screen w-[260px] shrink-0 bg-[#17212B] border-r border-[#232E3C] flex flex-col transition-transform lg:translate-x-0 ${
+        className={`app-sidebar fixed lg:sticky top-0 left-0 z-40 h-screen w-[240px] shrink-0 border-r flex flex-col transition-transform lg:translate-x-0 ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="app-brand h-16 px-5 border-b border-[#232E3C] flex items-center justify-between">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="h-14 lg:h-16 px-4 border-b border-[#1B2735] flex items-center justify-between">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="app-brand-mark" aria-hidden="true">
-              <Radio className="w-[18px] h-[18px]" strokeWidth={2.5} />
+              <Radio className="w-4 h-4" strokeWidth={2.5} />
             </div>
             <div className="min-w-0">
-              <div className="app-brand-name text-[15px] font-semibold tracking-tight">MirrorGram</div>
-              <div className="app-brand-subtitle text-[9px] font-semibold uppercase mt-0.5">Local Telegram studio</div>
+              <div className="font-display text-[15px] font-semibold tracking-tight text-[#F1F6FC] leading-tight truncate">
+                MirrorGram
+              </div>
+              <div className="text-[11px] text-[#728197] leading-tight truncate">
+                Local Studio
+              </div>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
-            className="p-1.5 text-[#7F91A4] hover:text-[#F5F5F5] lg:hidden"
+            className="p-2 text-[#728197] hover:text-[#F1F6FC] lg:hidden"
             aria-label="Close navigation"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Workspaces">
+        <nav className="flex-1 px-2.5 py-3.5 space-y-1 overflow-y-auto" aria-label="Workspaces">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -224,7 +229,7 @@ export default function App() {
                   setMobileNavOpen(false);
                 }}
                 aria-current={active ? 'page' : undefined}
-                className={`app-nav-item w-full flex items-center justify-between gap-2.5 px-3 py-2.5 text-sm whitespace-nowrap shrink-0 ${
+                className={`app-nav-item w-full flex items-center justify-between gap-2.5 px-3 py-2 text-[13px] whitespace-nowrap shrink-0 ${
                   active ? 'is-active font-medium' : ''
                 }`}
               >
@@ -242,64 +247,53 @@ export default function App() {
           })}
         </nav>
 
-        {/* Quiet Local Workspace Footer */}
-        <div className="app-sidebar-footer px-5 py-4 border-t border-[#232E3C] text-xs text-[#7F91A4] space-y-1">
+        {/* Minimal Local Summary Footer */}
+        <div className="px-4 py-3.5 border-t border-[#1B2735] text-xs text-[#728197] space-y-1.5">
           <div className="flex items-center justify-between">
             <span>Accounts</span>
-            <span className="font-mono tabular-nums text-[#E2EBF3]">
+            <span className="font-mono tabular-nums text-[#DCE7F2]">
               {snapshot ? snapshot.accounts.length : '—'}
             </span>
           </div>
           <div className="flex items-center justify-between">
             <span>Channels</span>
-            <span className="font-mono tabular-nums text-[#E2EBF3]">
+            <span className="font-mono tabular-nums text-[#DCE7F2]">
               {snapshot ? snapshot.channels.length : '—'}
             </span>
           </div>
           <div className="flex items-center justify-between">
             <span>Job State</span>
-            <span
-              className={`font-medium ${
-                jobActive ? 'text-[#6AB2F2]' : 'text-[#A8B7C5]'
-              }`}
-            >
+            <span className={`font-medium ${jobActive ? 'text-[#38BDF8]' : 'text-[#A3B1C2]'}`}>
               {jobActive ? 'Running' : 'Idle'}
             </span>
-          </div>
-          <div className="mt-3 pt-3 border-t border-[#232E3C] flex items-center gap-2 text-[10px]">
-            <span className="live-dot" />
-            <span>Local workspace active</span>
           </div>
         </div>
       </aside>
 
       {/* Main Column */}
-      <div className="app-main-column flex-1 min-w-0 flex flex-col">
-        {/* Top Bar */}
-        <header className="app-topbar sticky top-0 z-20 h-16 border-b border-[#232E3C] px-4 sm:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Minimal Single-Row Top Bar */}
+        <header className="app-topbar sticky top-0 z-20 h-14 lg:h-16 border-b px-4 sm:px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="p-2 -ml-2 text-[#A8B7C5] hover:text-[#F5F5F5] lg:hidden"
+              className="p-2 -ml-2 text-[#A3B1C2] hover:text-[#F1F6FC] lg:hidden min-w-[40px] min-h-[40px] inline-flex items-center justify-center"
               aria-label="Open navigation"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2.5 text-sm truncate">
-              <span className="app-breadcrumb hidden sm:inline">Workspace</span>
-              <span className="text-[#3A4A5C] hidden sm:inline">/</span>
-              <h1 className="font-semibold text-[#F5F5F5] truncate">{activeNav.label}</h1>
-            </div>
+            <h1 className="text-sm sm:text-[15px] font-semibold text-[#F1F6FC] truncate">
+              {activeNav.label}
+            </h1>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <span className="app-local-pill hidden sm:inline-flex"><span className="live-dot" />Local only</span>
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleManualRefresh}
               disabled={refreshing}
-              className="p-2 text-[#8E9FAD] hover:text-[#F5F5F5] hover:bg-[#232E3C] rounded-lg transition-colors shrink-0"
+              className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-[#8F9FB2] hover:text-[#F1F6FC] hover:bg-[#141F2D] rounded-lg transition-colors shrink-0"
               title="Refresh workspace data"
               aria-label="Refresh workspace data"
             >
@@ -310,39 +304,41 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => dbInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#04131C] bg-[#16C6F3] hover:bg-[#0AA4D2] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Upload className="w-3.5 h-3.5" />
-                Import Database
+                <span className="hidden sm:inline">Import Database</span>
+                <span className="sm:hidden">Import DB</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => openAddAccount()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#04131C] bg-[#16C6F3] hover:bg-[#0AA4D2] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                Connect Account
+                <span className="hidden sm:inline">Connect Account</span>
+                <span className="sm:hidden">Connect</span>
               </button>
             )}
           </div>
         </header>
 
         {/* Workspace Content */}
-        <main className="app-main flex-1 w-full max-w-[1400px] mx-auto px-4 sm:px-8 py-7 space-y-6">
+        <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 pt-6 pb-24 lg:pb-8 space-y-6">
           {loadError ? (
-            <div className="bg-[#17212B] border border-red-500/35 rounded-xl p-6 text-center space-y-3">
+            <div className="bg-[#0E1520] border border-red-500/30 rounded-xl p-6 text-center space-y-3">
               <p className="text-sm font-medium text-red-400">{loadError}</p>
               <button
                 type="button"
                 onClick={fetchSnapshot}
-                className="px-4 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg"
+                className="px-4 py-2 text-xs font-medium text-[#04131C] bg-[#16C6F3] hover:bg-[#0AA4D2] rounded-lg"
               >
                 Retry Connection
               </button>
             </div>
           ) : !snapshot ? (
-            <div className="bg-[#17212B] border border-[#232E3C] rounded-xl p-12 text-center text-sm text-[#7F91A4]">
+            <div className="bg-[#0E1520] border border-[#1E2B3A] rounded-xl p-12 text-center text-sm text-[#728197]">
               Loading local workspace...
             </div>
           ) : (
@@ -400,6 +396,43 @@ export default function App() {
         </main>
       </div>
 
+      {/* Mobile Bottom Tab Navigation */}
+      <nav
+        aria-label="Mobile workspace navigation"
+        className="fixed bottom-0 inset-x-0 z-30 lg:hidden bg-[#0A1018]/95 backdrop-blur-md border-t border-[#1B2735] pb-safe"
+      >
+        <div className="grid grid-cols-5 h-14">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileNavOpen(false);
+                }}
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
+                  active ? 'text-[#16C6F3]' : 'text-[#728197] hover:text-[#DCE7F2]'
+                }`}
+              >
+                <Icon className="w-[18px] h-[18px]" />
+                <span className="text-[10px] font-medium leading-none truncate max-w-full px-1">
+                  {item.shortLabel}
+                </span>
+                {item.id === 'channels' && uncertainCount > 0 && (
+                  <span className="absolute top-1.5 right-1/4 text-[9px] font-mono tabular-nums font-semibold text-amber-400">
+                    {uncertainCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
       {/* Global Account Login Modal */}
       <AccountLoginModal
         open={loginModalOpen}
@@ -412,18 +445,18 @@ export default function App() {
       {/* Toast Stack */}
       {toasts.length > 0 && (
         <div
-          className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"
+          className="fixed bottom-20 lg:bottom-4 right-4 left-4 sm:left-auto z-50 flex flex-col gap-2 max-w-sm sm:w-full pointer-events-none"
           aria-live="polite"
         >
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`pointer-events-auto px-4 py-3 rounded-xl border bg-[#17212B] shadow-lg shadow-black/40 flex items-start gap-2.5 text-xs ${
+              className={`pointer-events-auto px-4 py-3 rounded-xl border bg-[#0E1520] shadow-lg shadow-black/50 flex items-start gap-2.5 text-xs ${
                 t.kind === 'error'
                   ? 'border-red-500/40 text-red-200'
                   : t.kind === 'success'
                     ? 'border-emerald-500/40 text-emerald-200'
-                    : 'border-[#2B3948] text-[#E2EBF3]'
+                    : 'border-[#293A4D] text-[#DCE7F2]'
               }`}
             >
               {t.kind === 'error' ? (
@@ -431,7 +464,7 @@ export default function App() {
               ) : t.kind === 'success' ? (
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               ) : (
-                <Info className="w-4 h-4 text-[#6AB2F2] shrink-0 mt-0.5" />
+                <Info className="w-4 h-4 text-[#38BDF8] shrink-0 mt-0.5" />
               )}
               <span className="leading-relaxed">{t.message}</span>
             </div>

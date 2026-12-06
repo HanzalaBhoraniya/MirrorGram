@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MirrorGram</string>
+    <string name="service_channel_name">MirrorGram Background Engine</string>
+    <string name="service_notification_title">MirrorGram is running</string>
+    <string name="service_notification_text">Local backup engine active on this device</string>
+</resources>

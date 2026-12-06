@@ -233,15 +233,23 @@ export function registerAuthRoutes(app: import('express').Express, config: Secur
  * Protects the API when a token is configured and blocks DNS-rebinding style
  * requests to a loopback-only server through an unexpected Host header.
  */
-export function createSecurityMiddleware(config: SecurityConfig): RequestHandler {
+export function createSecurityMiddleware(
+  config: SecurityConfig,
+  options?: { allowPreviewFrame?: boolean }
+): RequestHandler {
+  const allowPreviewFrame = Boolean(options?.allowPreviewFrame);
   return (req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader(
-      'Content-Security-Policy',
-      "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
-    );
+    if (allowPreviewFrame) {
+      res.setHeader('Content-Security-Policy', "base-uri 'self'; object-src 'none'");
+    } else {
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader(
+        'Content-Security-Policy',
+        "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+      );
+    }
     if (/^\/api(?:\/|$)/i.test(req.path) || /^\/auth(?:\/|$)/i.test(req.path)) {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Pragma', 'no-cache');

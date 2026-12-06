@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tg_bg_canvas">#0E1621</color>
+    <color name="tg_bg_surface">#17212B</color>
+    <color name="tg_accent">#3390EC</color>
+    <color name="tg_text_primary">#F5F5F5</color>
+    <color name="tg_text_muted">#7F91A4</color>
+</resources>

@@ -147,19 +147,19 @@ export function AccountLoginModal({
       aria-modal="true"
       aria-labelledby="account-login-title"
     >
-      <div className="w-full max-w-lg bg-[#17212B] border border-[#232E3C] rounded-xl shadow-2xl shadow-black/50 overflow-hidden">
+      <div className="w-full max-w-lg max-h-[90dvh] flex flex-col bg-[#0E1520] border border-[#1E2B3A] rounded-xl shadow-2xl shadow-black/50 overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-[#232E3C] flex items-center justify-between gap-4">
+        <div className="px-6 py-4 border-b border-[#1E2B3A] flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
-            <KeyRound className="w-4 h-4 text-[#6AB2F2] shrink-0" />
-            <h2 id="account-login-title" className="text-base font-semibold text-[#F5F5F5]">
+            <KeyRound className="w-4 h-4 text-[#38BDF8] shrink-0" />
+            <h2 id="account-login-title" className="text-base font-semibold text-[#F1F6FC]">
               {prefill ? 'Re-Login Telegram Account' : 'Connect Telegram Account'}
             </h2>
           </div>
           <button
             type="button"
             onClick={handleClose}
-            className="p-1.5 text-[#7F91A4] hover:text-[#F5F5F5] rounded-lg transition-colors"
+            className="p-1.5 text-[#728197] hover:text-[#F1F6FC] rounded-lg transition-colors"
             aria-label="Close modal"
           >
             <X className="w-4 h-4" />
@@ -167,21 +167,21 @@ export function AccountLoginModal({
         </div>
 
         {/* Step Indicator */}
-        <div className="px-6 py-3 bg-[#1E2A36]/70 border-b border-[#232E3C] flex items-center gap-3 text-xs">
-          <span className={step === 'credentials' ? 'font-semibold text-[#6AB2F2]' : 'text-[#7F91A4]'}>
+        <div className="px-6 py-3 bg-[#111B28]/80 border-b border-[#1E2B3A] flex items-center gap-3 text-xs">
+          <span className={step === 'credentials' ? 'font-semibold text-[#38BDF8]' : 'text-[#728197]'}>
             1. Phone & API Keys
           </span>
           <span className="text-[#3A4A5C]">/</span>
-          <span className={step === 'code' ? 'font-semibold text-[#6AB2F2]' : 'text-[#7F91A4]'}>
+          <span className={step === 'code' ? 'font-semibold text-[#38BDF8]' : 'text-[#728197]'}>
             2. Telegram Code
           </span>
           <span className="text-[#3A4A5C]">/</span>
-          <span className={step === 'password' ? 'font-semibold text-[#6AB2F2]' : 'text-[#7F91A4]'}>
+          <span className={step === 'password' ? 'font-semibold text-[#38BDF8]' : 'text-[#728197]'}>
             3. 2FA Password (if enabled)
           </span>
         </div>
 
-        <div className="p-6">
+        <div className="p-6 overflow-y-auto">
           {error && (
             <div className="mb-4 px-3.5 py-2.5 text-xs text-red-200 bg-red-500/15 border border-red-500/35 rounded-lg">
               {error}
@@ -190,15 +190,15 @@ export function AccountLoginModal({
 
           {step === 'credentials' && (
             <form onSubmit={handleStartAuth} className="space-y-4">
-              <p className="text-xs text-[#A8B7C5] leading-relaxed">
-                Sign in directly to Telegram from your computer. Your session is stored locally in{' '}
-                <span className="font-mono text-[#E2EBF3]">tele_manager.db</span> and never sent to
+              <p className="text-xs text-[#A3B1C2] leading-relaxed">
+                Sign in directly to Telegram from your device. Your session is stored locally in{' '}
+                <span className="font-mono text-[#DCE7F2]">tele_manager.db</span> and never sent to
                 third-party servers. Get your API ID and API Hash from{' '}
                 <a
                   href="https://my.telegram.org/apps"
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-[#6AB2F2] hover:text-[#89C4F8] underline"
+                  className="inline-flex items-center gap-1 text-[#38BDF8] hover:text-[#89C4F8] underline"
                 >
                   my.telegram.org
                   <ExternalLink className="w-3 h-3" />
@@ -207,7 +207,7 @@ export function AccountLoginModal({
               </p>
 
               <div>
-                <label className="block text-xs font-medium text-[#A8B7C5] mb-1.5">
+                <label className="block text-xs font-medium text-[#A3B1C2] mb-1.5">
                   Phone Number (with country code)
                 </label>
                 <input
@@ -217,13 +217,13 @@ export function AccountLoginModal({
                   placeholder="+15551234567"
                   autoComplete="tel"
                   required
-                  className="w-full px-3 py-2 text-sm font-mono bg-[#0E1621] text-[#F5F5F5] placeholder:text-[#5B6E82] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
+                  className="w-full px-3 py-2 text-sm font-mono bg-[#0B121B] text-[#F1F6FC] placeholder:text-[#5F7086] border border-[#293A4D] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#16C6F3]/30 focus:border-[#16C6F3]"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-[#A8B7C5] mb-1.5">
+                  <label className="block text-xs font-medium text-[#A3B1C2] mb-1.5">
                     Telegram API ID
                   </label>
                   <input
@@ -233,11 +233,11 @@ export function AccountLoginModal({
                     onChange={(e) => setApiId(e.target.value)}
                     placeholder="12345678"
                     required
-                    className="w-full px-3 py-2 text-sm font-mono bg-[#0E1621] text-[#F5F5F5] placeholder:text-[#5B6E82] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
+                    className="w-full px-3 py-2 text-sm font-mono bg-[#0B121B] text-[#F1F6FC] placeholder:text-[#5F7086] border border-[#293A4D] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#16C6F3]/30 focus:border-[#16C6F3]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#A8B7C5] mb-1.5">
+                  <label className="block text-xs font-medium text-[#A3B1C2] mb-1.5">
                     Telegram API Hash
                   </label>
                   <input
@@ -247,7 +247,7 @@ export function AccountLoginModal({
                     placeholder="32-character hash"
                     autoComplete="off"
                     required
-                    className="w-full px-3 py-2 text-sm font-mono bg-[#0E1621] text-[#F5F5F5] placeholder:text-[#5B6E82] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
+                    className="w-full px-3 py-2 text-sm font-mono bg-[#0B121B] text-[#F1F6FC] placeholder:text-[#5F7086] border border-[#293A4D] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#16C6F3]/30 focus:border-[#16C6F3]"
                   />
                 </div>
               </div>
@@ -256,14 +256,14 @@ export function AccountLoginModal({
                 <button
                   type="button"
                   onClick={handleClose}
-                  className="px-3.5 py-2 text-xs font-medium text-[#E2EBF3] bg-[#202B36] hover:bg-[#283544] border border-[#2B3948] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="px-3.5 py-2 text-xs font-medium text-[#DCE7F2] bg-[#141F2D] hover:bg-[#1A283A] border border-[#293A4D] rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#04131C] bg-[#16C6F3] hover:bg-[#0AA4D2] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   {busy ? 'Sending Code...' : 'Send Verification Code'}
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -274,14 +274,14 @@ export function AccountLoginModal({
 
           {step === 'code' && (
             <form onSubmit={handleVerifyCode} className="space-y-4">
-              <p className="text-xs text-[#A8B7C5] leading-relaxed">
+              <p className="text-xs text-[#A3B1C2] leading-relaxed">
                 Check your Telegram app on another device or SMS for{' '}
-                <span className="font-mono text-[#F5F5F5]">{phone}</span> and enter the 5-digit
+                <span className="font-mono text-[#F1F6FC]">{phone}</span> and enter the 5-digit
                 login code below.
               </p>
 
               <div>
-                <label className="block text-xs font-medium text-[#A8B7C5] mb-1.5">
+                <label className="block text-xs font-medium text-[#A3B1C2] mb-1.5">
                   Telegram Verification Code
                 </label>
                 <input
@@ -292,7 +292,7 @@ export function AccountLoginModal({
                   placeholder="12345"
                   autoFocus
                   required
-                  className="w-full px-3 py-2.5 text-base font-mono tracking-widest bg-[#0E1621] text-[#F5F5F5] placeholder:text-[#5B6E82] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
+                  className="w-full px-3 py-2.5 text-base font-mono tracking-widest bg-[#0B121B] text-[#F1F6FC] placeholder:text-[#5F7086] border border-[#293A4D] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#16C6F3]/30 focus:border-[#16C6F3]"
                 />
               </div>
 
@@ -308,7 +308,7 @@ export function AccountLoginModal({
                     setStep('credentials');
                     setError(null);
                   }}
-                  className="px-3 py-2 text-xs font-medium text-[#A8B7C5] hover:text-[#F5F5F5] transition-colors whitespace-nowrap shrink-0"
+                  className="px-3 py-2 text-xs font-medium text-[#A3B1C2] hover:text-[#F1F6FC] transition-colors whitespace-nowrap shrink-0"
                 >
                   Back
                 </button>
@@ -316,14 +316,14 @@ export function AccountLoginModal({
                   <button
                     type="button"
                     onClick={handleClose}
-                    className="px-3.5 py-2 text-xs font-medium text-[#E2EBF3] bg-[#202B36] hover:bg-[#283544] border border-[#2B3948] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    className="px-3.5 py-2 text-xs font-medium text-[#DCE7F2] bg-[#141F2D] hover:bg-[#1A283A] border border-[#293A4D] rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={busy}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#04131C] bg-[#16C6F3] hover:bg-[#0AA4D2] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
                     {busy ? 'Verifying...' : 'Verify Code'}
                     <ShieldCheck className="w-3.5 h-3.5" />
@@ -335,13 +335,13 @@ export function AccountLoginModal({
 
           {step === 'password' && (
             <form onSubmit={handleVerifyPassword} className="space-y-4">
-              <p className="text-xs text-[#A8B7C5] leading-relaxed">
+              <p className="text-xs text-[#A3B1C2] leading-relaxed">
                 This Telegram account is protected by Two-Step Verification. Enter your cloud
                 password to finish signing in. Your password is never stored on disk.
               </p>
 
               <div>
-                <label className="block text-xs font-medium text-[#A8B7C5] mb-1.5">
+                <label className="block text-xs font-medium text-[#A3B1C2] mb-1.5">
                   Telegram Cloud Password (2FA)
                 </label>
                 <input
@@ -351,7 +351,7 @@ export function AccountLoginModal({
                   placeholder="Enter your 2FA password"
                   autoFocus
                   required
-                  className="w-full px-3 py-2 text-sm bg-[#0E1621] text-[#F5F5F5] placeholder:text-[#5B6E82] border border-[#2B3948] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3390EC]/30 focus:border-[#3390EC]"
+                  className="w-full px-3 py-2 text-sm bg-[#0B121B] text-[#F1F6FC] placeholder:text-[#5F7086] border border-[#293A4D] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#16C6F3]/30 focus:border-[#16C6F3]"
                 />
               </div>
 
@@ -359,14 +359,14 @@ export function AccountLoginModal({
                 <button
                   type="button"
                   onClick={handleClose}
-                  className="px-3.5 py-2 text-xs font-medium text-[#E2EBF3] bg-[#202B36] hover:bg-[#283544] border border-[#2B3948] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="px-3.5 py-2 text-xs font-medium text-[#DCE7F2] bg-[#141F2D] hover:bg-[#1A283A] border border-[#293A4D] rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#3390EC] hover:bg-[#2A7ED0] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#04131C] bg-[#16C6F3] hover:bg-[#0AA4D2] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   {busy ? 'Signing In...' : 'Complete Sign-In'}
                   <ShieldCheck className="w-3.5 h-3.5" />

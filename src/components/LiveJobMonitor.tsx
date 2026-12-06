@@ -49,7 +49,7 @@ export function LiveJobMonitor({ job, compact = false, onNotify }: LiveJobMonito
 
   const statusTone =
     job.status === 'running'
-      ? 'text-[#6AB2F2]'
+      ? 'text-[#38BDF8]'
       : job.status === 'stopping'
         ? 'text-amber-400'
         : job.status === 'completed'
@@ -58,7 +58,7 @@ export function LiveJobMonitor({ job, compact = false, onNotify }: LiveJobMonito
             ? 'text-amber-400'
             : job.status === 'failed'
               ? 'text-red-400'
-              : 'text-[#7F91A4]';
+              : 'text-[#728197]';
 
   const statusLabel =
     job.status === 'running'
@@ -74,10 +74,10 @@ export function LiveJobMonitor({ job, compact = false, onNotify }: LiveJobMonito
               : 'Idle';
 
   return (
-    <section className="bg-[#17212B] border border-[#232E3C] rounded-xl p-5">
+    <section className="bg-[#0E1520] border border-[#1E2B3A] rounded-xl p-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#7F91A4]">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#728197]">
             <span className={`font-semibold ${statusTone}`}>{statusLabel}</span>
             <span aria-hidden="true">·</span>
             <span>{job.phase}</span>
@@ -88,8 +88,8 @@ export function LiveJobMonitor({ job, compact = false, onNotify }: LiveJobMonito
               </>
             )}
           </div>
-          <h3 className="mt-1 text-base font-semibold text-[#F5F5F5] truncate">{job.title}</h3>
-          <p className="mt-0.5 text-sm text-[#A8B7C5]">{job.action}</p>
+          <h3 className="mt-1 text-base font-semibold text-[#F1F6FC] truncate">{job.title}</h3>
+          <p className="mt-0.5 text-sm text-[#A3B1C2]">{job.action}</p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -107,7 +107,7 @@ export function LiveJobMonitor({ job, compact = false, onNotify }: LiveJobMonito
           <button
             type="button"
             onClick={() => setShowLogs((v) => !v)}
-            className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-[#A8B7C5] hover:text-[#F5F5F5] bg-[#202B36] hover:bg-[#283544] border border-[#2B3948] rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-[#A3B1C2] hover:text-[#F1F6FC] bg-[#141F2D] hover:bg-[#1A283A] border border-[#293A4D] rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             Activity Log ({job.logs.length})
             {showLogs ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -139,16 +139,16 @@ export function LiveJobMonitor({ job, compact = false, onNotify }: LiveJobMonito
       {/* Overall Progress Bar */}
       {(overallPct !== null || job.overall_done > 0) && (
         <div className="mt-4">
-          <div className="flex items-center justify-between text-xs text-[#A8B7C5] mb-1.5">
+          <div className="flex items-center justify-between text-xs text-[#A3B1C2] mb-1.5">
             <span>Overall Progress</span>
-            <span className="font-mono tabular-nums font-medium text-[#F5F5F5]">
+            <span className="font-mono tabular-nums font-medium text-[#F1F6FC]">
               {job.overall_done.toLocaleString()}
               {job.overall_total ? ` / ${job.overall_total.toLocaleString()} (${overallPct}%)` : ' processed'}
             </span>
           </div>
-          <div className="h-2 bg-[#0E1621] rounded-full overflow-hidden">
+          <div className="h-2 bg-[#0B121B] rounded-full overflow-hidden">
             <div
-              className="h-full bg-[#3390EC] transition-all duration-300"
+              className="h-full bg-[#16C6F3] transition-all duration-300"
               style={{ width: `${overallPct !== null ? overallPct : isRunning ? 35 : 100}%` }}
             />
           </div>
@@ -161,32 +161,32 @@ export function LiveJobMonitor({ job, compact = false, onNotify }: LiveJobMonito
         job.protected_done > 0 ||
         job.flood_count > 0 ||
         job.wall_active) && (
-        <div className="mt-4 pt-4 border-t border-[#232E3C] grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
+        <div className="mt-4 pt-4 border-t border-[#1E2B3A] grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
           <div>
-            <div className="text-xs text-[#7F91A4]">Direct Forwarded</div>
-            <div className="mt-0.5 font-mono tabular-nums font-semibold text-[#F5F5F5]">
+            <div className="text-xs text-[#728197]">Direct Forwarded</div>
+            <div className="mt-0.5 font-mono tabular-nums font-semibold text-[#F1F6FC]">
               {job.forwarded_count.toLocaleString()}
             </div>
           </div>
           <div>
-            <div className="text-xs text-[#7F91A4]">Relayed Media</div>
-            <div className="mt-0.5 font-mono tabular-nums font-semibold text-[#F5F5F5]">
+            <div className="text-xs text-[#728197]">Relayed Media</div>
+            <div className="mt-0.5 font-mono tabular-nums font-semibold text-[#F1F6FC]">
               {job.relayed_count.toLocaleString()}
             </div>
           </div>
           <div>
-            <div className="text-xs text-[#7F91A4]">
+            <div className="text-xs text-[#728197]">
               {job.wall_active ? 'Protected Wall' : 'Protected Done'}
             </div>
-            <div className="mt-0.5 font-mono tabular-nums font-semibold text-[#F5F5F5]">
+            <div className="mt-0.5 font-mono tabular-nums font-semibold text-[#F1F6FC]">
               {job.wall_active
                 ? `${job.wall_done.toLocaleString()} / ${job.wall_total.toLocaleString()}`
                 : job.protected_done.toLocaleString()}
             </div>
           </div>
           <div>
-            <div className="text-xs text-[#7F91A4]">Rate-Limit Waits</div>
-            <div className="mt-0.5 font-mono tabular-nums font-semibold text-[#F5F5F5]">
+            <div className="text-xs text-[#728197]">Rate-Limit Waits</div>
+            <div className="mt-0.5 font-mono tabular-nums font-semibold text-[#F1F6FC]">
               {job.flood_count}
               {job.flood_seconds_total > 0 ? ` (${job.flood_seconds_total}s)` : ''}
             </div>
@@ -196,10 +196,10 @@ export function LiveJobMonitor({ job, compact = false, onNotify }: LiveJobMonito
 
       {/* Live Download / Upload Speed Bars */}
       {(job.download_progress?.active || job.upload_progress?.active) && (
-        <div className="mt-4 pt-4 border-t border-[#232E3C] space-y-3">
+        <div className="mt-4 pt-4 border-t border-[#1E2B3A] space-y-3">
           {job.download_progress?.active && (
             <TransferBar
-              icon={<ArrowDown className="w-3.5 h-3.5 text-[#6AB2F2]" />}
+              icon={<ArrowDown className="w-3.5 h-3.5 text-[#38BDF8]" />}
               direction="Downloading"
               data={job.download_progress}
             />
@@ -216,8 +216,8 @@ export function LiveJobMonitor({ job, compact = false, onNotify }: LiveJobMonito
 
       {/* Activity Feed */}
       {showLogs && job.logs.length > 0 && (
-        <div className="mt-4 pt-4 border-t border-[#232E3C]">
-          <div className="max-h-44 overflow-y-auto space-y-1.5 font-mono text-xs bg-[#0E1621] border border-[#232E3C] rounded-lg p-3">
+        <div className="mt-4 pt-4 border-t border-[#1E2B3A]">
+          <div className="max-h-44 overflow-y-auto space-y-1.5 font-mono text-xs bg-[#0B121B] border border-[#1E2B3A] rounded-lg p-3">
             {[...job.logs].reverse().map((entry) => {
               const color =
                 entry.level === 'error'
@@ -226,7 +226,7 @@ export function LiveJobMonitor({ job, compact = false, onNotify }: LiveJobMonito
                     ? 'text-amber-400'
                     : entry.level === 'success'
                       ? 'text-emerald-400'
-                      : 'text-[#A8B7C5]';
+                      : 'text-[#A3B1C2]';
               return (
                 <div key={entry.id} className="flex items-start gap-2.5 leading-relaxed">
                   <span className="text-[#64778A] tabular-nums shrink-0">
@@ -266,18 +266,18 @@ function TransferBar({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1">
         <div className="flex items-center gap-1.5 min-w-0">
           {icon}
-          <span className="font-medium text-[#F5F5F5]">{direction}</span>
-          <span className="text-[#7F91A4] truncate max-w-[260px]">
+          <span className="font-medium text-[#F1F6FC]">{direction}</span>
+          <span className="text-[#728197] truncate max-w-[260px]">
             {data.label} · {data.file_name}
           </span>
         </div>
-        <div className="font-mono tabular-nums text-[#A8B7C5] shrink-0">
+        <div className="font-mono tabular-nums text-[#A3B1C2] shrink-0">
           {pct}% · {formatBytes(data.bytes_done)} / {formatBytes(data.bytes_total)} ·{' '}
           {data.speed_mib_s.toFixed(1)} MB/s now · {data.avg_speed_mib_s.toFixed(1)} MB/s avg
         </div>
       </div>
-      <div className="h-1.5 bg-[#0E1621] rounded-full overflow-hidden">
-        <div className="h-full bg-[#3390EC] transition-all duration-200" style={{ width: `${pct}%` }} />
+      <div className="h-1.5 bg-[#0B121B] rounded-full overflow-hidden">
+        <div className="h-full bg-[#16C6F3] transition-all duration-200" style={{ width: `${pct}%` }} />
       </div>
     </div>
   );

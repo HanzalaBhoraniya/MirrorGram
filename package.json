@@ -13,6 +13,7 @@
     "build:icon": "node scripts/generate-icon.mjs",
     "build:server": "node scripts/build-server.mjs",
     "build:desktop": "npm run build:icon && npm run build && npm run build:server",
+    "build:android:assets": "npm run build:icon && npm run build && node scripts/build-android-bundle.mjs",
     "build:win": "npm run build:desktop && electron-builder --win --config electron-builder.yml --publish never",
     "electron:dev": "npm run build:desktop && electron .",
     "preview": "vite preview",
@@ -22,6 +23,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@types/sql.js": "^1.16.1",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "lucide-react": "^0.546.0",
@@ -30,6 +32,7 @@
     "pdfkit": "^0.21.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "sql.js": "^1.17.0",
     "telegram": "2.26.22",
     "ws": "^8.23.1"
   },

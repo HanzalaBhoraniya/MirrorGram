@@ -5,6 +5,10 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    paths-ignore:
+      - 'android/**'
+      - 'scripts/build-android-bundle.mjs'
+      - '.github/workflows/build-android-apk.yml'
 
 jobs:
   verify:
@@ -65,8 +69,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $version = (node -p "require('./package.json').version").Trim()
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "latest" }
-          $title = if ($env:GITHUB_REF_TYPE -eq "tag") { "MirrorGram $tag" } else { "MirrorGram (Latest Windows Build)" }
+          $title = if ($env:GITHUB_REF_TYPE -eq "tag") { "MirrorGram $tag" } else { "MirrorGram (Latest Builds)" }
+          $notes = "Download **MirrorGram-Setup-$version.exe** for Windows one-click install (with Start Menu search), **MirrorGram-Portable-$version.exe** for portable Windows use, or **MirrorGram-$version.apk** for Android phones."
           $files = @(Get-ChildItem -Path "release" -Filter "MirrorGram-*.exe" | ForEach-Object { $_.FullName })
           if ($files.Count -eq 0) { throw "No .exe files found in release/" }
 
@@ -77,13 +83,18 @@ jobs:
 
           if ($releaseExists) {
             gh release upload $tag $files --clobber
-            gh release edit $tag --title $title --latest
+            gh release edit $tag --title $title --notes $notes --latest
           } else {
+            $ErrorActionPreference = 'Continue'
             gh release create $tag $files `
               --target "$env:GITHUB_SHA" `
               --title $title `
-              --notes "Download **MirrorGram-Setup-1.0.0.exe** for one-click install with Windows Start Menu search, or **MirrorGram-Portable-1.0.0.exe** to run without installing." `
+              --notes $notes `
               --latest
+            if ($LASTEXITCODE -ne 0) {
+              $ErrorActionPreference = 'Stop'
+              gh release upload $tag $files --clobber
+            }
           }
 
       - name: Upload Windows .exe installers

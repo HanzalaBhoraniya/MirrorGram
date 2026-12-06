@@ -1,4 +1,3 @@
-import { DatabaseSync } from 'node:sqlite';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -24,6 +23,11 @@ import {
   resolveDataKey,
   type SecretPurpose,
 } from './secretStore.ts';
+import {
+  openSqliteDatabase,
+  tryInitNodeSqliteSync,
+  type SqliteConnection,
+} from './sqliteAdapter.ts';
 
 export interface AccountRecord {
   phone: string;
@@ -113,17 +117,33 @@ export function rawChannelIdFromMarked(markedId: number): bigint {
 }
 
 class TeleManagerDatabase {
-  private db!: DatabaseSync;
+  private db!: SqliteConnection;
   private dataKey!: Buffer;
+  private opened = false;
 
   constructor() {
     ensureWorkspaceDirs();
+    if (tryInitNodeSqliteSync()) {
+      this.ensureOpen();
+    }
+  }
+
+  public ensureOpen(): void {
+    if (this.opened) return;
+    ensureWorkspaceDirs();
     this.openAndInit();
+    this.opened = true;
+  }
+
+  public flush(): void {
+    if (this.opened && this.db) {
+      this.db.flush();
+    }
   }
 
   private openAndInit(): void {
     this.dataKey = resolveDataKey();
-    this.db = new DatabaseSync(DB_PATH);
+    this.db = openSqliteDatabase(DB_PATH);
     restrictPathMode(DB_PATH, 0o600);
     this.db.exec('PRAGMA busy_timeout = 30000;');
     this.db.exec('PRAGMA foreign_keys = ON;');
@@ -132,6 +152,7 @@ class TeleManagerDatabase {
     this.initSchema();
     this.migratePlaintextAccountSecrets();
     this.migrateLegacyBackupCredentials();
+    this.db.flush();
   }
 
   private decryptAccountSecret(
@@ -153,7 +174,7 @@ class TeleManagerDatabase {
    * Migrates legacy plaintext credentials to authenticated encryption. The key
    * lives outside the database and is created once per installation.
    */
-  private encryptPlaintextAccountRows(database: DatabaseSync): number {
+  private encryptPlaintextAccountRows(database: SqliteConnection): number {
     const columns = database.prepare('PRAGMA table_info(accounts)').all() as Array<{
       name: string;
     }>;
@@ -220,17 +241,18 @@ class TeleManagerDatabase {
     for (const filename of fs.readdirSync(DB_BACKUP_DIR)) {
       if (!filename.endsWith('.db')) continue;
       const fullPath = path.join(DB_BACKUP_DIR, filename);
-      let backup: DatabaseSync | null = null;
+      let backup: SqliteConnection | null = null;
       try {
-        backup = new DatabaseSync(fullPath);
+        backup = openSqliteDatabase(fullPath);
         backup.exec('PRAGMA busy_timeout = 2000;');
         if (this.encryptPlaintextAccountRows(backup) > 0) {
-          restrictPathMode(fullPath, 0o600);
           try {
             backup.exec('VACUUM;');
           } catch {
             // Keep the encrypted row values even if a full rebuild is not possible.
           }
+          backup.flush();
+          restrictPathMode(fullPath, 0o600);
           appendDiagnosticLog('INFO', 'legacy_backup_credentials_encrypted', { filename });
         }
       } catch {
@@ -395,6 +417,7 @@ class TeleManagerDatabase {
 
   public createSafetyBackup(label = 'manual'): DbBackupFile {
     ensureWorkspaceDirs();
+    this.flush();
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
     const filename = `tele_manager_${label}_${stamp}.db`;
     const target = path.join(DB_BACKUP_DIR, filename);
@@ -445,7 +468,7 @@ class TeleManagerDatabase {
    */
   public importDatabaseFile(tempUploadPath: string): { accounts: number; channels: number; history: number } {
     // Verify SQLite header & integrity on the uploaded file first
-    const probe = new DatabaseSync(tempUploadPath, { readOnly: true });
+    const probe = openSqliteDatabase(tempUploadPath, { readOnly: true });
     try {
       const check = probe.prepare('PRAGMA integrity_check;').all() as Array<{ integrity_check: string }>;
       const status = check.map((r) => r.integrity_check).join(' | ');
@@ -793,14 +816,14 @@ class TeleManagerDatabase {
         `INSERT OR REPLACE INTO channel_access
           (account_phone, channel_id, channel_type, access_hash, title, username, can_read, can_post,
            is_admin, is_owner, access_state, permission_detail, verify_error, last_verified_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, CAST(? AS INTEGER), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const ar of accessRows) {
         upsertAccess.run(
           ar.account_phone,
           channelId,
           newType,
-          BigInt(ar.access_hash_str || '0'),
+          BigInt(ar.access_hash_str || '0').toString(),
           ar.title,
           ar.username,
           ar.can_read,
@@ -840,7 +863,7 @@ class TeleManagerDatabase {
     verify_error?: string | null;
   }): void {
     const now = Date.now() / 1000;
-    const accessHashBig = BigInt(params.access_hash || 0);
+    const accessHashStr = BigInt(params.access_hash || 0).toString();
     const state = params.access_state || 'verified';
     const detailStr =
       typeof params.permission_detail === 'string'
@@ -852,13 +875,13 @@ class TeleManagerDatabase {
         `INSERT OR IGNORE INTO channel_access
           (account_phone, channel_id, channel_type, access_hash, title, username, can_read, can_post,
            is_admin, is_owner, access_state, permission_detail, verify_error, last_verified_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, CAST(? AS INTEGER), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         params.account_phone,
         params.channel_id,
         params.channel_type,
-        accessHashBig,
+        accessHashStr,
         params.title || '',
         params.username || null,
         params.can_read ? 1 : 0,
@@ -875,13 +898,13 @@ class TeleManagerDatabase {
     this.db
       .prepare(
         `UPDATE channel_access
-         SET access_hash = ?, title = ?, username = COALESCE(?, username), can_read = ?, can_post = ?,
+         SET access_hash = CAST(? AS INTEGER), title = ?, username = COALESCE(?, username), can_read = ?, can_post = ?,
              is_admin = ?, is_owner = ?, access_state = ?, permission_detail = ?, verify_error = ?,
              last_verified_at = ?, updated_at = ?
          WHERE account_phone = ? AND channel_id = ? AND channel_type = ?`
       )
       .run(
-        accessHashBig,
+        accessHashStr,
         params.title || '',
         params.username || null,
         params.can_read ? 1 : 0,
