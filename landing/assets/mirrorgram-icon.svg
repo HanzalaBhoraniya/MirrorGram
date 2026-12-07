@@ -1,53 +1,56 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
-  <title id="title">MirrorGram app icon</title>
-  <desc id="desc">Two opposing message wings reflected across a luminous central mirror, forming an abstract M.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
-    <linearGradient id="bg" x1="122" y1="78" x2="904" y2="954" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#102C46"/><stop offset=".52" stop-color="#0A1E31"/><stop offset="1" stop-color="#071521"/>
+    <!-- Dark Slate Surface Gradient -->
+    <linearGradient id="bg-grad" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D2027" />
+      <stop offset="100%" stop-color="#0B0E15" />
     </linearGradient>
-    <radialGradient id="aura" cx="0" cy="0" r="1" gradientTransform="translate(512 495) rotate(90) scale(420 390)" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#31B9F0" stop-opacity=".28"/><stop offset="1" stop-color="#31B9F0" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="leftWing" x1="154" y1="292" x2="504" y2="696" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#BDEBFC"/>
+
+    <!-- Primary Sky Telegram Accent -->
+    <linearGradient id="primary-plane" x1="120" y1="120" x2="400" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8ED5FF" />
+      <stop offset="100%" stop-color="#38BDF8" />
     </linearGradient>
-    <linearGradient id="rightWing" x1="856" y1="290" x2="530" y2="710" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#62D5FF"/><stop offset=".58" stop-color="#28AFE7"/><stop offset="1" stop-color="#147FB9"/>
+
+    <!-- Inner Fold Depth -->
+    <linearGradient id="plane-fold" x1="200" y1="240" x2="310" y2="370" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00668A" />
+      <stop offset="100%" stop-color="#00354A" />
     </linearGradient>
-    <linearGradient id="mirror" x1="480" y1="270" x2="552" y2="752" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#DDF7FF"/><stop offset=".32" stop-color="#54CCF7"/><stop offset=".5" stop-color="#FFFFFF"/><stop offset=".72" stop-color="#30B7EB"/><stop offset="1" stop-color="#9CE5FF"/>
-    </linearGradient>
-    <filter id="glow" x="-80%" y="-30%" width="260%" height="160%">
-      <feGaussianBlur stdDeviation="18"/>
-    </filter>
-    <clipPath id="tile"><rect x="64" y="64" width="896" height="896" rx="224"/></clipPath>
   </defs>
-  <rect x="64" y="64" width="896" height="896" rx="224" fill="url(#bg)"/>
-  <g clip-path="url(#tile)">
-    <rect x="64" y="64" width="896" height="896" fill="url(#aura)"/>
-    <path d="M64 760C292 680 736 696 960 818V960H64Z" fill="#1DA9E0" opacity=".07"/>
-    <path d="M118 116H906" stroke="#7DDAFA" stroke-opacity=".15" stroke-width="4" stroke-linecap="round"/>
-  </g>
-  <rect x="65.5" y="65.5" width="893" height="893" rx="222.5" fill="none" stroke="#78D9FB" stroke-opacity=".16" stroke-width="3"/>
 
-  <!-- Reflection glow makes the mirror axis readable at favicon size. -->
-  <path d="M512 250L548 512L512 774L476 512Z" fill="#36C3F5" opacity=".34" filter="url(#glow)"/>
+  <!-- App Icon Squircle Base (512x512) -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg-grad)" stroke="#2E3440" stroke-width="6" />
 
-  <!-- Two opposing message wings: a source and its mirror copy. -->
-  <path d="M148 512L476 276L422 466L512 512L422 558L476 748Z" fill="url(#leftWing)"/>
-  <path d="M876 512L548 276L602 466L512 512L602 558L548 748Z" fill="url(#rightWing)"/>
+  <!-- Secondary "Mirror / Echo" Plane (Offset Top-Left) -->
+  <path
+    d="M356 122L94 224C84 228 84 242 94 246L172 274L324 166L208 292L218 358C220 368 232 372 238 364L276 320"
+    fill="#192836"
+    stroke="#2E4A62"
+    stroke-width="6"
+    stroke-linejoin="round"
+  />
 
-  <!-- Fold facets create an unmistakable mirrored pair and an abstract M. -->
-  <path d="M148 512L422 466L512 512L422 558Z" fill="#D8F3FD"/>
-  <path d="M876 512L602 466L512 512L602 558Z" fill="#0E78AE" opacity=".72"/>
-  <path d="M476 276L422 466L512 512Z" fill="#F7FDFF"/>
-  <path d="M548 276L602 466L512 512Z" fill="#65D6FC"/>
-  <path d="M422 558L476 748L512 512Z" fill="#A9E2F7"/>
-  <path d="M602 558L548 748L512 512Z" fill="#1997CF"/>
+  <!-- Primary Paper Plane Body (Offset Bottom-Right) -->
+  <path
+    d="M412 150L132 258C121 262 121 277 132 281L216 310L342 396C351 402 363 397 366 386L428 166C431 154 422 146 412 150Z"
+    fill="url(#primary-plane)"
+  />
 
-  <!-- The central glass shard is the literal mirror. -->
-  <path d="M512 246L544 512L512 778L480 512Z" fill="url(#mirror)"/>
-  <path d="M512 246V778L480 512Z" fill="#FFFFFF" opacity=".48"/>
-  <path d="M512 246V778L544 512Z" fill="#1689C1" opacity=".34"/>
-  <circle cx="512" cy="512" r="10" fill="#FFFFFF" opacity=".96"/>
+  <!-- Paper Plane Inner Folded Spine -->
+  <path
+    d="M216 310L392 178L258 338L244 392L216 310Z"
+    fill="url(#plane-fold)"
+  />
+
+  <!-- Lower Tail Fold Highlight -->
+  <path
+    d="M244 392L258 338L296 364L244 392Z"
+    fill="#38BDF8"
+    opacity="0.85"
+  />
+
+  <!-- Local-First Status Dot (Bottom-Right Corner Accent) -->
+  <circle cx="388" cy="388" r="24" fill="#0B0E15" />
+  <circle cx="388" cy="388" r="14" fill="#6EE7B7" />
 </svg>

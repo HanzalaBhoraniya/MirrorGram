@@ -1,20 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
-  <title id="title">MirrorGram reflected wings mark</title>
-  <desc id="desc">Two opposing blue message wings reflected around a central glass shard.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
-    <linearGradient id="left" x1="148" y1="280" x2="500" y2="748" gradientUnits="userSpaceOnUse"><stop stop-color="#48C6F7"/><stop offset="1" stop-color="#1684BE"/></linearGradient>
-    <linearGradient id="right" x1="876" y1="276" x2="532" y2="748" gradientUnits="userSpaceOnUse"><stop stop-color="#78DEFF"/><stop offset="1" stop-color="#27A9E1"/></linearGradient>
-    <linearGradient id="glass" x1="480" y1="246" x2="544" y2="778" gradientUnits="userSpaceOnUse"><stop stop-color="#99E6FF"/><stop offset=".5" stop-color="#E8FAFF"/><stop offset="1" stop-color="#31B8EB"/></linearGradient>
+    <linearGradient id="primary-plane" x1="120" y1="120" x2="400" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8ED5FF" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="plane-fold" x1="200" y1="240" x2="310" y2="370" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00668A" />
+      <stop offset="100%" stop-color="#00354A" />
+    </linearGradient>
   </defs>
-  <path d="M148 512L476 276L422 466L512 512L422 558L476 748Z" fill="url(#left)"/>
-  <path d="M876 512L548 276L602 466L512 512L602 558L548 748Z" fill="url(#right)"/>
-  <path d="M148 512L422 466L512 512L422 558Z" fill="#BDEBFC" opacity=".8"/>
-  <path d="M876 512L602 466L512 512L602 558Z" fill="#147EB8" opacity=".86"/>
-  <path d="M476 276L422 466L512 512Z" fill="#79DBFB"/>
-  <path d="M548 276L602 466L512 512Z" fill="#42C1EF"/>
-  <path d="M422 558L476 748L512 512Z" fill="#147EB8"/>
-  <path d="M602 558L548 748L512 512Z" fill="#0D6C9E"/>
-  <path d="M512 246L544 512L512 778L480 512Z" fill="url(#glass)"/>
-  <path d="M512 246V778L480 512Z" fill="#FFFFFF" opacity=".6"/>
-  <circle cx="512" cy="512" r="10" fill="#FFFFFF"/>
+
+  <path
+    d="M356 122L94 224C84 228 84 242 94 246L172 274L324 166L208 292L218 358C220 368 232 372 238 364L276 320"
+    fill="#192836"
+    stroke="#2E4A62"
+    stroke-width="6"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M412 150L132 258C121 262 121 277 132 281L216 310L342 396C351 402 363 397 366 386L428 166C431 154 422 146 412 150Z"
+    fill="url(#primary-plane)"
+  />
+  <path
+    d="M216 310L392 178L258 338L244 392L216 310Z"
+    fill="url(#plane-fold)"
+  />
+  <path
+    d="M244 392L258 338L296 364L244 392Z"
+    fill="#38BDF8"
+    opacity="0.85"
+  />
+  <circle cx="388" cy="388" r="24" fill="#0B0E15" />
+  <circle cx="388" cy="388" r="14" fill="#6EE7B7" />
 </svg>

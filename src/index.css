@@ -9,21 +9,21 @@
 
 :root {
   color-scheme: dark;
-  --background: #080d14;
-  --surface: #0e1520;
-  --surface-raised: #111b28;
-  --surface-soft: #141f2d;
-  --surface-input: #0b121b;
-  --border: #1e2b3a;
-  --border-strong: #293a4d;
-  --primary: #16c6f3;
-  --primary-hover: #0aa4d2;
-  --text-primary: #f1f6fc;
-  --text-secondary: #a3b1c2;
-  --text-muted: #728197;
-  --success: #34d399;
-  --warning: #fbbf24;
-  --danger: #fb7185;
+  --background: #10131a;
+  --surface: #191c23;
+  --surface-raised: #1d2027;
+  --surface-soft: #272a31;
+  --surface-input: #0b0e15;
+  --border: rgba(135, 146, 154, 0.2);
+  --border-strong: rgba(135, 146, 154, 0.32);
+  --primary: #38bdf8;
+  --primary-hover: #8ed5ff;
+  --text-primary: #e0e2ec;
+  --text-secondary: #bdc8d1;
+  --text-muted: #87929a;
+  --success: #6ee7b7;
+  --warning: #ffb95f;
+  --danger: #ffb4ab;
 }
 
 * {
@@ -73,7 +73,7 @@ button:disabled {
 
 input::placeholder,
 textarea::placeholder {
-  color: #5f7086;
+  color: #728197;
 }
 
 select option {
@@ -82,8 +82,8 @@ select option {
 }
 
 ::selection {
-  color: #03131b;
-  background: rgba(22, 198, 243, 0.35);
+  color: #002b3d;
+  background: rgba(142, 213, 255, 0.35);
 }
 
 .tabular-nums {
@@ -94,63 +94,44 @@ select option {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Obsidian-cyan MirrorGram app canvas */
 .app-shell {
   min-height: 100vh;
-  background:
-    radial-gradient(ellipse at 74% -12%, rgba(10, 148, 191, 0.11), transparent 38%),
-    radial-gradient(ellipse at 0% 72%, rgba(25, 74, 112, 0.07), transparent 34%),
-    var(--background);
+  background: #10131a;
 }
 
 .app-sidebar {
-  background: rgba(10, 16, 24, 0.94);
-  border-color: #1b2735;
-  backdrop-filter: blur(18px);
-}
-
-.app-brand-mark {
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  color: #06131a;
-  border: 1px solid rgba(115, 231, 255, 0.5);
-  border-radius: 10px;
-  background: linear-gradient(145deg, #68e3ff, #04a9d8);
-  box-shadow: 0 0 20px rgba(22, 198, 243, 0.16);
+  background: #0b0e15;
+  border-color: rgba(135, 146, 154, 0.15);
 }
 
 .app-nav-item {
   position: relative;
   min-height: 40px;
   border: 1px solid transparent;
-  border-radius: 10px;
-  color: #8f9fb2;
-  transition: color 160ms ease, background 160ms ease, border-color 160ms ease;
+  border-radius: 8px;
+  color: #bdc8d1;
+  transition: color 150ms ease, background 150ms ease, border-color 150ms ease;
 }
 
 .app-nav-item:hover {
-  color: #e6f4fc;
-  background: rgba(255, 255, 255, 0.035);
+  color: #e0e2ec;
+  background: #191c23;
 }
 
 .app-nav-item.is-active {
-  color: #5bdcff;
-  background: linear-gradient(90deg, rgba(22, 198, 243, 0.13), rgba(22, 198, 243, 0.04));
-  border-color: rgba(22, 198, 243, 0.18);
-  box-shadow: inset 2px 0 0 #19c5f2;
+  color: #8ed5ff;
+  background: #272a31;
+  border-left: 2px solid #8ed5ff;
 }
 
 .app-nav-item.is-active svg {
-  color: #42d6ff;
+  color: #8ed5ff;
 }
 
 .app-topbar {
-  background: rgba(8, 13, 20, 0.86);
-  border-color: #1b2735;
-  backdrop-filter: blur(18px);
+  background: rgba(16, 19, 26, 0.92);
+  border-color: rgba(135, 146, 154, 0.15);
+  backdrop-filter: blur(14px);
 }
 
 @media (prefers-reduced-motion: reduce) {

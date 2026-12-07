@@ -7,6 +7,7 @@ on:
     tags: ['v*']
     paths-ignore:
       - 'android/**'
+      - 'landing/**'
       - 'scripts/build-android-bundle.mjs'
       - '.github/workflows/build-android-apk.yml'
 
@@ -70,9 +71,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = (node -p "require('./package.json').version").Trim()
+          $setupVersioned = "release/MirrorGram-Setup-$version.exe"
+          if (Test-Path $setupVersioned) {
+            Copy-Item $setupVersioned "release/MirrorGram-Setup.exe" -Force
+          }
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "latest" }
           $title = if ($env:GITHUB_REF_TYPE -eq "tag") { "MirrorGram $tag" } else { "MirrorGram (Latest Builds)" }
-          $notes = "Download **MirrorGram-Setup-$version.exe** for Windows one-click install (with Start Menu search), **MirrorGram-Portable-$version.exe** for portable Windows use, or **MirrorGram-$version.apk** for Android phones."
+          $notes = "Download **MirrorGram-Setup.exe** (or **MirrorGram-Setup-$version.exe**) for Windows one-click install, **MirrorGram-Portable-$version.exe** for portable Windows use, or **MirrorGram.apk** for Android phones."
           $files = @(Get-ChildItem -Path "release" -Filter "MirrorGram-*.exe" | ForEach-Object { $_.FullName })
           if ($files.Count -eq 0) { throw "No .exe files found in release/" }
 

@@ -757,6 +757,11 @@ async function startServer() {
     }
   });
 
+  const landingDir = path.resolve(process.cwd(), 'landing');
+  if (fs.existsSync(landingDir)) {
+    app.use('/landing', express.static(landingDir));
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

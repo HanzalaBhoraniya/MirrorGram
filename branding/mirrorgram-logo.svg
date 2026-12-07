@@ -1,23 +1,66 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="320" viewBox="0 0 1560 320" role="img" aria-labelledby="title desc">
-  <title id="title">MirrorGram</title>
-  <desc id="desc">MirrorGram horizontal logo with reflected message wings and central mirror.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 220" fill="none">
   <defs>
-    <linearGradient id="tile" x1="30" y1="20" x2="300" y2="310" gradientUnits="userSpaceOnUse"><stop stop-color="#102C46"/><stop offset="1" stop-color="#071521"/></linearGradient>
-    <linearGradient id="rw" x1="870" y1="276" x2="540" y2="748" gradientUnits="userSpaceOnUse"><stop stop-color="#6DDAFF"/><stop offset="1" stop-color="#1689C1"/></linearGradient>
-    <linearGradient id="mir" x1="480" y1="246" x2="544" y2="778" gradientUnits="userSpaceOnUse"><stop stop-color="#E5F9FF"/><stop offset=".5" stop-color="#FFFFFF"/><stop offset="1" stop-color="#52CDF7"/></linearGradient>
+    <linearGradient id="bg-grad" x1="18" y1="18" x2="184" y2="202" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D2027" />
+      <stop offset="100%" stop-color="#0B0E15" />
+    </linearGradient>
+    <linearGradient id="primary-plane" x1="40" y1="40" x2="170" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8ED5FF" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="plane-fold" x1="80" y1="90" x2="135" y2="155" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00668A" />
+      <stop offset="100%" stop-color="#00354A" />
+    </linearGradient>
   </defs>
-  <rect x="20" y="20" width="280" height="280" rx="70" fill="url(#tile)"/>
-  <rect x="21" y="21" width="278" height="278" rx="69" fill="none" stroke="#78D9FB" stroke-opacity=".18" stroke-width="2"/>
-  <g transform="translate(20 20) scale(.2734375)">
-    <path d="M148 512L476 276L422 466L512 512L422 558L476 748Z" fill="#FFFFFF"/>
-    <path d="M876 512L548 276L602 466L512 512L602 558L548 748Z" fill="url(#rw)"/>
-    <path d="M148 512L422 466L512 512L422 558Z" fill="#D3F2FD"/>
-    <path d="M876 512L602 466L512 512L602 558Z" fill="#0F719F"/>
-    <path d="M422 558L476 748L512 512Z" fill="#A8E4F9"/>
-    <path d="M602 558L548 748L512 512Z" fill="#147EAE"/>
-    <path d="M512 246L544 512L512 778L480 512Z" fill="url(#mir)"/>
-    <path d="M512 246V778L480 512Z" fill="#FFFFFF" opacity=".55"/>
+
+  <g transform="translate(18 18) scale(0.36)">
+    <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg-grad)" stroke="#2E3440" stroke-width="6" />
+    <path
+      d="M356 122L94 224C84 228 84 242 94 246L172 274L324 166L208 292L218 358C220 368 232 372 238 364L276 320"
+      fill="#192836"
+      stroke="#2E4A62"
+      stroke-width="6"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M412 150L132 258C121 262 121 277 132 281L216 310L342 396C351 402 363 397 366 386L428 166C431 154 422 146 412 150Z"
+      fill="url(#primary-plane)"
+    />
+    <path
+      d="M216 310L392 178L258 338L244 392L216 310Z"
+      fill="url(#plane-fold)"
+    />
+    <path
+      d="M244 392L258 338L296 364L244 392Z"
+      fill="#38BDF8"
+      opacity="0.85"
+    />
+    <circle cx="388" cy="388" r="24" fill="#0B0E15" />
+    <circle cx="388" cy="388" r="14" fill="#6EE7B7" />
   </g>
-  <text x="344" y="202" fill="#F4F8FC" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="138" font-weight="720" letter-spacing="-6">Mirror<tspan fill="#38B6EC">Gram</tspan></text>
-  <text x="352" y="252" fill="#8298AC" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="25" font-weight="500" letter-spacing="5">TELEGRAM BACKUP &amp; CHANNEL STUDIO</text>
+
+  <text
+    x="234"
+    y="118"
+    fill="#E0E2EC"
+    font-family="'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif"
+    font-size="76"
+    font-weight="800"
+    letter-spacing="-2.2"
+  >
+    Mirror<tspan fill="#8ED5FF">Gram</tspan>
+  </text>
+
+  <text
+    x="238"
+    y="158"
+    fill="#BDC8D1"
+    font-family="'Public Sans', 'Segoe UI', system-ui, sans-serif"
+    font-size="20"
+    font-weight="600"
+    letter-spacing="2.4"
+  >
+    TELEGRAM BACKUP &amp; RELAY STUDIO
+  </text>
 </svg>

@@ -7,6 +7,7 @@ on:
     tags: ['v*']
     paths-ignore:
       - 'electron/**'
+      - 'landing/**'
       - 'electron-builder.yml'
       - 'scripts/build-server.mjs'
       - '.github/workflows/build-windows-exe.yml'
@@ -107,7 +108,8 @@ jobs:
           APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
           test -f "$APK_SRC"
           cp "$APK_SRC" "release/MirrorGram-${VERSION}.apk"
-          ls -lh "release/MirrorGram-${VERSION}.apk"
+          cp "$APK_SRC" "release/MirrorGram.apk"
+          ls -lh "release/MirrorGram-${VERSION}.apk" "release/MirrorGram.apk"
 
       - name: Publish direct .apk download to GitHub Releases
         env:
@@ -115,19 +117,20 @@ jobs:
         run: |
           VERSION=$(node -p "require('./package.json').version")
           APK_FILE="release/MirrorGram-${VERSION}.apk"
+          APK_FIXED="release/MirrorGram.apk"
           TAG=$([ "$GITHUB_REF_TYPE" = "tag" ] && echo "$GITHUB_REF_NAME" || echo "latest")
           TITLE=$([ "$GITHUB_REF_TYPE" = "tag" ] && echo "MirrorGram $TAG" || echo "MirrorGram (Latest Builds)")
-          NOTES="Download **MirrorGram-Setup-${VERSION}.exe** for Windows one-click install (with Start Menu search), **MirrorGram-Portable-${VERSION}.exe** for portable Windows use, or **MirrorGram-${VERSION}.apk** for Android phones."
+          NOTES="Download **MirrorGram-Setup.exe** (or **MirrorGram-Setup-${VERSION}.exe**) for Windows one-click install, **MirrorGram-Portable-${VERSION}.exe** for portable Windows use, or **MirrorGram.apk** for Android phones."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_FILE" --clobber
+            gh release upload "$TAG" "$APK_FILE" "$APK_FIXED" --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
-            gh release create "$TAG" "$APK_FILE" \
+            gh release create "$TAG" "$APK_FILE" "$APK_FIXED" \
               --target "$GITHUB_SHA" \
               --title "$TITLE" \
               --notes "$NOTES" \
-              --latest || gh release upload "$TAG" "$APK_FILE" --clobber
+              --latest || gh release upload "$TAG" "$APK_FILE" "$APK_FIXED" --clobber
           fi
 
       - name: Upload Android APK artifact
