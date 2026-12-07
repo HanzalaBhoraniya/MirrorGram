@@ -24,10 +24,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22.13.0'
-          cache: npm
 
-      - name: Install frozen dependencies
-        run: npm ci --legacy-peer-deps --no-audit --no-fund
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Type-check
         run: npm run lint
@@ -55,10 +54,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22.13.0'
-          cache: npm
 
-      - name: Install frozen dependencies
-        run: npm ci --legacy-peer-deps --no-audit --no-fund
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build Windows Setup & Portable .exe
         env:

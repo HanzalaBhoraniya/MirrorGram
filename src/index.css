@@ -26,64 +26,59 @@
   --danger: #ffb4ab;
 }
 
-* {
-  box-sizing: border-box;
-}
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
 
-html,
-body,
-#root {
-  min-height: 100%;
-}
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
 
-body {
-  margin: 0;
-  font-family: var(--font-sans);
-  background: var(--background);
-  color: var(--text-primary);
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  overscroll-behavior-y: contain;
-  -webkit-tap-highlight-color: transparent;
-}
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    background: var(--background);
+    color: var(--text-primary);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
 
-h1,
-h2,
-h3,
-h4,
-.font-display {
-  font-family: var(--font-display);
-  text-wrap: balance;
-}
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
 
-button,
-input,
-select,
-textarea {
-  font: inherit;
-}
+  button {
+    cursor: pointer;
+  }
 
-button {
-  cursor: pointer;
-}
+  button:disabled {
+    cursor: not-allowed;
+  }
 
-button:disabled {
-  cursor: not-allowed;
-}
+  input::placeholder,
+  textarea::placeholder {
+    color: #728197;
+  }
 
-input::placeholder,
-textarea::placeholder {
-  color: #728197;
-}
+  select option {
+    color: var(--text-primary);
+    background: var(--surface);
+  }
 
-select option {
-  color: var(--text-primary);
-  background: var(--surface);
-}
-
-::selection {
-  color: #002b3d;
-  background: rgba(142, 213, 255, 0.35);
+  ::selection {
+    color: #002b3d;
+    background: rgba(142, 213, 255, 0.35);
+  }
 }
 
 .tabular-nums {

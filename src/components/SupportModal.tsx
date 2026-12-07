@@ -130,11 +130,11 @@ export function SupportModal({ open, onClose, onNotify }: SupportModalProps) {
           </button>
         </div>
 
-        {/* Mobile One-Tap Open UPI App Button + Download QR */}
-        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        {/* Mobile-Only One-Tap Open UPI App Button + Save QR Code */}
+        <div className="mt-3 flex flex-col gap-2.5">
           <a
             href={UPI_DEEP_LINK}
-            className="w-full py-2.5 px-3 bg-[#38BDF8] hover:bg-[#8ED5FF] text-[#002B3D] font-semibold text-xs rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-sm"
+            className="sm:hidden w-full py-2.5 px-3 bg-[#38BDF8] hover:bg-[#8ED5FF] text-[#002B3D] font-semibold text-xs rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-sm"
           >
             <Smartphone className="w-4 h-4 shrink-0" />
             <span>Open UPI App</span>

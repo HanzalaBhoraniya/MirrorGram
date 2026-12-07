@@ -172,7 +172,7 @@ export default function App() {
     snapshot?.accounts.filter((a) => a.account_status === 'active').length || 0;
 
   return (
-    <div className="app-shell min-h-screen text-[#E0E2EC] flex overflow-x-hidden">
+    <div className="app-shell min-h-screen text-[#E0E2EC] flex">
       {/* Hidden SQLite DB file input */}
       <input
         ref={dbInputRef}
@@ -190,13 +190,13 @@ export default function App() {
         />
       )}
 
-      {/* Left Sidebar (240px fixed) */}
+      {/* Left Sidebar (240px fixed full-viewport height) */}
       <aside
-        className={`app-sidebar fixed lg:sticky top-0 left-0 z-40 h-screen w-[240px] shrink-0 border-r flex flex-col transition-transform lg:translate-x-0 ${
+        className={`app-sidebar fixed inset-y-0 left-0 z-40 w-[240px] shrink-0 border-r flex flex-col transition-transform lg:translate-x-0 ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="h-14 lg:h-16 px-4 border-b border-[#87929A]/15 flex items-center justify-between">
+        <div className="h-14 lg:h-16 px-4 border-b border-[#87929A]/15 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <AppLogo className="w-9 h-9 shrink-0 rounded-lg shadow-sm" />
             <div className="min-w-0">
@@ -249,19 +249,9 @@ export default function App() {
           })}
         </nav>
 
-        {/* Local-First Status + Support & Community Footer */}
-        <div className="p-3.5 border-t border-[#87929A]/15 space-y-2.5">
-          <div className="bg-[#191C23] rounded-lg p-3 border border-[#87929A]/15">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-[#6EE7B7]" />
-              <span className="text-xs font-semibold text-[#E0E2EC]">Running Locally</span>
-            </div>
-            <p className="text-[11px] text-[#BDC8D1] mt-1 leading-relaxed">
-              Uses your own hardware · $0 cloud cost
-            </p>
-          </div>
-
-          <div className="px-1 pt-0.5 flex flex-col gap-1.5 text-[11px] text-[#BDC8D1]">
+        {/* Support & Community Footer */}
+        <div className="p-3.5 border-t border-[#87929A]/15 shrink-0">
+          <div className="px-1 flex flex-col gap-1.5 text-[11px] text-[#BDC8D1]">
             <div className="flex items-center justify-between">
               <span>Crafted by</span>
               <a
@@ -297,7 +287,7 @@ export default function App() {
       </aside>
 
       {/* Main Column */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col lg:pl-[240px]">
         {/* Top Bar */}
         <header className="app-topbar sticky top-0 z-20 h-14 lg:h-16 border-b px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 min-w-0">

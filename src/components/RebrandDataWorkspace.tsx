@@ -584,8 +584,8 @@ export function RebrandDataWorkspace({
 
       {/* Section 2: Database & Diagnostics */}
       <section className="bg-[#0E1520] border border-[#1E2B3A] rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-[#1E2B3A] flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1">
+        <div className="px-6 py-4 border-b border-[#1E2B3A] flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-[260px] flex-1">
             <h2 className="text-base font-semibold text-[#F1F6FC]">
               Database &amp; Diagnostics (<span className="font-mono text-[#A3B1C2]">tele_manager.db</span>)
             </h2>
