@@ -28,9 +28,6 @@ win:
     - target: nsis
       arch:
         - x64
-    - target: portable
-      arch:
-        - x64
 
 nsis:
   oneClick: true
@@ -39,7 +36,5 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: MirrorGram
   runAfterFinish: true
-  artifactName: MirrorGram-Setup-${version}.exe
+  artifactName: MirrorGram-Setup.exe
 
-portable:
-  artifactName: MirrorGram-Portable-${version}.exe

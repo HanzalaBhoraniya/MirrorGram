@@ -13,6 +13,10 @@ on:
       - '.github/workflows/build-windows-exe.yml'
       - 'BUILD_WINDOWS_EXE.md'
 
+concurrency:
+  group: release-publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
@@ -23,10 +27,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 22
+      - name: Set up Node.js 22.13.0
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.13.0'
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -39,8 +43,14 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Install Node dependencies
-        run: npm install --legacy-peer-deps
+      - name: Install frozen Node dependencies
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run lint
+
+      - name: Run regression tests
+        run: npm test
 
       - name: Build MirrorGram Android assets & Node.js bundle
         run: npm run build:android:assets
@@ -63,7 +73,7 @@ jobs:
           "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
-            "ndk;26.3.11579264" \
+            "ndk;24.0.8215888" \
             "cmake;3.22.1"
 
       - name: Prepare Android release signing keystore
@@ -81,6 +91,8 @@ jobs:
             echo "MIRRORGRAM_KEY_ALIAS=${ANDROID_KEY_ALIAS:-mirrorgram}" >> "$GITHUB_ENV"
             echo "MIRRORGRAM_KEY_PASSWORD=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
           else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not configured. Using an ephemeral CI signing key; configure ANDROID_KEYSTORE_BASE64 in GitHub Actions Secrets so users can upgrade APKs in-place without signature mismatches."
+            EPHEMERAL_PASS="$(openssl rand -hex 24)"
             keytool -genkeypair -v \
               -keystore "$KEYSTORE_PATH" \
               -storetype PKCS12 \
@@ -88,13 +100,14 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -alias mirrorgram \
-              -storepass mirrorgram-release \
-              -keypass mirrorgram-release \
+              -storepass "$EPHEMERAL_PASS" \
+              -keypass "$EPHEMERAL_PASS" \
               -dname "CN=MirrorGram, O=MirrorGram, C=US"
+            echo "::add-mask::$EPHEMERAL_PASS"
             echo "MIRRORGRAM_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-            echo "MIRRORGRAM_KEYSTORE_PASSWORD=mirrorgram-release" >> "$GITHUB_ENV"
+            echo "MIRRORGRAM_KEYSTORE_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
             echo "MIRRORGRAM_KEY_ALIAS=mirrorgram" >> "$GITHUB_ENV"
-            echo "MIRRORGRAM_KEY_PASSWORD=mirrorgram-release" >> "$GITHUB_ENV"
+            echo "MIRRORGRAM_KEY_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
           fi
 
       - name: Build signed Android APK
@@ -103,39 +116,42 @@ jobs:
 
       - name: Stage MirrorGram APK for release
         run: |
-          VERSION=$(node -p "require('./package.json').version")
           mkdir -p release
           APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
           test -f "$APK_SRC"
-          cp "$APK_SRC" "release/MirrorGram-${VERSION}.apk"
           cp "$APK_SRC" "release/MirrorGram.apk"
-          ls -lh "release/MirrorGram-${VERSION}.apk" "release/MirrorGram.apk"
+          ls -lh "release/MirrorGram.apk"
 
-      - name: Publish direct .apk download to GitHub Releases
+      - name: Publish MirrorGram.apk to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION=$(node -p "require('./package.json').version")
-          APK_FILE="release/MirrorGram-${VERSION}.apk"
           APK_FIXED="release/MirrorGram.apk"
           TAG=$([ "$GITHUB_REF_TYPE" = "tag" ] && echo "$GITHUB_REF_NAME" || echo "latest")
           TITLE=$([ "$GITHUB_REF_TYPE" = "tag" ] && echo "MirrorGram $TAG" || echo "MirrorGram (Latest Builds)")
-          NOTES="Download **MirrorGram-Setup.exe** (or **MirrorGram-Setup-${VERSION}.exe**) for Windows one-click install, **MirrorGram-Portable-${VERSION}.exe** for portable Windows use, or **MirrorGram.apk** for Android phones."
+          NOTES="Download **MirrorGram-Setup.exe** for Windows one-click install or **MirrorGram.apk** for Android phones."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_FILE" "$APK_FIXED" --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+            gh release upload "$TAG" "$APK_FIXED" --clobber
+            gh release edit "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES" --latest
+
+            # Remove any legacy versioned or portable assets so only MirrorGram-Setup.exe and MirrorGram.apk remain
+            for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true); do
+              if [ -n "$asset" ] && [ "$asset" != "MirrorGram-Setup.exe" ] && [ "$asset" != "MirrorGram.apk" ]; then
+                gh release delete-asset "$TAG" "$asset" --yes >/dev/null 2>&1 || true
+              fi
+            done
           else
-            gh release create "$TAG" "$APK_FILE" "$APK_FIXED" \
+            gh release create "$TAG" "$APK_FIXED" \
               --target "$GITHUB_SHA" \
               --title "$TITLE" \
               --notes "$NOTES" \
-              --latest || gh release upload "$TAG" "$APK_FILE" "$APK_FIXED" --clobber
+              --latest || gh release upload "$TAG" "$APK_FIXED" --clobber
           fi
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: MirrorGram-Android-APK
-          path: release/MirrorGram-*.apk
+          path: release/MirrorGram.apk
           if-no-files-found: error

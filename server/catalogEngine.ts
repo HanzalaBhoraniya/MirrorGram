@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
 import { Api, TelegramClient } from 'telegram';
+import { CustomFile } from 'telegram/client/uploads.js';
 import type { PdfCatalogFile } from '../src/types.ts';
 import {
   type AccountRecord,
@@ -10,7 +11,8 @@ import {
   rawChannelIdFromMarked,
 } from './db.ts';
 import { jobManager } from './jobManager.ts';
-import { PDF_DIR, TEMP_FOLDER, cleanupTempDir, ensureWorkspaceDirs } from './paths.ts';
+import { PDF_DIR, TEMP_FOLDER, ensureWorkspaceDirs } from './paths.ts';
+import { sliceUtf16Safe } from './rebrand.ts';
 import {
   accountDisplayName,
   classifyTelegramError,
@@ -78,13 +80,13 @@ function getImageTempExtension(msg: Api.Message): string {
   return '.jpg';
 }
 
-function buildTruncatedListCaption(orig: string, postLink: string): string {
+export function buildTruncatedListCaption(orig: string, postLink: string): string {
   const footer = `View in Backup: ${postLink}`;
-  if (!orig) return footer.slice(0, 1024);
+  if (!orig) return sliceUtf16Safe(footer, 1024);
   const full = `${orig}\n\n${footer}`;
   if (full.length <= 1024) return full;
   const maxBody = Math.max(20, 1024 - footer.length - 5);
-  return `${orig.slice(0, maxBody).trimEnd()}...\n\n${footer}`;
+  return `${sliceUtf16Safe(orig, maxBody).trimEnd()}...\n\n${footer}`;
 }
 
 function findUnicodeFontPath(): string | null {
@@ -137,6 +139,7 @@ export async function populateListChannelFromDestination(params: {
       client: TelegramClient;
       peer: Api.InputPeerChannel;
       label: string;
+      cooldownUntil: number;
     }> = [];
 
     const checkAccountForTarget = async (acc: AccountRecord) => {
@@ -153,6 +156,7 @@ export async function populateListChannelFromDestination(params: {
           client: c,
           peer,
           label: accountDisplayName(acc),
+          cooldownUntil: 0,
         });
       }
     };
@@ -181,6 +185,26 @@ export async function populateListChannelFromDestination(params: {
     let indexedCount = 0;
     const { done: processedSet, cursor } = db.loadProgress(dstId, targetId);
     const seenAlbums = db.loadIndexedAlbums(dstId, targetId);
+
+    const selectReadyPosterRoute = async () => {
+      while (!signal.aborted) {
+        if (posterRoutes.length === 0) {
+          throw new Error(`No connected account can post in "${targetChan.title}".`);
+        }
+        const now = Date.now();
+        for (let offset = 0; offset < posterRoutes.length; offset++) {
+          const idx = (activeRouteIdx + offset) % posterRoutes.length;
+          if (posterRoutes[idx].cooldownUntil <= now) {
+            activeRouteIdx = idx;
+            return posterRoutes[idx];
+          }
+        }
+        const earliest = Math.min(...posterRoutes.map((r) => r.cooldownUntil));
+        const waitMs = Math.max(500, earliest - now);
+        await jobManager.sleepWithAbort(waitMs, signal, `List upload accounts cooling down (${Math.ceil(waitMs / 1000)}s)`);
+      }
+      throw new Error('Job aborted');
+    };
 
     jobManager.update({
       phase: 'Indexing Image List Channel',
@@ -224,177 +248,186 @@ export async function populateListChannelFromDestination(params: {
       const newCaption = buildTruncatedListCaption(orig, postLink);
 
       const ext = getImageTempExtension(msg);
-      const tempFile = path.join(TEMP_FOLDER, `list_img_${msg.id}${ext}`);
-      let sent = false;
+      const tempFile = path.join(
+        TEMP_FOLDER,
+        `list_img_${dstId}_${targetId}_${msg.id}_${Date.now()}${ext}`
+      );
+      let downloaded = false;
       let downloadAttempts = 0;
-      let routeAttempts = 0;
 
-      while (!sent && !signal.aborted) {
-        const route = posterRoutes[activeRouteIdx];
-        let downloaded = false;
-
-        // Download and upload are deliberately separate stages: a source-read
-        // failure must not be reported as a target-posting permission failure.
-        try {
-          await ensureConnected(reader.client);
-          if (fs.existsSync(tempFile)) fs.rmSync(tempFile, { force: true });
-          await reader.client.downloadMedia(msg, { outputFile: tempFile });
-          if (!fs.existsSync(tempFile) || fs.statSync(tempFile).size === 0) {
-            throw new Error('Telegram returned an empty image download.');
-          }
-          downloaded = true;
-        } catch (err) {
-          if (signal.aborted) break;
-          const waitSec = extractFloodSeconds(err);
-          if (waitSec) {
-            await jobManager.sleepWithAbort(
-              (waitSec + 3) * 1000,
-              signal,
-              `List download pacing (${waitSec}s)`
-            );
-            continue;
-          }
-
-          const errorKind = classifyTelegramError(err);
-          const detail = err instanceof Error ? err.message : String(err);
-          if (errorKind === 'permission' || errorKind === 'fatal_auth') {
-            db.upsertTransferRecord({
-              source_id: dstId,
-              dest_id: targetId,
-              msg_id: msg.id,
-              status: errorKind === 'permission' ? 'failed_permission' : 'failed_auth',
-              detail: `Could not read source post #${msg.id}: ${detail}`,
-            });
-            throw new Error(
-              `Could not read post #${msg.id} from "${destChan.title}": ${detail}. ` +
-                'The post was not marked complete.'
-            );
-          }
-
-          downloadAttempts++;
-          if (downloadAttempts >= 5) {
-            db.upsertTransferRecord({
-              source_id: dstId,
-              dest_id: targetId,
-              msg_id: msg.id,
-              status: errorKind === 'transient' ? 'failed_transient' : 'failed_unknown',
-              detail: `Source download failed without marking the post complete: ${detail}`,
-            });
-            throw new Error(
-              `Could not download post #${msg.id} from "${destChan.title}": ${detail}. ` +
-                'The post was not marked complete and will be retried on the next run.'
-            );
-          }
-
-          await jobManager.sleepWithAbort(
-            Math.min(30_000, 2000 * downloadAttempts),
-            signal,
-            `List download retry ${downloadAttempts}/5`
-          );
-          continue;
-        } finally {
-          if (!downloaded && fs.existsSync(tempFile)) fs.rmSync(tempFile, { force: true });
-        }
-
-        if (signal.aborted) {
-          if (fs.existsSync(tempFile)) fs.rmSync(tempFile, { force: true });
-          break;
-        }
-
-        try {
-          await ensureConnected(route.client);
-          await route.client.sendFile(route.peer, { file: tempFile, caption: newCaption });
-        } catch (err) {
-          if (signal.aborted) break;
-          const waitSec = extractFloodSeconds(err);
-          if (waitSec) {
-            if (posterRoutes.length > 1 && waitSec >= 15) {
-              activeRouteIdx = (activeRouteIdx + 1) % posterRoutes.length;
-              jobManager.log(
-                'warn',
-                `FloodWait ${waitSec}s — handing list indexing to ${posterRoutes[activeRouteIdx].label}.`
+      try {
+        // Stage 1: Download once per image post (do not re-download on upload retries)
+        while (!downloaded && !signal.aborted) {
+          try {
+            await ensureConnected(reader.client);
+            if (fs.existsSync(tempFile)) fs.rmSync(tempFile, { force: true });
+            await reader.client.downloadMedia(msg, { outputFile: tempFile });
+            if (!fs.existsSync(tempFile) || fs.statSync(tempFile).size === 0) {
+              throw new Error('Telegram returned an empty image download.');
+            }
+            downloaded = true;
+          } catch (err) {
+            if (signal.aborted) break;
+            const waitSec = extractFloodSeconds(err);
+            if (waitSec) {
+              await jobManager.sleepWithAbort(
+                (waitSec + 3) * 1000,
+                signal,
+                `List download pacing (${waitSec}s)`
               );
               continue;
             }
-            await jobManager.sleepWithAbort((waitSec + 3) * 1000, signal, `List pacing (${waitSec}s)`);
-            continue;
-          }
 
-          const errorKind = classifyTelegramError(err);
-          const detail = err instanceof Error ? err.message : String(err);
-
-          if (errorKind === 'permission' || errorKind === 'fatal_auth') {
-            const failedRoute = posterRoutes.splice(activeRouteIdx, 1)[0];
-            jobManager.log(
-              'warn',
-              `${failedRoute?.label || 'Posting account'} cannot post in "${targetChan.title}": ${detail}`
-            );
-            if (posterRoutes.length === 0) {
+            const errorKind = classifyTelegramError(err);
+            const detail = err instanceof Error ? err.message : String(err);
+            if (errorKind === 'permission' || errorKind === 'fatal_auth') {
               db.upsertTransferRecord({
                 source_id: dstId,
                 dest_id: targetId,
                 msg_id: msg.id,
                 status: errorKind === 'permission' ? 'failed_permission' : 'failed_auth',
-                detail: `No usable posting account for "${targetChan.title}": ${detail}`,
+                detail: `Could not read source post #${msg.id}: ${detail}`,
               });
               throw new Error(
-                `No connected account can post in "${targetChan.title}". Fix channel permissions and rerun the job.`
+                `Could not read post #${msg.id} from "${destChan.title}": ${detail}. ` +
+                  'The post was not marked complete.'
               );
             }
-            activeRouteIdx = activeRouteIdx % posterRoutes.length;
-            routeAttempts = 0;
+
+            downloadAttempts++;
+            if (downloadAttempts >= 5) {
+              db.upsertTransferRecord({
+                source_id: dstId,
+                dest_id: targetId,
+                msg_id: msg.id,
+                status: errorKind === 'transient' ? 'failed_transient' : 'failed_unknown',
+                detail: `Source download failed without marking the post complete: ${detail}`,
+              });
+              throw new Error(
+                `Could not download post #${msg.id} from "${destChan.title}": ${detail}. ` +
+                  'The post was not marked complete and will be retried on the next run.'
+              );
+            }
+
+            await jobManager.sleepWithAbort(
+              Math.min(30_000, 2000 * downloadAttempts),
+              signal,
+              `List download retry ${downloadAttempts}/5`
+            );
+          }
+        }
+
+        if (!downloaded || signal.aborted) {
+          break;
+        }
+
+        // Stage 2: Upload the downloaded file with per-route cooldown tracking
+        let sent = false;
+        let routeAttempts = 0;
+
+        while (!sent && !signal.aborted) {
+          const route = await selectReadyPosterRoute();
+          try {
+            await ensureConnected(route.client);
+            await route.client.sendFile(route.peer, {
+              file: tempFile,
+              caption: newCaption,
+              formattingEntities: [],
+            });
+          } catch (err) {
+            if (signal.aborted) break;
+            const waitSec = extractFloodSeconds(err);
+            if (waitSec) {
+              route.cooldownUntil = Date.now() + (waitSec + 3) * 1000;
+              if (posterRoutes.length > 1) {
+                activeRouteIdx = (activeRouteIdx + 1) % posterRoutes.length;
+                jobManager.log(
+                  'warn',
+                  `FloodWait ${waitSec}s on ${route.label} — cooling down and checking alternate route.`
+                );
+                continue;
+              }
+              await jobManager.sleepWithAbort((waitSec + 3) * 1000, signal, `List pacing (${waitSec}s)`);
+              continue;
+            }
+
+            const errorKind = classifyTelegramError(err);
+            const detail = err instanceof Error ? err.message : String(err);
+
+            if (errorKind === 'permission' || errorKind === 'fatal_auth') {
+              const failedRoute = posterRoutes.splice(activeRouteIdx, 1)[0];
+              jobManager.log(
+                'warn',
+                `${failedRoute?.label || 'Posting account'} cannot post in "${targetChan.title}": ${detail}`
+              );
+              if (posterRoutes.length === 0) {
+                db.upsertTransferRecord({
+                  source_id: dstId,
+                  dest_id: targetId,
+                  msg_id: msg.id,
+                  status: errorKind === 'permission' ? 'failed_permission' : 'failed_auth',
+                  detail: `No usable posting account for "${targetChan.title}": ${detail}`,
+                });
+                throw new Error(
+                  `No connected account can post in "${targetChan.title}". Fix channel permissions and rerun the job.`
+                );
+              }
+              activeRouteIdx = activeRouteIdx % posterRoutes.length;
+              routeAttempts = 0;
+              continue;
+            }
+
+            routeAttempts++;
+            if (routeAttempts >= 5) {
+              db.upsertTransferRecord({
+                source_id: dstId,
+                dest_id: targetId,
+                msg_id: msg.id,
+                status: errorKind === 'transient' ? 'failed_transient' : 'failed_unknown',
+                detail: `List indexing stopped without marking post #${msg.id} complete: ${detail}`,
+              });
+              throw new Error(
+                `Could not index post #${msg.id} in "${targetChan.title}": ${detail}. ` +
+                  'The post was not marked complete and will be retried on the next run.'
+              );
+            }
+
+            if (posterRoutes.length > 1 && routeAttempts % 2 === 0) {
+              activeRouteIdx = (activeRouteIdx + 1) % posterRoutes.length;
+            }
+            await jobManager.sleepWithAbort(
+              Math.min(30_000, 2000 * routeAttempts),
+              signal,
+              `List indexing retry ${routeAttempts}/5`
+            );
             continue;
           }
 
-          routeAttempts++;
-          if (routeAttempts >= 5) {
-            db.upsertTransferRecord({
-              source_id: dstId,
-              dest_id: targetId,
-              msg_id: msg.id,
-              status: errorKind === 'transient' ? 'failed_transient' : 'failed_unknown',
-              detail: `List indexing stopped without marking post #${msg.id} complete: ${detail}`,
-            });
-            throw new Error(
-              `Could not index post #${msg.id} in "${targetChan.title}": ${detail}. ` +
-                'The post was not marked complete and will be retried on the next run.'
-            );
-          }
-
-          if (posterRoutes.length > 1 && routeAttempts % 2 === 0) {
-            activeRouteIdx = (activeRouteIdx + 1) % posterRoutes.length;
-          }
-          await jobManager.sleepWithAbort(
-            Math.min(30_000, 2000 * routeAttempts),
-            signal,
-            `List indexing retry ${routeAttempts}/5`
-          );
-          continue;
-        } finally {
-          if (fs.existsSync(tempFile)) fs.rmSync(tempFile, { force: true });
+          sent = true;
+          routeAttempts = 0;
+          indexedCount++;
+          if (gid) seenAlbums.add(gid);
+          processedSet.add(msg.id);
+          db.upsertTransferRecord({
+            source_id: dstId,
+            dest_id: targetId,
+            msg_id: msg.id,
+            status: 'completed',
+            detail: gid ? `album:${gid}` : 'list_catalog_indexed',
+            method: 'list_catalog',
+          });
+          db.setCursor(dstId, targetId, msg.id);
+          jobManager.update({
+            overall_done: processedSet.size,
+            relayed_count: indexedCount,
+            action: `[${route.label}] Indexed post #${msg.id} (${indexedCount} new)`,
+          });
+          await jobManager.sleepWithAbort(1000 + Math.random() * 800, signal);
         }
-
-        sent = true;
-        routeAttempts = 0;
-        downloadAttempts = 0;
-        indexedCount++;
-        if (gid) seenAlbums.add(gid);
-        processedSet.add(msg.id);
-        db.upsertTransferRecord({
-          source_id: dstId,
-          dest_id: targetId,
-          msg_id: msg.id,
-          status: 'completed',
-          detail: gid ? `album:${gid}` : 'list_catalog_indexed',
-          method: 'list_catalog',
-        });
-        db.setCursor(dstId, targetId, msg.id);
-        jobManager.update({
-          overall_done: processedSet.size,
-          relayed_count: indexedCount,
-          action: `[${route.label}] Indexed post #${msg.id} (${indexedCount} new)`,
-        });
-        await jobManager.sleepWithAbort(1000 + Math.random() * 800, signal);
+      } finally {
+        if (fs.existsSync(tempFile)) {
+          fs.rmSync(tempFile, { force: true });
+        }
       }
     }
 
@@ -404,7 +437,6 @@ export async function populateListChannelFromDestination(params: {
       for (const c of pool.values()) {
         await c.disconnect().catch(() => {});
       }
-      cleanupTempDir();
     }
   }
 }
@@ -454,9 +486,6 @@ async function promoteOtherAccountsToCoAdmin(
     .listAccountsRaw()
     .filter((a) => a.phone !== creatorPhone && a.account_status !== 'logged_out');
 
-  // Least privilege for backup/list automation: no banning, deleting, or
-  // delegating admin rights. The accounts need to publish, edit captions,
-  // pin media, and bring the other local accounts into the channel.
   const automationRights = new Api.ChatAdminRights({
     changeInfo: false,
     postMessages: true,
@@ -471,6 +500,7 @@ async function promoteOtherAccountsToCoAdmin(
 
   for (const alt of others) {
     if (signal.aborted) break;
+    let importedTempContact: Api.InputUser | null = null;
     try {
       let altClient = pool.get(alt.phone);
       if (!altClient) {
@@ -493,7 +523,7 @@ async function promoteOtherAccountsToCoAdmin(
         try {
           inputUser = await creatorClient.getInputEntity(meAlt.id);
         } catch {
-          // Try importing phone contact so creatorClient learns alt's accessHash
+          // Try temporarily importing phone contact so creatorClient learns alt's accessHash
           try {
             const imported = await creatorClient.invoke(
               new Api.contacts.ImportContacts({
@@ -511,10 +541,12 @@ async function promoteOtherAccountsToCoAdmin(
               (u): u is Api.User => u instanceof Api.User && String(u.id) === String(meAlt.id)
             );
             if (foundUser && foundUser.accessHash) {
-              inputUser = new Api.InputUser({
+              const resolvedContact = new Api.InputUser({
                 userId: foundUser.id,
                 accessHash: foundUser.accessHash,
               });
+              inputUser = resolvedContact;
+              importedTempContact = resolvedContact;
             }
           } catch {
             // Fall through to invite-link join below
@@ -582,8 +614,6 @@ async function promoteOtherAccountsToCoAdmin(
 
       const altPeer = await altClient.getInputEntity(channelEntity);
       if (altPeer instanceof Api.InputPeerChannel) {
-        // Read a fresh channel object instead of trusting a cached entity whose
-        // admin rights may predate the EditAdmin call.
         const inputChannel = new Api.InputChannel({
           channelId: altPeer.channelId,
           accessHash: altPeer.accessHash,
@@ -623,6 +653,12 @@ async function promoteOtherAccountsToCoAdmin(
           err instanceof Error ? err.message : String(err)
         }`
       );
+    } finally {
+      if (importedTempContact) {
+        await creatorClient
+          .invoke(new Api.contacts.DeleteContacts({ id: [importedTempContact] }))
+          .catch(() => {});
+      }
     }
   }
 }
@@ -637,7 +673,7 @@ export async function runCreateImageListChannelJob(params: {
   const pool = new Map<string, TelegramClient>();
   try {
     jobManager.update({ phase: 'Preparing List Channel', action: 'Resolving target channel...' }, true);
-    const resolved = await findWorkingAccountForChannel(target, { requireCanPost: false, pool });
+    const resolved = await findWorkingAccountForChannel(target, { requireCanPost: false, pool, persist: false });
     const sourceId = Number(resolved.channel.channel_id);
     const listTitle = `${resolved.channel.title} list`;
     const linkedLists = db.getKnownListChannels(sourceId);
@@ -660,7 +696,6 @@ export async function runCreateImageListChannelJob(params: {
       listEntity = linked.entity;
       jobManager.log('info', `Reusing explicitly linked list channel "${listEntity.title}".`);
     } else {
-      // Never adopt an unrelated Telegram channel just because its title matches.
       jobManager.update({ action: `Creating broadcast channel "${listTitle}"...` });
       listEntity = await createBroadcastChannelSafe(
         resolved.client,
@@ -741,17 +776,16 @@ export async function runPdfCatalogJob(params: {
   const { target, style, signal } = params;
   ensureWorkspaceDirs();
   const pool = new Map<string, TelegramClient>();
-  const buildDir = path.join(TEMP_FOLDER, `pdf_${Date.now()}`);
-  fs.mkdirSync(buildDir, { recursive: true });
 
   try {
     jobManager.update({ phase: 'Scanning Images', action: 'Resolving channel for PDF catalog...' }, true);
-    const resolved = await findWorkingAccountForChannel(target, { requireCanPost: false, pool });
+    const resolved = await findWorkingAccountForChannel(target, { requireCanPost: false, pool, persist: false });
     const chanId = Number(resolved.channel.channel_id);
 
     const imageMsgs: Api.Message[] = [];
     const albumCaptions = new Map<string, string>();
     let scanOffset = 0;
+    let scanRetries = 0;
 
     while (!signal.aborted) {
       try {
@@ -761,6 +795,7 @@ export async function runPdfCatalogJob(params: {
           reverse: true,
           limit: 100,
         });
+        scanRetries = 0;
         if (!batch || batch.length === 0) break;
         for (const m of batch) {
           const rawId = Number((m as { id?: number })?.id || 0);
@@ -786,7 +821,14 @@ export async function runPdfCatalogJob(params: {
           await jobManager.sleepWithAbort((w + 2) * 1000, signal, `PDF scan pacing (${w}s)`);
           continue;
         }
-        break;
+        scanRetries++;
+        const detail = err instanceof Error ? err.message : String(err);
+        if (scanRetries >= 3) {
+          throw new Error(
+            `Channel history scan for "${resolved.channel.title}" failed at message #${scanOffset}: ${detail}`
+          );
+        }
+        await jobManager.sleepWithAbort(2000 * scanRetries, signal, `PDF scan retry ${scanRetries}/3`);
       }
     }
 
@@ -798,7 +840,11 @@ export async function runPdfCatalogJob(params: {
       return `No images were found in "${resolved.channel.title}".`;
     }
 
-    const cleanTitle = resolved.channel.title.replace(/[^\w\s-]/g, '_').trim() || 'Channel';
+    const cleanTitle =
+      resolved.channel.title
+        .replace(/[^\p{L}\p{N}\s_-]/gu, '_')
+        .replace(/\s+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'Channel';
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
     const suffix = style === 'photobook' ? 'PhotoBook' : 'Catalog';
     const pdfFilename = `${cleanTitle}_${suffix}_${stamp}.pdf`;
@@ -857,7 +903,6 @@ export async function runPdfCatalogJob(params: {
         }
 
         if (!buf || signal.aborted) continue;
-        // PDFKit natively embeds JPEG and PNG buffers; check magic headers & validate before adding a page
         const isJpeg = buf[0] === 0xff && buf[1] === 0xd8;
         const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
         if (!isJpeg && !isPng) continue;
@@ -896,7 +941,7 @@ export async function runPdfCatalogJob(params: {
           if (!caption && msg.groupedId) {
             caption = albumCaptions.get(msg.groupedId.toString()) || '';
           }
-          if (caption.length > 320) caption = `${caption.slice(0, 317)}...`;
+          if (caption.length > 320) caption = `${sliceUtf16Safe(caption, 317)}...`;
 
           doc.y = topY + availH + 14;
           if (caption) {
@@ -958,7 +1003,6 @@ export async function runPdfCatalogJob(params: {
     for (const c of pool.values()) {
       await c.disconnect().catch(() => {});
     }
-    fs.rmSync(buildDir, { recursive: true, force: true });
   }
 }
 
@@ -983,7 +1027,7 @@ export async function runChannelMultiplierJob(params: {
       action: 'Resolving source channel...',
     }, true);
 
-    const resolved = await findWorkingAccountForChannel(sourceTarget, { requireCanPost: false, pool });
+    const resolved = await findWorkingAccountForChannel(sourceTarget, { requireCanPost: false, pool, persist: true });
     let cleanBase = resolved.channel.title.trim();
     if (cleanBase.toLowerCase().endsWith(' source')) {
       cleanBase = cleanBase.slice(0, -7).trim();
@@ -1007,8 +1051,10 @@ export async function runChannelMultiplierJob(params: {
     const applyChannelPhoto = async (entity: Api.Channel) => {
       if (!sourcePhotoPath || !fs.existsSync(sourcePhotoPath)) return;
       try {
+        const stat = fs.statSync(sourcePhotoPath);
+        const customFile = new CustomFile(path.basename(sourcePhotoPath), stat.size, sourcePhotoPath);
         const uploaded = await resolved.client.uploadFile({
-          file: sourcePhotoPath as unknown as Parameters<TelegramClient['uploadFile']>[0]['file'],
+          file: customFile,
           workers: 1,
         });
         await resolved.client.invoke(
@@ -1017,8 +1063,13 @@ export async function runChannelMultiplierJob(params: {
             photo: new Api.InputChatUploadedPhoto({ file: uploaded }),
           })
         );
-      } catch {
-        // Non-fatal profile photo copy failure
+      } catch (photoErr) {
+        jobManager.log(
+          'warn',
+          `Could not copy profile photo to "${entity.title}": ${
+            photoErr instanceof Error ? photoErr.message : String(photoErr)
+          }`
+        );
       }
     };
 
@@ -1028,8 +1079,6 @@ export async function runChannelMultiplierJob(params: {
       parentId: number,
       relation: 'backup' | 'image_list'
     ): Promise<{ entity: Api.Channel; rights: ReturnType<typeof inspectRightsFromEntity> }> => {
-      // Only reuse channels explicitly linked through channel_links (or a
-      // legacy backup cursor). Telegram title matches are not ownership proof.
       const linked =
         relation === 'backup'
           ? db.getKnownBackupDestinations(parentId)
@@ -1198,39 +1247,55 @@ export async function runPinImagesJob(params: {
       phase: 'Pinning Images',
       overall_done: 0,
       overall_total: maxPins,
-      action: 'Connecting to channel with admin rights...',
+      action: 'Connecting to channel with pin permissions...',
     }, true);
 
-    const resolved = await findWorkingAccountForChannel(channelId, { requireCanPost: true, pool });
+    const resolved = await findWorkingAccountForChannel(channelId, { requireCanPin: true, pool });
     let pinned = 0;
+    let candidatesFound = 0;
+    let pinFailures = 0;
+    let lastPinError = '';
 
     for await (const msg of resolved.client.iterMessages(resolved.peer, { limit: maxPins * 4 })) {
       if (signal.aborted || pinned >= maxPins) break;
       if (!(msg instanceof Api.Message) || !isImageMessage(msg, false)) continue;
       if (msg.pinned) continue;
+      candidatesFound++;
 
-      try {
-        await resolved.client.invoke(
-          new Api.messages.UpdatePinnedMessage({
-            peer: resolved.peer,
-            id: msg.id,
-            silent,
-          })
-        );
-        pinned++;
-        jobManager.update({
-          overall_done: pinned,
-          action: `Pinned image post #${msg.id} (${pinned}/${maxPins})`,
-        });
-        await jobManager.sleepWithAbort(1200, signal);
-      } catch (err) {
-        const w = extractFloodSeconds(err);
-        if (w) {
-          await jobManager.sleepWithAbort((w + 2) * 1000, signal, `Pin pacing (${w}s)`);
-        } else {
-          jobManager.log('warn', `Could not pin Msg #${msg.id}: ${err instanceof Error ? err.message : String(err)}`);
+      let msgPinned = false;
+      for (let attempt = 0; attempt < 3 && !signal.aborted && !msgPinned; attempt++) {
+        try {
+          await resolved.client.invoke(
+            new Api.messages.UpdatePinnedMessage({
+              peer: resolved.peer,
+              id: msg.id,
+              silent,
+            })
+          );
+          msgPinned = true;
+          pinned++;
+          jobManager.update({
+            overall_done: pinned,
+            action: `Pinned image post #${msg.id} (${pinned}/${maxPins})`,
+          });
+          await jobManager.sleepWithAbort(1200, signal);
+        } catch (err) {
+          if (signal.aborted) break;
+          const w = extractFloodSeconds(err);
+          if (w) {
+            await jobManager.sleepWithAbort((w + 2) * 1000, signal, `Pin pacing (${w}s)`);
+            continue;
+          }
+          pinFailures++;
+          lastPinError = err instanceof Error ? err.message : String(err);
+          jobManager.log('warn', `Could not pin Msg #${msg.id}: ${lastPinError}`);
+          break;
         }
       }
+    }
+
+    if (candidatesFound > 0 && pinned === 0 && pinFailures > 0) {
+      throw new Error(`Could not pin any images in "${resolved.channel.title}": ${lastPinError}`);
     }
 
     return `Pinned ${pinned} image post(s) in "${resolved.channel.title}".`;

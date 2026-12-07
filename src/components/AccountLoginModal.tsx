@@ -53,15 +53,20 @@ export function AccountLoginModal({
     onClose();
   };
 
+  const normalizePhoneInput = (raw: string): string => {
+    const digits = raw.replace(/[^\d]/g, '');
+    return digits ? `+${digits}` : '';
+  };
+
   const handleStartAuth = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    const trimmedPhone = phone.trim();
+    const normalizedPhone = normalizePhoneInput(phone.trim());
     const parsedApiId = Number(apiId.trim());
     const trimmedHash = apiHash.trim();
 
-    if (!trimmedPhone || !trimmedPhone.startsWith('+')) {
-      setError('Enter your phone number in international format, starting with + (e.g. +15551234567).');
+    if (!normalizedPhone || !/^\+\d{7,15}$/.test(normalizedPhone)) {
+      setError('Enter your phone number in international format with country code (e.g. +15551234567).');
       return;
     }
     if (!Number.isInteger(parsedApiId) || parsedApiId <= 0) {
@@ -76,15 +81,45 @@ export function AccountLoginModal({
     setBusy(true);
     try {
       const res = await api.startAccountAuth({
-        phone: trimmedPhone,
+        phone: normalizedPhone,
         api_id: parsedApiId,
         api_hash: trimmedHash,
       });
+      setPhone(res.phone || normalizedPhone);
       setAuthId(res.authId);
       setStep('code');
       onNotify('info', 'Verification code sent to your Telegram app.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send Telegram login code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendCode = async () => {
+    setError(null);
+    const normalizedPhone = normalizePhoneInput(phone.trim());
+    const parsedApiId = Number(apiId.trim());
+    const trimmedHash = apiHash.trim();
+    if (!normalizedPhone || !Number.isInteger(parsedApiId) || trimmedHash.length < 16) {
+      setStep('credentials');
+      return;
+    }
+    setBusy(true);
+    try {
+      if (authId) {
+        await api.cancelAccountAuth(authId).catch(() => {});
+      }
+      const res = await api.startAccountAuth({
+        phone: normalizedPhone,
+        api_id: parsedApiId,
+        api_hash: trimmedHash,
+      });
+      setAuthId(res.authId);
+      setPhoneCode('');
+      onNotify('info', 'Requested a fresh verification code from Telegram.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not resend verification code.');
     } finally {
       setBusy(false);
     }
@@ -112,7 +147,12 @@ export function AccountLoginModal({
         onClose();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Verification failed. Check the code and try again.');
+      const msg = err instanceof Error ? err.message : 'Verification failed. Check the code and try again.';
+      if (/PHONE_CODE_EXPIRED|expired|Login session expired/i.test(msg)) {
+        setError('This verification code has expired. Click "Resend Code" below to get a fresh code.');
+      } else {
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -297,21 +337,31 @@ export function AccountLoginModal({
               </div>
 
               <div className="pt-2 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (authId) {
-                      api.cancelAccountAuth(authId).catch(() => {});
-                      setAuthId(null);
-                    }
-                    setPhoneCode('');
-                    setStep('credentials');
-                    setError(null);
-                  }}
-                  className="px-3 py-2 text-xs font-medium text-[#A3B1C2] hover:text-[#F1F6FC] transition-colors whitespace-nowrap shrink-0"
-                >
-                  Back
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (authId) {
+                        api.cancelAccountAuth(authId).catch(() => {});
+                        setAuthId(null);
+                      }
+                      setPhoneCode('');
+                      setStep('credentials');
+                      setError(null);
+                    }}
+                    className="px-3 py-2 text-xs font-medium text-[#A3B1C2] hover:text-[#F1F6FC] transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResendCode}
+                    disabled={busy}
+                    className="px-3 py-2 text-xs font-medium text-[#38BDF8] hover:text-[#89C4F8] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    Resend Code
+                  </button>
+                </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"

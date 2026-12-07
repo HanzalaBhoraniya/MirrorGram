@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Search,
   Download,
@@ -50,11 +50,13 @@ export function ChannelsWorkspace({
   // Import from Dialogs modal state
   const [importOpen, setImportOpen] = useState(false);
   const [importPhone, setImportPhone] = useState(snapshot.accounts[0]?.phone || '');
+  const [dialogsOwnerPhone, setDialogsOwnerPhone] = useState(snapshot.accounts[0]?.phone || '');
   const [dialogsLoading, setDialogsLoading] = useState(false);
   const [dialogs, setDialogs] = useState<DialogOption[]>([]);
   const [dialogSearch, setDialogSearch] = useState('');
   const [selectedDialogs, setSelectedDialogs] = useState<Record<string, 'source' | 'destination'>>({});
   const [importing, setImporting] = useState(false);
+  const dialogRequestSeq = useRef(0);
 
   // Add Manually modal state
   const [manualOpen, setManualOpen] = useState(false);
@@ -158,6 +160,7 @@ export function ChannelsWorkspace({
       ? importPhone
       : snapshot.accounts[0]?.phone || '';
     setImportPhone(validPhone);
+    setDialogsOwnerPhone(validPhone);
     setDialogs([]);
     setSelectedDialogs({});
     setDialogSearch('');
@@ -168,16 +171,23 @@ export function ChannelsWorkspace({
   };
 
   const loadDialogsFor = async (phone: string) => {
+    const reqId = ++dialogRequestSeq.current;
     setDialogsLoading(true);
+    setDialogsOwnerPhone(phone);
     setDialogs([]);
     setSelectedDialogs({});
     try {
       const res = await api.getAccountDialogs(phone);
+      if (dialogRequestSeq.current !== reqId) return;
+      setDialogsOwnerPhone(phone);
       setDialogs(res.dialogs);
     } catch (err) {
+      if (dialogRequestSeq.current !== reqId) return;
       onNotify('error', err instanceof Error ? err.message : 'Failed to load Telegram channels');
     } finally {
-      setDialogsLoading(false);
+      if (dialogRequestSeq.current === reqId) {
+        setDialogsLoading(false);
+      }
     }
   };
 
@@ -195,7 +205,8 @@ export function ChannelsWorkspace({
 
   const handleConfirmImport = async () => {
     const entries = Object.entries(selectedDialogs);
-    if (!importPhone || entries.length === 0) return;
+    const targetAccountPhone = dialogsOwnerPhone || importPhone;
+    if (!targetAccountPhone || entries.length === 0 || dialogsLoading) return;
     setImporting(true);
     try {
       const items = entries
@@ -216,7 +227,7 @@ export function ChannelsWorkspace({
         })
         .filter((x): x is NonNullable<typeof x> => x !== null);
 
-      const res = await api.importChannels({ account_phone: importPhone, items });
+      const res = await api.importChannels({ account_phone: targetAccountPhone, items });
       await onRefresh();
       setImportOpen(false);
       onNotify('success', `Imported ${res.imported} channel(s) into your directory.`);

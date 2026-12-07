@@ -5,7 +5,7 @@ import http from 'http';
 import multer from 'multer';
 import path from 'path';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { DashboardSnapshot, RebrandRules } from './src/types.ts';
+import type { DashboardSnapshot } from './src/types.ts';
 import { checkCatchUpStatus, runBackupJob } from './server/backupEngine.ts';
 import {
   listGeneratedPdfs,
@@ -23,16 +23,18 @@ import {
   DEFAULT_THUMBNAIL_PATH,
   LOG_PATH,
   PDF_DIR,
-  TEMP_FOLDER,
+  UPLOAD_TEMP_FOLDER,
   appendDiagnosticLog,
   cleanupTempDir,
   ensureWorkspaceDirs,
+  normalizePhoneNumber,
   readRecentLogs,
   resolveSafePath,
 } from './server/paths.ts';
 import {
   applyRebrandCaption,
   loadRebrandRules,
+  normalizeRebrandRulesInput,
   resolveThumbnailPath,
   saveRebrandRules,
 } from './server/rebrand.ts';
@@ -41,6 +43,7 @@ import {
   checkAllAccountsHealth,
   discoverRolesForPair,
   listAccountChannelDialogs,
+  logoutAccountSession,
   registerChannelManual,
   repairSavedChannelEntity,
   runPermissionMatrixRefresh,
@@ -83,12 +86,12 @@ function loadSecurityConfig() {
 const security = loadSecurityConfig();
 const isHostedDevPreview =
   process.env.NODE_ENV !== 'production' &&
-  (process.env.DISABLE_HMR === 'true' || /\.run\.app$/i.test(String(process.env.APP_URL || '').replace(/^https?:\/\//, '').split('/')[0]));
+  /\.run\.app$/i.test(String(process.env.APP_URL || '').replace(/^https?:\/\//, '').split('/')[0]);
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '2mb' }));
 app.use(createSecurityMiddleware(security, { allowPreviewFrame: isHostedDevPreview }));
 registerAuthRoutes(app, security);
+app.use(express.json({ limit: '2mb' }));
 
 function isSameHostOrigin(originHeader: string | undefined, hostHeader: string | undefined): boolean {
   if (!originHeader || !hostHeader) return true;
@@ -119,9 +122,6 @@ app.use('/api', (req, res, next) => {
     return;
   }
 
-  // Trust the Host header, not a client-supplied X-Forwarded-Host. A proxy
-  // that rewrites Host can set it to the public origin without weakening this
-  // check for direct connections.
   const expectedHost = (req.get('host') || '').trim();
   const origin = req.get('origin');
   const referer = req.get('referer');
@@ -138,12 +138,12 @@ app.use('/api', (req, res, next) => {
 });
 
 const uploadDb = multer({
-  dest: TEMP_FOLDER,
+  dest: UPLOAD_TEMP_FOLDER,
   limits: { fileSize: 250 * 1024 * 1024 },
 });
 
 const uploadThumb = multer({
-  dest: TEMP_FOLDER,
+  dest: UPLOAD_TEMP_FOLDER,
   limits: { fileSize: 10 * 1024 * 1024 },
 });
 
@@ -229,18 +229,28 @@ app.post(
   asyncHandler(async (req, res) => {
     const phone = req.body?.phone ? String(req.body.phone) : undefined;
     await checkAllAccountsHealth(phone);
-    res.json({ ok: true, snapshot: buildSnapshot() });
+    const snapshot = buildSnapshot();
+    const checkedAccounts = phone
+      ? snapshot.accounts.filter((a) => a.phone === (normalizePhoneNumber(phone) || phone.trim()))
+      : snapshot.accounts;
+    const summary = {
+      active_count: checkedAccounts.filter((a) => a.account_status === 'active').length,
+      logged_out_count: checkedAccounts.filter((a) => a.account_status === 'logged_out').length,
+      unreachable_count: checkedAccounts.filter((a) => a.account_status === 'unreachable').length,
+    };
+    res.json({ ok: true, summary, snapshot });
   })
 );
 
 app.delete(
   '/api/accounts/:phone',
   asyncHandler(async (req, res) => {
-    const phone = decodeURIComponent(String(req.params.phone || ''));
+    const phone = String(req.params.phone || '').trim();
     if (!phone) {
       res.status(400).json({ error: 'Phone is required.' });
       return;
     }
+    await logoutAccountSession(phone);
     db.deleteAccount(phone);
     appendDiagnosticLog('INFO', 'account_deleted', { phone });
     res.json({ ok: true, snapshot: buildSnapshot() });
@@ -250,7 +260,7 @@ app.delete(
 app.get(
   '/api/accounts/:phone/dialogs',
   asyncHandler(async (req, res) => {
-    const phone = decodeURIComponent(String(req.params.phone || ''));
+    const phone = String(req.params.phone || '').trim();
     const dialogs = await listAccountChannelDialogs(phone);
     res.json({ ok: true, dialogs });
   })
@@ -262,31 +272,43 @@ app.post(
   '/api/channels/import',
   asyncHandler(async (req, res) => {
     const { account_phone, items } = req.body || {};
-    if (!account_phone || !Array.isArray(items) || items.length === 0) {
+    const normalizedPhone = normalizePhoneNumber(String(account_phone || '')) || String(account_phone || '').trim();
+    if (!normalizedPhone || !Array.isArray(items) || items.length === 0) {
       res.status(400).json({ error: 'Select at least one channel to import.' });
       return;
     }
-    let imported = 0;
-    for (const item of items) {
-      const channelId = normalizeChannelId(item.channel_id);
-      const ctype = item.channel_type === 'source' ? 'source' : 'destination';
-      if (channelId === null) continue;
-      db.addChannel(channelId, String(item.title || `Channel ${channelId}`), ctype, item.username || null);
-      db.saveChannelAccess({
-        account_phone: String(account_phone),
-        channel_id: channelId,
-        channel_type: ctype,
-        access_hash: String(item.access_hash || '0'),
-        title: String(item.title || ''),
-        username: item.username || null,
-        can_read: Boolean(item.can_read ?? true),
-        can_post: Boolean(item.can_post ?? false),
-        is_admin: Boolean(item.is_admin ?? false),
-        is_owner: Boolean(item.is_owner ?? false),
-        access_state: 'verified',
-      });
-      imported++;
+    const account = db.getAccountRaw(normalizedPhone);
+    if (!account) {
+      res.status(404).json({ error: `Account ${normalizedPhone} was not found.` });
+      return;
     }
+
+    let imported = 0;
+    db.runInTransaction(() => {
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        const channelId = normalizeChannelId(item.channel_id);
+        const ctype = item.channel_type === 'source' ? 'source' : 'destination';
+        if (channelId === null) continue;
+        const rawAccessHash = String(item.access_hash ?? '0').trim();
+        const safeAccessHash = /^-?\d+$/.test(rawAccessHash) ? rawAccessHash : '0';
+        db.addChannel(channelId, String(item.title || `Channel ${channelId}`), ctype, item.username || null);
+        db.saveChannelAccess({
+          account_phone: account.phone,
+          channel_id: channelId,
+          channel_type: ctype,
+          access_hash: safeAccessHash,
+          title: String(item.title || ''),
+          username: item.username || null,
+          can_read: Boolean(item.can_read ?? true),
+          can_post: Boolean(item.can_post ?? false),
+          is_admin: Boolean(item.is_admin ?? false),
+          is_owner: Boolean(item.is_owner ?? false),
+          access_state: 'verified',
+        });
+        imported++;
+      }
+    });
     res.json({ ok: true, imported, snapshot: buildSnapshot() });
   })
 );
@@ -384,15 +406,20 @@ app.post(
   '/api/channels/multiplier',
   asyncHandler(async (req, res) => {
     const sourceTarget = String(req.body?.source_target || '').trim();
-    const count = Number(req.body?.count || 1);
+    const rawCount = req.body?.count === undefined ? 1 : Number(req.body?.count);
     const includeList = Boolean(req.body?.include_list);
     if (!sourceTarget) {
       res.status(400).json({ error: 'Select a source channel or enter an outside channel.' });
       return;
     }
+    if (!Number.isFinite(rawCount) || rawCount < 1) {
+      res.status(400).json({ error: 'Count must be a positive integer between 1 and 20.' });
+      return;
+    }
+    const count = Math.min(20, Math.floor(rawCount));
     const job = jobManager.startJob(
       'channel_multiplier',
-      `Auto-Create ${Math.min(20, Math.max(1, count))} Backup Channel(s)`,
+      `Auto-Create ${count} Backup Channel(s)`,
       (signal) => runChannelMultiplierJob({ sourceTarget, count, includeList, signal })
     );
     res.json({ ok: true, job });
@@ -408,6 +435,10 @@ app.post(
     const destId = normalizeChannelId(req.body?.dest_id);
     if (sourceId === null || destId === null) {
       res.status(400).json({ error: 'Select both a source and destination channel.' });
+      return;
+    }
+    if (sourceId === destId) {
+      res.status(400).json({ error: 'Source and destination channels must be different.' });
       return;
     }
     const sourceChan = db.getChannel(sourceId, 'source');
@@ -428,6 +459,10 @@ app.post(
     const destId = normalizeChannelId(req.body?.dest_id);
     if (sourceId === null || destId === null) {
       res.status(400).json({ error: 'Select both a source and destination channel.' });
+      return;
+    }
+    if (sourceId === destId) {
+      res.status(400).json({ error: 'Source and destination channels must be different.' });
       return;
     }
     const sourceChan = db.getChannel(sourceId, 'source');
@@ -454,6 +489,10 @@ app.post(
       res.status(400).json({ error: 'Invalid source or destination ID.' });
       return;
     }
+    if (sourceId === destId) {
+      res.status(400).json({ error: 'Source and destination channels must be different.' });
+      return;
+    }
     const status = await checkCatchUpStatus(sourceId, destId);
     res.json({ ok: true, status });
   })
@@ -466,6 +505,10 @@ app.post(
     const destId = normalizeChannelId(req.body?.dest_id);
     if (sourceId === null || destId === null) {
       res.status(400).json({ error: 'Invalid source or destination ID.' });
+      return;
+    }
+    if (sourceId === destId) {
+      res.status(400).json({ error: 'Source and destination channels must be different.' });
       return;
     }
     const sourceChan = db.getChannel(sourceId, 'source');
@@ -575,13 +618,20 @@ app.get('/api/rebrand', (_req, res) => {
 });
 
 app.put('/api/rebrand', (req, res) => {
-  const rules = saveRebrandRules(req.body as RebrandRules);
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    res.status(400).json({ error: 'Rebrand rules payload must be a JSON object.' });
+    return;
+  }
+  const rules = saveRebrandRules(normalizeRebrandRulesInput(req.body));
   res.json({ ok: true, rules, thumbnail_exists: Boolean(resolveThumbnailPath(rules)) });
 });
 
 app.post('/api/rebrand/preview', (req, res) => {
   const sample = String(req.body?.sample || '');
-  const rules = (req.body?.rules as RebrandRules | undefined) || loadRebrandRules();
+  const rules =
+    req.body?.rules && typeof req.body.rules === 'object'
+      ? normalizeRebrandRulesInput(req.body.rules)
+      : loadRebrandRules();
   const isMedia = req.body?.is_media !== false;
   const output = applyRebrandCaption(sample, rules, true, isMedia ? 1024 : 4096);
   res.json({ ok: true, output, length: output.length, limit: isMedia ? 1024 : 4096 });
@@ -675,6 +725,10 @@ app.post('/api/database/backup', (_req, res) => {
 });
 
 app.post('/api/database/integrity', (_req, res) => {
+  if (jobManager.isRunning()) {
+    res.status(409).json({ error: 'Stop the active job before running SQLite integrity maintenance.' });
+    return;
+  }
   const result = db.runIntegrityAndRepair();
   res.json({ ok: true, ok_status: result.ok, detail: result.detail, snapshot: buildSnapshot() });
 });
@@ -711,6 +765,16 @@ app.all('/api/*', (_req, res) => {
 
 // Error handler returning clean JSON messages
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  const errObj = err as { type?: string; status?: number; statusCode?: number; message?: string };
+  if (
+    errObj?.type === 'entity.parse.failed' ||
+    errObj?.status === 400 ||
+    errObj?.statusCode === 400 ||
+    err instanceof SyntaxError
+  ) {
+    res.status(400).json({ error: 'Invalid JSON request payload.' });
+    return;
+  }
   const msg = err instanceof Error ? err.message : String(err || 'Internal server error');
   appendDiagnosticLog('ERROR', 'api_error', { message: msg });
   res.status(500).json({ error: msg });
@@ -791,6 +855,14 @@ async function startServer() {
   httpServer.listen(PORT, HOST, () => {
     const addr = httpServer.address();
     const actualPort = typeof addr === 'object' && addr ? addr.port : PORT;
+    const portFilePath = process.env.MIRRORGRAM_PORT_FILE;
+    if (portFilePath) {
+      try {
+        fs.writeFileSync(portFilePath, String(actualPort), 'utf8');
+      } catch {
+        // best effort port file write
+      }
+    }
     console.log(`TELEGRAM_STUDIO_READY:${JSON.stringify({ port: actualPort, host: HOST })}`);
     console.log(`MirrorGram running on http://localhost:${actualPort}`);
     if (security.authRequired) {

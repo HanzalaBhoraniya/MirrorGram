@@ -7,8 +7,8 @@ import type {
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
     ...options,
+    headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -41,7 +41,11 @@ export const api = {
     }),
 
   checkAccounts: (phone?: string) =>
-    requestJson<{ ok: boolean; snapshot: DashboardSnapshot }>('/api/accounts/check', {
+    requestJson<{
+      ok: boolean;
+      summary?: { active_count: number; logged_out_count: number; unreachable_count: number };
+      snapshot: DashboardSnapshot;
+    }>('/api/accounts/check', {
       method: 'POST',
       body: JSON.stringify({ phone }),
     }),

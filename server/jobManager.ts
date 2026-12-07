@@ -90,11 +90,12 @@ class JobManager {
     if (this.isRunning()) {
       throw new Error(`Another job (${this.state.title}) is already running. Stop it first.`);
     }
-    const id = crypto.randomBytes(6).toString('hex');
-    this.abortController = new AbortController();
+    const jobId = crypto.randomBytes(6).toString('hex');
+    const controller = new AbortController();
+    this.abortController = controller;
     this.state = {
       ...createIdleJob(),
-      id,
+      id: jobId,
       type,
       status: 'running',
       title,
@@ -102,14 +103,17 @@ class JobManager {
       action: 'Initializing Telegram connections...',
       started_at: Date.now(),
     };
-    this.log('info', `Started job: ${title}`);
+    this.log('info', `Started job: ${title}`, jobId);
     this.emit(true);
 
-    const signal = this.abortController.signal;
+    const signal = controller.signal;
     void (async () => {
       try {
         const summary = await runner(signal);
-        if (this.state.status === 'running' || this.state.status === 'stopping') {
+        if (
+          this.state.id === jobId &&
+          (this.state.status === 'running' || this.state.status === 'stopping')
+        ) {
           const stopped = signal.aborted;
           this.state = {
             ...this.state,
@@ -124,42 +128,46 @@ class JobManager {
             upload_progress: null,
             result_summary: summary || (stopped ? 'Stopped safely.' : 'Completed.'),
           };
-          this.log('success', this.state.result_summary || 'Job completed.');
+          this.log('success', this.state.result_summary || 'Job completed.', jobId);
           this.emit(true);
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (signal.aborted) {
-          this.state = {
-            ...this.state,
-            status: 'completed',
-            phase: 'Stopped Safely',
-            action: 'Progress safely saved to SQLite.',
-            finished_at: Date.now(),
-            flood_wait_until: null,
-            download_progress: null,
-            upload_progress: null,
-            result_summary: 'Stopped safely by user.',
-          };
-          this.log('warn', 'Job stopped safely by user.');
-        } else {
-          this.state = {
-            ...this.state,
-            status: 'failed',
-            phase: 'Error',
-            action: msg,
-            error: msg,
-            finished_at: Date.now(),
-            flood_wait_until: null,
-            download_progress: null,
-            upload_progress: null,
-          };
-          this.log('error', msg);
-          appendDiagnosticLog('ERROR', 'job_failed', { job_id: id, type, error: msg });
+        if (this.state.id === jobId) {
+          if (signal.aborted) {
+            this.state = {
+              ...this.state,
+              status: 'completed',
+              phase: 'Stopped Safely',
+              action: 'Progress safely saved to SQLite.',
+              finished_at: Date.now(),
+              flood_wait_until: null,
+              download_progress: null,
+              upload_progress: null,
+              result_summary: 'Stopped safely by user.',
+            };
+            this.log('warn', 'Job stopped safely by user.', jobId);
+          } else {
+            this.state = {
+              ...this.state,
+              status: 'failed',
+              phase: 'Error',
+              action: msg,
+              error: msg,
+              finished_at: Date.now(),
+              flood_wait_until: null,
+              download_progress: null,
+              upload_progress: null,
+            };
+            this.log('error', msg, jobId);
+            appendDiagnosticLog('ERROR', 'job_failed', { job_id: jobId, type, error: msg });
+          }
+          this.emit(true);
         }
-        this.emit(true);
       } finally {
-        this.abortController = null;
+        if (this.abortController === controller) {
+          this.abortController = null;
+        }
       }
     })();
 
@@ -200,7 +208,10 @@ class JobManager {
     this.emit(immediate);
   }
 
-  public log(level: JobLogEntry['level'], message: string): void {
+  public log(level: JobLogEntry['level'], message: string, forJobId?: string): void {
+    if (forJobId && this.state.id !== forJobId) {
+      return;
+    }
     const entry: JobLogEntry = {
       id: crypto.randomBytes(4).toString('hex'),
       timestamp: Date.now(),
@@ -219,11 +230,15 @@ class JobManager {
 
   public async sleepWithAbort(ms: number, signal: AbortSignal, label?: string): Promise<void> {
     if (ms <= 0) return;
-    if (label) {
-      this.update({
-        flood_wait_until: Date.now() + ms,
-        flood_label: label,
-      }, true);
+    const jobIdAtSleep = this.state.id;
+    if (label && this.state.id === jobIdAtSleep) {
+      this.update(
+        {
+          flood_wait_until: Date.now() + ms,
+          flood_label: label,
+        },
+        true
+      );
     }
     try {
       await new Promise<void>((resolve, reject) => {
@@ -239,7 +254,7 @@ class JobManager {
         signal.addEventListener('abort', onAbort, { once: true });
       });
     } finally {
-      if (label) {
+      if (label && this.state.id === jobIdAtSleep) {
         this.update({ flood_wait_until: null, flood_label: '' }, true);
       }
     }

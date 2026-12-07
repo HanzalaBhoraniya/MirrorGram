@@ -12,6 +12,39 @@ function normalizeBase64(input: string): string {
 }
 
 /**
+ * Checks whether a decoded v1 session buffer uses native GramJS structure:
+ * 1 byte (dcId) + 2 bytes BE (ipLen) + ipLen bytes (ASCII IP) + 2 bytes BE (port) + 256 bytes (authKey).
+ *
+ * Importantly, a 14-char IPv4 address (like DC1 149.154.175.53, DC2 149.154.167.51, DC4 149.154.167.91)
+ * produces a 275-byte GramJS buffer (1 + 2 + 14 + 2 + 256 = 275), which is the same total byte length
+ * as a Python Telethon IPv6 buffer (1 + 16 + 2 + 256 = 275). Inspecting the embedded length prefix and
+ * ASCII IP string prevents misinterpreting 14-char GramJS IPv4 sessions as Telethon IPv6.
+ */
+function isNativeGramJsPayload(buf: Buffer): boolean {
+  if (buf.length < 265) return false;
+  const dcId = buf.readUInt8(0);
+  if (dcId < 1 || dcId > 10) return false;
+
+  const ipLen = buf.readUInt16BE(1);
+  if (ipLen < 4 || ipLen > 64) return false;
+  if (buf.length !== 1 + 2 + ipLen + 2 + 256) return false;
+
+  const ipSlice = buf.subarray(3, 3 + ipLen);
+  for (let i = 0; i < ipSlice.length; i++) {
+    const ch = ipSlice[i];
+    const isDigit = ch >= 0x30 && ch <= 0x39;
+    const isHexLower = ch >= 0x61 && ch <= 0x66;
+    const isHexUpper = ch >= 0x41 && ch <= 0x46;
+    const isDotOrColon = ch === 0x2e || ch === 0x3a;
+    if (!isDigit && !isHexLower && !isHexUpper && !isDotOrColon) {
+      return false;
+    }
+  }
+  const ipStr = ipSlice.toString('utf8');
+  return ipStr.includes('.') || ipStr.includes(':');
+}
+
+/**
  * Converts either a Python Telethon StringSession (v1, IPv4 or IPv6, URL-safe base64)
  * or an existing GramJS StringSession into a clean GramJS StringSession instance.
  */
@@ -26,6 +59,11 @@ export function buildGramJsSession(rawSessionString: string | null | undefined):
 
   const payload = normalizeBase64(trimmed.slice(1));
   const buf = Buffer.from(payload, 'base64');
+
+  // Check native GramJS layout first so 14-char IPv4 addresses (275 bytes total) are never mistaken for Telethon IPv6
+  if (isNativeGramJsPayload(buf)) {
+    return new StringSession(`1${payload}`);
+  }
 
   // Python Telethon IPv4 format: 1 (dcId) + 4 (IPv4) + 2 (port) + 256 (authKey) = 263 bytes
   if (buf.length === 263) {
@@ -65,7 +103,7 @@ export function buildGramJsSession(rawSessionString: string | null | undefined):
     return new StringSession(`1${gramPayload}`);
   }
 
-  // Native GramJS StringSession
+  // Native GramJS StringSession fallback
   return new StringSession(`1${payload}`);
 }
 

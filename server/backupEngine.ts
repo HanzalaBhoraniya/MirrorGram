@@ -1,10 +1,10 @@
-import { messageFingerprint } from './fingerprint.ts';
+import { messageFingerprint, messageRelayContentFingerprint } from './fingerprint.ts';
 import fs from 'fs';
 import path from 'path';
 import { Api, TelegramClient, helpers } from 'telegram';
-import { type AccountRecord, type RawChannelRecord, db } from './db.ts';
+import { type AccountRecord, db } from './db.ts';
 import { jobManager } from './jobManager.ts';
-import { TEMP_FOLDER, cleanupTempDir } from './paths.ts';
+import { TEMP_FOLDER } from './paths.ts';
 import {
   applyRebrandCaption,
   hasRebrandChanges,
@@ -32,8 +32,9 @@ const UPLOAD_FAILOVER_AFTER_FLOODS = 3;
 const UPLOAD_FAILOVER_WINDOW_MS = 120_000;
 const UPLOAD_FAILOVER_REST_MS = 180_000;
 const MAX_UPLOAD_BYTES = 2000 * 1024 * 1024;
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
-export { messageFingerprint };
+export { messageFingerprint, messageRelayContentFingerprint };
 
 function getMessageFileSize(msg: Api.Message): number {
   if (msg.document && msg.document instanceof Api.Document) {
@@ -42,18 +43,48 @@ function getMessageFileSize(msg: Api.Message): number {
   return 0;
 }
 
-function getMessageFileName(msg: Api.Message): string {
+export function sanitizeTelegramFileName(rawName: string, fallbackBase: string, fallbackExt = 'bin'): string {
+  const leaf = String(rawName || '')
+    .split(/[\\/]+/)
+    .filter((segment) => segment && segment !== '.' && segment !== '..')
+    .pop() || '';
+  const cleaned = leaf
+    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_')
+    .replace(/\.{2,}/g, '_')
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+
+  if (!cleaned || cleaned === '.' || cleaned === '..' || WINDOWS_RESERVED_NAME_RE.test(cleaned)) {
+    return `${fallbackBase}.${fallbackExt}`;
+  }
+
+  const ext = path.extname(cleaned);
+  const safeExt = ext && ext.length <= 20 ? ext : `.${fallbackExt}`;
+  let base = ext ? cleaned.slice(0, -ext.length) : cleaned;
+  base = base.replace(/^[.\s]+|[.\s]+$/g, '') || fallbackBase;
+  if (WINDOWS_RESERVED_NAME_RE.test(base)) {
+    base = `_${base}`;
+  }
+
+  const maxBaseBytes = Math.max(32, 180 - Buffer.byteLength(safeExt, 'utf8'));
+  while (Buffer.byteLength(base, 'utf8') > maxBaseBytes && base.length > 1) {
+    base = base.slice(0, -1);
+  }
+  return `${base}${safeExt}`;
+}
+
+export function getMessageFileName(msg: Api.Message): string {
+  const fallbackBase = `msg_${msg.id}`;
   if (msg.document && msg.document instanceof Api.Document) {
+    const ext = (msg.document.mimeType?.split('/')[1]?.split(';')[0] || 'bin').replace(/[^a-zA-Z0-9_-]/g, '') || 'bin';
     for (const attr of msg.document.attributes || []) {
       if (attr instanceof Api.DocumentAttributeFilename && attr.fileName) {
-        return attr.fileName.replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_');
+        return sanitizeTelegramFileName(attr.fileName, fallbackBase, ext);
       }
     }
-    const ext = msg.document.mimeType?.split('/')[1]?.split(';')[0] || 'bin';
-    return `msg_${msg.id}.${ext}`;
+    return `${fallbackBase}.${ext}`;
   }
-  if (msg.photo) return `msg_${msg.id}.jpg`;
-  return `msg_${msg.id}.bin`;
+  if (msg.photo) return `${fallbackBase}.jpg`;
+  return `${fallbackBase}.bin`;
 }
 
 function isVideoMessage(msg: Api.Message): boolean {
@@ -62,24 +93,47 @@ function isVideoMessage(msg: Api.Message): boolean {
   return (msg.document.attributes || []).some((a) => a instanceof Api.DocumentAttributeVideo);
 }
 
-function extractSentMessageFromUpdates(result: unknown): Api.Message | null {
-  if (!result) return null;
-  if (result instanceof Api.Message) return result;
-  if (Array.isArray(result)) {
-    for (const item of result) {
-      const m = extractSentMessageFromUpdates(item);
-      if (m) return m;
-    }
-    return null;
+function extractMediaUploadOptions(msg: Api.Message): {
+  attributes: Api.TypeDocumentAttribute[] | undefined;
+  forceDocument: boolean;
+  voiceNote: boolean;
+  videoNote: boolean;
+  supportsStreaming: boolean;
+} {
+  if (!(msg.document instanceof Api.Document)) {
+    return {
+      attributes: undefined,
+      forceDocument: false,
+      voiceNote: false,
+      videoNote: false,
+      supportsStreaming: false,
+    };
   }
-  const updates = (result as { updates?: unknown[] })?.updates;
-  if (Array.isArray(updates)) {
-    for (const u of updates) {
-      const msg = (u as { message?: unknown })?.message;
-      if (msg instanceof Api.Message) return msg;
-    }
-  }
-  return null;
+  const attrs = [...(msg.document.attributes || [])];
+  const isVideo = isVideoMessage(msg);
+  const isAudio = attrs.some((a) => a instanceof Api.DocumentAttributeAudio);
+  const isVoice = attrs.some(
+    (a) => a instanceof Api.DocumentAttributeAudio && Boolean((a as { voice?: boolean }).voice)
+  );
+  const isVideoNote = attrs.some(
+    (a) => a instanceof Api.DocumentAttributeVideo && Boolean((a as { roundMessage?: boolean }).roundMessage)
+  );
+  const isAnimated = attrs.some((a) => a instanceof Api.DocumentAttributeAnimated);
+  const isSticker = attrs.some((a) => a instanceof Api.DocumentAttributeSticker);
+  const forceDocument = !isVideo && !isAudio && !isVoice && !isVideoNote && !isAnimated && !isSticker;
+
+  return {
+    attributes: attrs,
+    forceDocument,
+    voiceNote: isVoice,
+    videoNote: isVideoNote,
+    supportsStreaming: isVideo && !isVideoNote,
+  };
+}
+
+function isDownloadableFileMedia(media: Api.TypeMessageMedia | undefined): boolean {
+  if (!media) return false;
+  return media instanceof Api.MessageMediaPhoto || media instanceof Api.MessageMediaDocument;
 }
 
 async function findExistingDestinationCopy(
@@ -90,22 +144,38 @@ async function findExistingDestinationCopy(
   destId: number
 ): Promise<Api.Message | null> {
   const row = db.getTransferRow(sourceId, destId, sourceMsg.id);
+  // Only run destination preflight reconciliation when a previous attempt
+  // exists for this message (e.g., uncertain recovery or retry_pending).
+  if (!row) {
+    return null;
+  }
+
   const rules = loadRebrandRules();
-  const isMedia = Boolean(sourceMsg.media && !(sourceMsg.media instanceof Api.MessageMediaWebPage));
+  const isMedia = isDownloadableFileMedia(sourceMsg.media);
   const expectedFps = new Set<string>([messageFingerprint(sourceMsg)]);
-  // Relay uploads receive a new Telegram document ID. Reuse the fingerprint
-  // recorded for the destination copy so retries can still recognize it.
-  if (row?.dest_fingerprint) expectedFps.add(row.dest_fingerprint);
+  const expectedContentFps = new Set<string>([messageRelayContentFingerprint(sourceMsg)]);
+
+  if (row.dest_fingerprint) {
+    expectedFps.add(row.dest_fingerprint);
+    expectedContentFps.add(row.dest_fingerprint);
+  }
   if (rules.enabled) {
     const rewritten = applyRebrandCaption(sourceMsg.message || '', rules, false, isMedia ? 1024 : 4096);
     expectedFps.add(messageFingerprint(sourceMsg, rewritten));
+    expectedContentFps.add(messageRelayContentFingerprint(sourceMsg, rewritten));
   }
 
-  if (row?.dest_msg_id) {
+  const matchesCandidate = (cand: Api.Message): boolean => {
+    if (expectedFps.has(messageFingerprint(cand))) return true;
+    const contentFp = messageRelayContentFingerprint(cand);
+    return !contentFp.startsWith('text:') && expectedContentFps.has(contentFp);
+  };
+
+  if (row.dest_msg_id) {
     try {
       const direct = await client.getMessages(destPeer, { ids: [row.dest_msg_id] });
       const candidate = direct[0];
-      if (candidate instanceof Api.Message && expectedFps.has(messageFingerprint(candidate))) {
+      if (candidate instanceof Api.Message && matchesCandidate(candidate)) {
         return candidate;
       }
     } catch {
@@ -119,12 +189,12 @@ async function findExistingDestinationCopy(
   }
 
   try {
-    const recent = await client.getMessages(destPeer, { limit: 100 });
+    const recent = await client.getMessages(destPeer, { limit: 30 });
     const claimed = db.getClaimedDestMsgIds(sourceId, destId, sourceMsg.id);
     for (const cand of recent) {
       if (!(cand instanceof Api.Message)) continue;
       if (claimed.has(cand.id)) continue;
-      if (expectedFps.has(messageFingerprint(cand))) {
+      if (matchesCandidate(cand)) {
         return cand;
       }
     }
@@ -211,6 +281,12 @@ export async function runBackupJob(params: {
     );
   }
 
+  const jobTempDir = path.join(
+    TEMP_FOLDER,
+    `backup_${sourceId}_${destId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  );
+  fs.mkdirSync(jobTempDir, { recursive: true });
+
   const pool = new Map<string, TelegramClient>();
   const getClient = async (acc: AccountRecord): Promise<TelegramClient> => {
     let client = pool.get(acc.phone);
@@ -294,6 +370,168 @@ export async function runBackupJob(params: {
       throw new Error('Job aborted');
     };
 
+    const relaySpecialNonFileMedia = async (msg: Api.Message): Promise<boolean> => {
+      const media = msg.media;
+      if (!media || media instanceof Api.MessageMediaWebPage || isDownloadableFileMedia(media)) {
+        return false;
+      }
+
+      if (media instanceof Api.MessageMediaContact) {
+        const route = await chooseUploadRoute();
+        await ensureConnected(route.client);
+        const res = await route.client.invoke(
+          new Api.messages.SendMedia({
+            peer: route.peer,
+            media: new Api.InputMediaContact({
+              phoneNumber: media.phoneNumber || '',
+              firstName: media.firstName || '',
+              lastName: media.lastName || '',
+              vcard: media.vcard || '',
+            }),
+            message: '',
+            randomId: helpers.generateRandomLong(),
+          })
+        );
+        const updates = (res as { updates?: unknown[] })?.updates || [];
+        let destMsgId: number | null = null;
+        for (const u of updates) {
+          if (u instanceof Api.UpdateMessageID) destMsgId = u.id;
+          const m = (u as { message?: unknown })?.message;
+          if (m instanceof Api.Message) destMsgId = m.id;
+        }
+        db.upsertTransferRecord({
+          source_id: sourceId,
+          dest_id: destId,
+          msg_id: msg.id,
+          status: 'completed',
+          detail: 'relay_contact',
+          dest_msg_id: destMsgId,
+          method: 'relay',
+          account_phone: route.account.phone,
+          source_fingerprint: messageFingerprint(msg),
+          verified: destMsgId !== null,
+        });
+        processedSet.add(msg.id);
+        jobManager.update({
+          overall_done: processedSet.size,
+          relayed_count: jobManager.getState().relayed_count + 1,
+          protected_done: jobManager.getState().protected_done + 1,
+        });
+        return true;
+      }
+
+      if (media instanceof Api.MessageMediaGeo && media.geo instanceof Api.GeoPoint) {
+        const route = await chooseUploadRoute();
+        await ensureConnected(route.client);
+        const res = await route.client.invoke(
+          new Api.messages.SendMedia({
+            peer: route.peer,
+            media: new Api.InputMediaGeoPoint({
+              geoPoint: new Api.InputGeoPoint({
+                lat: media.geo.lat,
+                long: media.geo.long,
+                accuracyRadius: media.geo.accuracyRadius,
+              }),
+            }),
+            message: '',
+            randomId: helpers.generateRandomLong(),
+          })
+        );
+        const updates = (res as { updates?: unknown[] })?.updates || [];
+        let destMsgId: number | null = null;
+        for (const u of updates) {
+          if (u instanceof Api.UpdateMessageID) destMsgId = u.id;
+          const m = (u as { message?: unknown })?.message;
+          if (m instanceof Api.Message) destMsgId = m.id;
+        }
+        db.upsertTransferRecord({
+          source_id: sourceId,
+          dest_id: destId,
+          msg_id: msg.id,
+          status: 'completed',
+          detail: 'relay_geo',
+          dest_msg_id: destMsgId,
+          method: 'relay',
+          account_phone: route.account.phone,
+          source_fingerprint: messageFingerprint(msg),
+          verified: destMsgId !== null,
+        });
+        processedSet.add(msg.id);
+        jobManager.update({
+          overall_done: processedSet.size,
+          relayed_count: jobManager.getState().relayed_count + 1,
+          protected_done: jobManager.getState().protected_done + 1,
+        });
+        return true;
+      }
+
+      if (media instanceof Api.MessageMediaVenue && media.geo instanceof Api.GeoPoint) {
+        const route = await chooseUploadRoute();
+        await ensureConnected(route.client);
+        const res = await route.client.invoke(
+          new Api.messages.SendMedia({
+            peer: route.peer,
+            media: new Api.InputMediaVenue({
+              geoPoint: new Api.InputGeoPoint({
+                lat: media.geo.lat,
+                long: media.geo.long,
+                accuracyRadius: media.geo.accuracyRadius,
+              }),
+              title: media.title || '',
+              address: media.address || '',
+              provider: media.provider || '',
+              venueId: media.venueId || '',
+              venueType: media.venueType || '',
+            }),
+            message: '',
+            randomId: helpers.generateRandomLong(),
+          })
+        );
+        const updates = (res as { updates?: unknown[] })?.updates || [];
+        let destMsgId: number | null = null;
+        for (const u of updates) {
+          if (u instanceof Api.UpdateMessageID) destMsgId = u.id;
+          const m = (u as { message?: unknown })?.message;
+          if (m instanceof Api.Message) destMsgId = m.id;
+        }
+        db.upsertTransferRecord({
+          source_id: sourceId,
+          dest_id: destId,
+          msg_id: msg.id,
+          status: 'completed',
+          detail: 'relay_venue',
+          dest_msg_id: destMsgId,
+          method: 'relay',
+          account_phone: route.account.phone,
+          source_fingerprint: messageFingerprint(msg),
+          verified: destMsgId !== null,
+        });
+        processedSet.add(msg.id);
+        jobManager.update({
+          overall_done: processedSet.size,
+          relayed_count: jobManager.getState().relayed_count + 1,
+          protected_done: jobManager.getState().protected_done + 1,
+        });
+        return true;
+      }
+
+      const mediaClass = (media as { className?: string }).className || 'UnsupportedMedia';
+      db.upsertTransferRecord({
+        source_id: sourceId,
+        dest_id: destId,
+        msg_id: msg.id,
+        status: 'skipped_unsupported_media',
+        detail: `Non-file interactive media (${mediaClass}) cannot be cloned in relay mode`,
+      });
+      processedSet.add(msg.id);
+      jobManager.update({
+        overall_done: processedSet.size,
+        skipped_count: jobManager.getState().skipped_count + 1,
+      });
+      jobManager.log('warn', `Skipped Msg #${msg.id} (${mediaClass}) — interactive media cannot be relayed.`);
+      return true;
+    };
+
     const relaySingleMessage = async (msg: Api.Message): Promise<void> => {
       if (signal.aborted) throw new Error('Job aborted');
       if ((msg as unknown as { className?: string }).className === 'MessageService') {
@@ -312,9 +550,13 @@ export async function runBackupJob(params: {
         return;
       }
 
+      if (await relaySpecialNonFileMedia(msg)) {
+        return;
+      }
+
       let route = await chooseUploadRoute();
 
-      // Destination preflight check before downloading
+      // Destination preflight check before downloading (only when a prior transfer record exists)
       const existing = await findExistingDestinationCopy(route.client, route.peer, msg, sourceId, destId);
       if (existing) {
         db.upsertTransferRecord({
@@ -341,11 +583,7 @@ export async function runBackupJob(params: {
 
       const rules = loadRebrandRules();
       const rawText = msg.message || '';
-      const isWebPreview = msg.media instanceof Api.MessageMediaWebPage;
-      const hasDownloadableMedia = Boolean(msg.media && !isWebPreview);
-      // Media captions are capped at Telegram's 1,024-character limit. Text
-      // posts are transformed with the full text budget, then split below
-      // instead of being truncated to the media-caption limit.
+      const hasDownloadableMedia = isDownloadableFileMedia(msg.media);
       const caption = rules.enabled
         ? applyRebrandCaption(
             rawText,
@@ -354,6 +592,7 @@ export async function runBackupJob(params: {
             hasDownloadableMedia ? 1024 : 100_000
           )
         : rawText;
+      const preserveOriginalEntities = caption === rawText && Array.isArray(msg.entities) && msg.entities.length > 0;
 
       if (!hasDownloadableMedia) {
         if (!caption.trim()) {
@@ -381,11 +620,18 @@ export async function runBackupJob(params: {
           route = await chooseUploadRoute();
           try {
             await ensureConnected(route.client);
-            const sent = await route.client.sendMessage(route.peer, { message: chunks[chunkIndex] });
+            const entitiesForChunk =
+              chunks.length === 1 && preserveOriginalEntities ? msg.entities : [];
+            const sent = await route.client.sendMessage(route.peer, {
+              message: chunks[chunkIndex],
+              formattingEntities: entitiesForChunk,
+              linkPreview: msg.media instanceof Api.MessageMediaWebPage,
+            });
             sentMessages.push(sent);
             chunkIndex++;
             textAttempts = 0;
           } catch (txErr) {
+            if (signal.aborted) break;
             const waitSec = extractFloodSeconds(txErr);
             if (waitSec) {
               const now = Date.now();
@@ -481,7 +727,7 @@ export async function runBackupJob(params: {
       }
 
       const fileName = getMessageFileName(msg);
-      const workDir = path.join(TEMP_FOLDER, `${sourceId}_${msg.id}`);
+      const workDir = path.join(jobTempDir, `${sourceId}_${msg.id}`);
       fs.mkdirSync(workDir, { recursive: true });
       const localPath = path.join(workDir, fileName);
 
@@ -516,6 +762,9 @@ export async function runBackupJob(params: {
             await dlClient.downloadMedia(msg, {
               outputFile: localPath,
               progressCallback: (received, total) => {
+                if (signal.aborted) {
+                  throw new Error('Job aborted');
+                }
                 const now = Date.now();
                 const doneBytes = Number(received.toString());
                 const totalBytes = Number(total.toString()) || fileSize;
@@ -539,6 +788,9 @@ export async function runBackupJob(params: {
                 });
               },
             });
+            if (signal.aborted) {
+              return;
+            }
             if (!fs.existsSync(localPath) || fs.statSync(localPath).size === 0) {
               db.upsertTransferRecord({
                 source_id: sourceId,
@@ -557,6 +809,7 @@ export async function runBackupJob(params: {
             }
             downloaded = true;
           } catch (dlErr) {
+            if (signal.aborted) return;
             const waitSec = extractFloodSeconds(dlErr);
             if (waitSec) {
               jobManager.update({
@@ -575,6 +828,9 @@ export async function runBackupJob(params: {
           }
         }
         jobManager.update({ download_progress: null });
+        if (!downloaded || signal.aborted) {
+          return;
+        }
 
         // 2. Upload media with adaptive failover & optional custom video thumbnail
         const localSize = fs.statSync(localPath).size;
@@ -582,6 +838,7 @@ export async function runBackupJob(params: {
           rules.enabled && (rules.thumbnail_mode === 1 || rules.thumbnail_mode === 2) && isVideoMessage(msg)
             ? resolveThumbnailPath(rules)
             : null;
+        const mediaOpts = extractMediaUploadOptions(msg);
 
         let uploaded = false;
         let ulAttempts = 0;
@@ -611,8 +868,13 @@ export async function runBackupJob(params: {
             const sent = await route.client.sendFile(route.peer, {
               file: localPath,
               caption: caption || undefined,
+              formattingEntities: preserveOriginalEntities ? msg.entities : [],
               thumb: thumbPath || undefined,
-              supportsStreaming: isVideoMessage(msg),
+              attributes: mediaOpts.attributes,
+              forceDocument: mediaOpts.forceDocument,
+              voiceNote: mediaOpts.voiceNote,
+              videoNote: mediaOpts.videoNote,
+              supportsStreaming: mediaOpts.supportsStreaming,
               progressCallback: (progress) => {
                 const now = Date.now();
                 const doneBytes = Math.round(progress * localSize);
@@ -647,7 +909,7 @@ export async function runBackupJob(params: {
               method: 'relay',
               account_phone: route.account.phone,
               source_fingerprint: messageFingerprint(msg),
-              dest_fingerprint: messageFingerprint(sent),
+              dest_fingerprint: messageRelayContentFingerprint(sent),
               verified: true,
             });
             processedSet.add(msg.id);
@@ -663,6 +925,7 @@ export async function runBackupJob(params: {
             uploaded = true;
             await jobManager.sleepWithAbort(800 + Math.random() * 700, signal);
           } catch (ulErr) {
+            if (signal.aborted) break;
             const waitSec = extractFloodSeconds(ulErr);
             if (waitSec) {
               const now = Date.now();
@@ -720,7 +983,7 @@ export async function runBackupJob(params: {
         if (!(msg instanceof Api.Message) || processedSet.has(msg.id)) continue;
         await relaySingleMessage(msg);
         if (jobManager.getState().status === 'paused_uncertain') return 'Paused on uncertain transfer.';
-        if (processedSet.has(msg.id)) {
+        if (!signal.aborted && processedSet.has(msg.id)) {
           resumeOffset = Math.max(resumeOffset, msg.id);
           db.setCursor(sourceId, destId, resumeOffset);
           db.setCursorVerified(sourceId, destId, resumeOffset);
@@ -746,9 +1009,6 @@ export async function runBackupJob(params: {
         });
 
         let attempt = 0;
-        // Telegram treats random_id as an idempotency key. Reuse the exact same
-        // IDs across retries so an accepted-but-unacknowledged forward is not
-        // duplicated when the response is lost.
         const randomIds = ids.map(() => helpers.generateRandomLong());
         while (!signal.aborted) {
           try {
@@ -810,7 +1070,11 @@ export async function runBackupJob(params: {
                 const rewritten = applyRebrandCaption(srcMsg.message, rules, false, hasMedia ? 1024 : 4096);
                 for (let editAttempt = 0; editAttempt < 3 && !signal.aborted; editAttempt++) {
                   try {
-                    await fwdClient.editMessage(dFwdPeer, { message: resolvedDestId, text: rewritten });
+                    await fwdClient.editMessage(dFwdPeer, {
+                      message: resolvedDestId,
+                      text: rewritten,
+                      formattingEntities: [],
+                    });
                     break;
                   } catch (editErr) {
                     const editWait = extractFloodSeconds(editErr);
@@ -847,6 +1111,7 @@ export async function runBackupJob(params: {
             await jobManager.sleepWithAbort(tuner.nextDelayMs(), signal);
             return;
           } catch (err) {
+            if (signal.aborted) return;
             const waitSec = extractFloodSeconds(err);
             if (waitSec) {
               tuner.onFlood();
@@ -857,11 +1122,17 @@ export async function runBackupJob(params: {
               if (relayPossible && waitSec >= 20) {
                 jobManager.log('warn', `Native forward hit ${waitSec}s FloodWait — relaying batch via standby account.`);
                 for (const m of items) {
+                  if (signal.aborted) return;
                   await relaySingleMessage(m);
                   if (jobManager.getState().status === 'paused_uncertain') return;
+                  if (!signal.aborted && processedSet.has(m.id)) {
+                    resumeOffset = Math.max(resumeOffset, m.id);
+                    db.setCursor(sourceId, destId, resumeOffset);
+                    db.setCursorVerified(sourceId, destId, resumeOffset);
+                  } else {
+                    return;
+                  }
                 }
-                resumeOffset = Math.max(resumeOffset, Math.max(...ids));
-                db.setCursor(sourceId, destId, resumeOffset);
                 return;
               }
               await jobManager.sleepWithAbort((waitSec + FLOOD_PAD_SEC) * 1000, signal, `Forward FloodWait (${waitSec}s)`);
@@ -872,6 +1143,7 @@ export async function runBackupJob(params: {
             if (errMsg.includes('CHAT_FORWARDS_RESTRICTED')) {
               jobManager.log('warn', `Protected message inside batch ${span} — isolating individually in source order.`);
               for (const m of items) {
+                if (signal.aborted) return;
                 if (relayPossible) {
                   await relaySingleMessage(m);
                   if (jobManager.getState().status === 'paused_uncertain') return;
@@ -885,8 +1157,13 @@ export async function runBackupJob(params: {
                   });
                   processedSet.add(m.id);
                 }
-                resumeOffset = Math.max(resumeOffset, m.id);
-                db.setCursor(sourceId, destId, resumeOffset);
+                if (!signal.aborted && processedSet.has(m.id)) {
+                  resumeOffset = Math.max(resumeOffset, m.id);
+                  db.setCursor(sourceId, destId, resumeOffset);
+                  db.setCursorVerified(sourceId, destId, resumeOffset);
+                } else {
+                  return;
+                }
               }
               return;
             }
@@ -917,12 +1194,15 @@ export async function runBackupJob(params: {
 
         const rules = loadRebrandRules();
         const isProtected = Boolean(msg.noforwards);
+        const hasCoverFile = Boolean(resolveThumbnailPath(rules));
         const forceVideoRebrand =
-          rules.enabled && rules.thumbnail_mode === 2 && isVideoMessage(msg) && relayPossible;
+          rules.enabled && rules.thumbnail_mode === 2 && hasCoverFile && isVideoMessage(msg) && relayPossible;
 
         if (isProtected || forceVideoRebrand) {
           await flushBatch();
-          if (jobManager.getState().status === 'paused_uncertain') return 'Paused on uncertain transfer.';
+          if (jobManager.getState().status === 'paused_uncertain' || signal.aborted) {
+            return signal.aborted ? `Stopped safely at message #${resumeOffset.toLocaleString()}.` : 'Paused on uncertain transfer.';
+          }
 
           if (!relayPossible) {
             db.upsertTransferRecord({
@@ -948,9 +1228,11 @@ export async function runBackupJob(params: {
           jobManager.update({ wall_active: false });
           if (jobManager.getState().status === 'paused_uncertain') return 'Paused on uncertain transfer.';
 
-          resumeOffset = Math.max(resumeOffset, msg.id);
-          db.setCursor(sourceId, destId, resumeOffset);
-          db.setCursorVerified(sourceId, destId, resumeOffset);
+          if (!signal.aborted && processedSet.has(msg.id)) {
+            resumeOffset = Math.max(resumeOffset, msg.id);
+            db.setCursor(sourceId, destId, resumeOffset);
+            db.setCursorVerified(sourceId, destId, resumeOffset);
+          }
           continue;
         }
 
@@ -974,7 +1256,10 @@ export async function runBackupJob(params: {
     }
 
     if (!signal.aborted) {
-      db.setChannelCompleted(destId, true);
+      db.setPairCompleted(sourceId, destId, true);
+      const finalForwarded = jobManager.getState().forwarded_count;
+      const finalRelayed = jobManager.getState().relayed_count;
+      const finalDone = processedSet.size;
       jobManager.log('success', `Channel "${destChan.title}" backup reached 100% and is marked Completed.`);
 
       // Auto-sync linked List Channel if present (Feature 14 + 16 parity)
@@ -988,8 +1273,14 @@ export async function runBackupJob(params: {
           signal,
           pool,
         });
+        jobManager.update({
+          overall_done: finalDone,
+          overall_total: totalMessages ?? finalDone,
+          forwarded_count: finalForwarded,
+          relayed_count: finalRelayed,
+        });
       }
-      return `Backup completed for "${destChan.title}" (${jobManager.getState().forwarded_count} forwarded, ${jobManager.getState().relayed_count} relayed).`;
+      return `Backup completed for "${destChan.title}" (${finalForwarded} forwarded, ${finalRelayed} relayed).`;
     }
 
     return `Stopped safely at message #${resumeOffset.toLocaleString()}.`;
@@ -997,7 +1288,7 @@ export async function runBackupJob(params: {
     for (const c of pool.values()) {
       await c.disconnect().catch(() => {});
     }
-    cleanupTempDir();
+    fs.rmSync(jobTempDir, { recursive: true, force: true });
   }
 }
 

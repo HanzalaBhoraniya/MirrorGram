@@ -13,6 +13,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Base64
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -41,10 +43,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
 
 class MainActivity : AppCompatActivity() {
 
@@ -58,6 +64,7 @@ class MainActivity : AppCompatActivity() {
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var lastBackPressMs: Long = 0L
+    private var notificationPrompted: Boolean = false
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -86,7 +93,7 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
-        // Proceed regardless of user choice; foreground service still runs
+        // Proceed regardless of user choice; local engine runs in-process
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -94,14 +101,17 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         // Match Telegram Dark Mode system bars
-        window.statusBarColor = Color.parseColor("#17212B")
-        window.navigationBarColor = Color.parseColor("#17212B")
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+        try {
+            window.statusBarColor = Color.parseColor("#17212B")
+            window.navigationBarColor = Color.parseColor("#17212B")
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+            }
+        } catch (_: Throwable) {
+            // Ignore system bar styling errors on custom OEM ROMs
         }
 
-        requestNotificationPermissionIfNeeded()
         buildLayout()
         configureWebView()
         setupBackHandler()
@@ -116,14 +126,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (notificationPrompted) return
+        notificationPrompted = true
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
+        } catch (_: Throwable) {
+            // Ignore permission prompt errors
         }
     }
 
@@ -179,6 +195,18 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
             setPadding(dp(20), dp(10), dp(20), dp(10))
             setOnClickListener {
+                MirrorGramService.clearStartupError()
+                if (MirrorGramService.hasNodeExited()) {
+                    // nodejs-mobile can only be initialized once per OS process; restart process cleanly
+                    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+                    if (launchIntent != null) {
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        startActivity(launchIntent)
+                    }
+                    finishAffinity()
+                    Runtime.getRuntime().exit(0)
+                    return@setOnClickListener
+                }
                 visibility = View.GONE
                 progressBar.visibility = View.VISIBLE
                 statusText.text = "Retrying local MirrorGram engine..."
@@ -202,8 +230,8 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            allowFileAccess = true
-            allowContentAccess = true
+            allowFileAccess = false
+            allowContentAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             useWideViewPort = true
             loadWithOverviewMode = true
@@ -219,16 +247,20 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest?
             ): Boolean {
                 val uri = request?.url ?: return false
+                val scheme = uri.scheme?.lowercase() ?: ""
                 val host = uri.host?.lowercase() ?: ""
-                if (host == "127.0.0.1" || host == "localhost") {
+                if ((scheme == "http" || scheme == "https") && (host == "127.0.0.1" || host == "localhost")) {
                     return false
                 }
-                return try {
-                    startActivity(Intent(Intent.ACTION_VIEW, uri))
-                    true
-                } catch (_: Exception) {
-                    false
+                if (scheme == "http" || scheme == "https" || scheme == "upi" || scheme == "tg") {
+                    return try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        true
+                    } catch (_: Exception) {
+                        true
+                    }
                 }
+                return true
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -236,6 +268,7 @@ class MainActivity : AppCompatActivity() {
                 if (webView.visibility != View.VISIBLE) {
                     webView.visibility = View.VISIBLE
                     splashContainer.visibility = View.GONE
+                    requestNotificationPermissionIfNeeded()
                 }
             }
         }
@@ -300,14 +333,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startBackendAndLoad() {
+        try {
+            MirrorGramService.ensureNodeRunning(applicationContext)
+        } catch (err: Throwable) {
+            Log.e("MirrorGramActivity", "Direct engine start failed", err)
+        }
+
         val serviceIntent = Intent(this, MirrorGramService::class.java)
-        ContextCompat.startForegroundService(this, serviceIntent)
+        try {
+            ContextCompat.startForegroundService(this, serviceIntent)
+        } catch (err: Throwable) {
+            Log.w("MirrorGramActivity", "Foreground service launch fallback: ${err.message}")
+            try {
+                startService(serviceIntent)
+            } catch (_: Throwable) {
+                // In-process engine is already running via ensureNodeRunning
+            }
+        }
 
         scope.launch {
             val readyPort = waitForLocalServer()
             if (readyPort != null) {
                 statusText.text = "Loading workspace..."
-                webView.loadUrl("http://127.0.0.1:$readyPort/")
+                val encodedToken = URLEncoder.encode(MirrorGramService.apiToken, "UTF-8")
+                webView.loadUrl("http://127.0.0.1:$readyPort/auth/login?token=$encodedToken")
             } else {
                 progressBar.visibility = View.GONE
                 retryButton.visibility = View.VISIBLE
@@ -323,13 +372,14 @@ class MainActivity : AppCompatActivity() {
             val err = MirrorGramService.startupError
             if (err != null) return@withContext null
 
-            val port = MirrorGramService.serverPort
+            val port = MirrorGramService.readPortIfAvailable(applicationContext)
             if (port > 0) {
                 try {
                     val conn = (URL("http://127.0.0.1:$port/api/snapshot").openConnection() as HttpURLConnection).apply {
                         connectTimeout = 1000
                         readTimeout = 1500
                         requestMethod = "GET"
+                        setRequestProperty("Authorization", "Bearer ${MirrorGramService.apiToken}")
                     }
                     val code = conn.responseCode
                     conn.disconnect()
@@ -345,61 +395,103 @@ class MainActivity : AppCompatActivity() {
         null
     }
 
+    private fun parseDataUriBytes(dataUrl: String): Pair<ByteArray, String>? {
+        if (!dataUrl.startsWith("data:")) return null
+        val commaIdx = dataUrl.indexOf(',')
+        if (commaIdx == -1) return null
+        val header = dataUrl.substring(5, commaIdx)
+        val payload = dataUrl.substring(commaIdx + 1)
+        val isBase64 = header.contains(";base64", ignoreCase = true)
+        val mime = header.substringBefore(';').ifBlank { "image/svg+xml" }
+        val bytes = if (isBase64) {
+            Base64.decode(payload, Base64.DEFAULT)
+        } else {
+            URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+        }
+        return Pair(bytes, mime)
+    }
+
+    private fun writeStreamToDownloads(input: InputStream, fileName: String, mimeType: String): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(
+                    MediaStore.Downloads.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_DOWNLOADS}/MirrorGram"
+                )
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Failed to create Downloads entry")
+            resolver.openOutputStream(uri)?.use { out ->
+                input.copyTo(out)
+            }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return "Downloads/MirrorGram/$fileName"
+        }
+
+        return try {
+            @Suppress("DEPRECATION")
+            val publicDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "MirrorGram"
+            )
+            publicDir.mkdirs()
+            val outFile = File(publicDir, fileName)
+            FileOutputStream(outFile).use { out ->
+                input.copyTo(out)
+            }
+            outFile.absolutePath
+        } catch (_: Exception) {
+            val appDownloads = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir, "MirrorGram")
+            appDownloads.mkdirs()
+            val fallbackFile = File(appDownloads, fileName)
+            FileOutputStream(fallbackFile).use { out ->
+                input.copyTo(out)
+            }
+            fallbackFile.absolutePath
+        }
+    }
+
     private fun downloadLocalFileToDownloads(
         url: String,
         contentDisposition: String?,
         mimeType: String?
     ) {
-        val guessedName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-            .ifBlank { "mirrorgram_export_${System.currentTimeMillis()}" }
-        val resolvedMime = mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val dataParsed = parseDataUriBytes(url)
+        val defaultMime = dataParsed?.second ?: mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val guessedName = if (dataParsed != null && defaultMime.contains("svg")) {
+            "latens0x-upi-qr.svg"
+        } else {
+            URLUtil.guessFileName(url, contentDisposition, defaultMime)
+                .ifBlank { "mirrorgram_export_${System.currentTimeMillis()}" }
+        }
 
         Toast.makeText(this, "Downloading $guessedName...", Toast.LENGTH_SHORT).show()
 
         scope.launch {
             val savedPath = withContext(Dispatchers.IO) {
                 try {
-                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 5000
-                        readTimeout = 60_000
-                        requestMethod = "GET"
-                    }
-                    conn.inputStream.use { input ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            val values = ContentValues().apply {
-                                put(MediaStore.Downloads.DISPLAY_NAME, guessedName)
-                                put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
-                                put(
-                                    MediaStore.Downloads.RELATIVE_PATH,
-                                    "${Environment.DIRECTORY_DOWNLOADS}/MirrorGram"
-                                )
-                                put(MediaStore.Downloads.IS_PENDING, 1)
-                            }
-                            val resolver = contentResolver
-                            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                                ?: throw IllegalStateException("Failed to create Downloads entry")
-                            resolver.openOutputStream(uri)?.use { out ->
-                                input.copyTo(out)
-                            }
-                            values.clear()
-                            values.put(MediaStore.Downloads.IS_PENDING, 0)
-                            resolver.update(uri, values, null, null)
-                            "Downloads/MirrorGram/$guessedName"
-                        } else {
-                            @Suppress("DEPRECATION")
-                            val dir = File(
-                                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                                "MirrorGram"
-                            )
-                            dir.mkdirs()
-                            val outFile = File(dir, guessedName)
-                            FileOutputStream(outFile).use { out ->
-                                input.copyTo(out)
-                            }
-                            outFile.absolutePath
+                    if (dataParsed != null) {
+                        ByteArrayInputStream(dataParsed.first).use { input ->
+                            writeStreamToDownloads(input, guessedName, defaultMime)
+                        }
+                    } else {
+                        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 5000
+                            readTimeout = 60_000
+                            requestMethod = "GET"
+                            setRequestProperty("Authorization", "Bearer ${MirrorGramService.apiToken}")
+                        }
+                        conn.inputStream.use { input ->
+                            writeStreamToDownloads(input, guessedName, defaultMime)
                         }
                     }
-                } catch (err: Exception) {
+                } catch (_: Exception) {
                     null
                 }
             }

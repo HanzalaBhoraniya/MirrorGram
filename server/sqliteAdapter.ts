@@ -2,6 +2,7 @@ import fs from 'fs';
 import { createRequire } from 'module';
 import path from 'path';
 import type { BindParams, Database as SqlJsDatabase, SqlJsStatic } from 'sql.js';
+import { restrictPathMode } from './paths.ts';
 
 export interface SqliteRunResult {
   changes: number | bigint;
@@ -302,12 +303,20 @@ class SqlJsConnection implements SqliteConnection {
 
   flush(): void {
     if (this.readOnly || this.closed) return;
-    const data = this.raw.export();
+    const data = Buffer.from(this.raw.export());
     const dir = path.dirname(this.filePath);
     fs.mkdirSync(dir, { recursive: true });
     const tmp = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmp, Buffer.from(data));
+    const fd = fs.openSync(tmp, 'w', 0o600);
+    try {
+      fs.writeFileSync(fd, data);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    restrictPathMode(tmp, 0o600);
     fs.renameSync(tmp, this.filePath);
+    restrictPathMode(this.filePath, 0o600);
     this.dirty = false;
   }
 

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -14,11 +15,13 @@ import {
   appendDiagnosticLog,
   ensureWorkspaceDirs,
   maskPhone,
+  normalizePhoneNumber,
   restrictPathMode,
 } from './paths.ts';
 import {
   decryptSecret,
   encryptSecret,
+  hasConfiguredDataKey,
   isEncryptedSecret,
   resolveDataKey,
   type SecretPurpose,
@@ -43,6 +46,7 @@ export interface AccountRecord {
   premium: number;
   created_at: number;
   updated_at: number;
+  decryption_error?: string | null;
 }
 
 export interface RawChannelRecord {
@@ -82,6 +86,7 @@ export const PROCESSED_STATUSES = [
   'skipped_too_large',
   'skipped_empty',
   'skipped_no_file',
+  'skipped_unsupported_media',
   'skipped_restricted',
   'manually_resolved',
 ] as const;
@@ -116,10 +121,32 @@ export function rawChannelIdFromMarked(markedId: number): bigint {
   return n < 0n ? -n : n;
 }
 
+function databaseHasEncryptedRows(database: SqliteConnection): boolean {
+  try {
+    const columns = database.prepare('PRAGMA table_info(accounts)').all() as Array<{
+      name: string;
+    }>;
+    const names = new Set(columns.map((c) => c.name));
+    if (!names.has('api_hash') && !names.has('session_string')) return false;
+    const rows = database
+      .prepare('SELECT api_hash, session_string FROM accounts')
+      .all() as Array<{ api_hash?: string; session_string?: string }>;
+    return rows.some(
+      (r) => isEncryptedSecret(r.api_hash) || isEncryptedSecret(r.session_string)
+    );
+  } catch {
+    return false;
+  }
+}
+
 class TeleManagerDatabase {
   private db!: SqliteConnection;
   private dataKey!: Buffer;
+  private keyMissingForEncryptedDb = false;
   private opened = false;
+  private cachedIntegrity = 'ok';
+  private decryptedRowCache = new Map<string, { sig: string; record: AccountRecord }>();
+  private migratedBackupSignatures = new Map<string, string>();
 
   constructor() {
     ensureWorkspaceDirs();
@@ -142,7 +169,7 @@ class TeleManagerDatabase {
   }
 
   private openAndInit(): void {
-    this.dataKey = resolveDataKey();
+    this.decryptedRowCache.clear();
     this.db = openSqliteDatabase(DB_PATH);
     restrictPathMode(DB_PATH, 0o600);
     this.db.exec('PRAGMA busy_timeout = 30000;');
@@ -150,9 +177,40 @@ class TeleManagerDatabase {
     this.db.exec('PRAGMA journal_mode = DELETE;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.initSchema();
-    this.migratePlaintextAccountSecrets();
-    this.migrateLegacyBackupCredentials();
+
+    const hasEncrypted = databaseHasEncryptedRows(this.db);
+    if (hasEncrypted && !hasConfiguredDataKey()) {
+      // Never auto-generate and write a brand-new .mirrorgram-data-key when
+      // encrypted account rows already exist in the database.
+      this.keyMissingForEncryptedDb = true;
+      this.dataKey = crypto.randomBytes(32);
+      appendDiagnosticLog('WARN', 'db_key_missing_for_encrypted_rows', { db_path: DB_PATH });
+    } else {
+      this.keyMissingForEncryptedDb = false;
+      this.dataKey = resolveDataKey({ allowCreate: !hasEncrypted });
+      this.migratePlaintextAccountSecrets();
+      this.migrateLegacyBackupCredentials();
+    }
+
+    try {
+      const check = this.db.prepare('PRAGMA quick_check;').all() as Array<{ quick_check: string }>;
+      this.cachedIntegrity = check.map((r) => r.quick_check).join(' | ') || 'ok';
+    } catch {
+      this.cachedIntegrity = 'unknown';
+    }
     this.db.flush();
+  }
+
+  private refreshDataKeyIfRestored(): void {
+    if (this.keyMissingForEncryptedDb && hasConfiguredDataKey()) {
+      try {
+        this.dataKey = resolveDataKey({ allowCreate: false });
+        this.keyMissingForEncryptedDb = false;
+        this.decryptedRowCache.clear();
+      } catch {
+        // Still missing or invalid
+      }
+    }
   }
 
   private decryptAccountSecret(
@@ -163,11 +221,48 @@ class TeleManagerDatabase {
   }
 
   private decryptAccountRow(row: AccountRecord): AccountRecord {
-    return {
-      ...row,
-      api_hash: this.decryptAccountSecret(row.api_hash, 'api_hash'),
-      session_string: this.decryptAccountSecret(row.session_string, 'session_string'),
-    };
+    this.refreshDataKeyIfRestored();
+    const sig = `${this.keyMissingForEncryptedDb ? 'missing' : 'ok'}:${row.updated_at}:${row.api_hash}:${row.session_string}:${row.account_status}:${row.status_detail}:${row.first_name}:${row.username}:${row.premium}`;
+    const cached = this.decryptedRowCache.get(row.phone);
+    if (cached && cached.sig === sig) {
+      return cached.record;
+    }
+
+    try {
+      if (
+        this.keyMissingForEncryptedDb &&
+        (isEncryptedSecret(row.api_hash) || isEncryptedSecret(row.session_string))
+      ) {
+        throw new Error(
+          'Encryption key (.mirrorgram-data-key) is missing. Restore your original .mirrorgram-data-key file or set MIRRORGRAM_DATA_KEY.'
+        );
+      }
+      const apiHash = this.decryptAccountSecret(row.api_hash, 'api_hash');
+      const sessionString = this.decryptAccountSecret(row.session_string, 'session_string');
+      const record: AccountRecord = {
+        ...row,
+        api_hash: apiHash,
+        session_string: sessionString,
+        decryption_error: null,
+      };
+      this.decryptedRowCache.set(row.phone, { sig, record });
+      return record;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not decrypt stored account credentials with current key.';
+      const record: AccountRecord = {
+        ...row,
+        api_hash: '',
+        session_string: '',
+        account_status: 'logged_out',
+        status_detail: msg,
+        decryption_error: msg,
+      };
+      this.decryptedRowCache.set(row.phone, { sig, record });
+      return record;
+    }
   }
 
   /**
@@ -235,12 +330,25 @@ class TeleManagerDatabase {
    * Older safety backups may contain plaintext accounts from before credential
    * encryption was enabled. Migrate those files with the installation key so a
    * downloaded legacy backup does not bypass encryption of the live database.
+   * Preserves original file timestamps (atime/mtime) so backup sorting and retention stay intact.
    */
   public migrateLegacyBackupCredentials(): void {
+    if (this.keyMissingForEncryptedDb) return;
     ensureWorkspaceDirs();
     for (const filename of fs.readdirSync(DB_BACKUP_DIR)) {
       if (!filename.endsWith('.db')) continue;
       const fullPath = path.join(DB_BACKUP_DIR, filename);
+      let prevStat: fs.Stats | null = null;
+      try {
+        prevStat = fs.statSync(fullPath);
+      } catch {
+        continue;
+      }
+      const fileSig = `${prevStat.size}:${Math.floor(prevStat.mtimeMs)}`;
+      if (this.migratedBackupSignatures.get(filename) === fileSig) {
+        continue;
+      }
+
       let backup: SqliteConnection | null = null;
       try {
         backup = openSqliteDatabase(fullPath);
@@ -256,19 +364,30 @@ class TeleManagerDatabase {
           appendDiagnosticLog('INFO', 'legacy_backup_credentials_encrypted', { filename });
         }
       } catch {
-        // Ignore malformed/unrelated SQLite files; they are never served as
-        // trusted backups without an explicit download.
+        // Ignore malformed/unrelated SQLite files
       } finally {
         try {
           backup?.close();
         } catch {
           // ignore close errors
         }
+        if (prevStat) {
+          try {
+            fs.utimesSync(fullPath, prevStat.atime, prevStat.mtime);
+            const afterStat = fs.statSync(fullPath);
+            this.migratedBackupSignatures.set(
+              filename,
+              `${afterStat.size}:${Math.floor(afterStat.mtimeMs)}`
+            );
+          } catch {
+            // ignore utimes error
+          }
+        }
       }
     }
   }
 
-  private runInTransaction<T>(fn: () => T): T {
+  public runInTransaction<T>(fn: () => T): T {
     this.db.exec('BEGIN IMMEDIATE;');
     try {
       const result = fn();
@@ -361,6 +480,7 @@ class TeleManagerDatabase {
         updated_at REAL NOT NULL,
         last_verified_id INTEGER,
         verified_at REAL,
+        completed INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(source_id, dest_id)
       );
       CREATE TABLE IF NOT EXISTS channel_links (
@@ -413,24 +533,50 @@ class TeleManagerDatabase {
 
     this.ensureColumn('cursors', 'last_verified_id', 'INTEGER');
     this.ensureColumn('cursors', 'verified_at', 'REAL');
+    this.ensureColumn('cursors', 'completed', 'INTEGER NOT NULL DEFAULT 0');
   }
 
   public createSafetyBackup(label = 'manual'): DbBackupFile {
     ensureWorkspaceDirs();
     this.flush();
-    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-    const filename = `tele_manager_${label}_${stamp}.db`;
-    const target = path.join(DB_BACKUP_DIR, filename);
+    const safeLabel = String(label || 'manual').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 17);
+    let filename = `tele_manager_${safeLabel}_${stamp}.db`;
+    let target = path.join(DB_BACKUP_DIR, filename);
+    let collision = 1;
+    while (fs.existsSync(target)) {
+      filename = `tele_manager_${safeLabel}_${stamp}_${collision}.db`;
+      target = path.join(DB_BACKUP_DIR, filename);
+      collision++;
+    }
+
     fs.copyFileSync(DB_PATH, target);
     restrictPathMode(target, 0o600);
 
-    // Keep most recent 25 backups like Python script
+    // Keep most recent 25 backups while always protecting the newest before_import and before_repair snapshots
     const files = this.listBackups();
-    for (const old of files.slice(25)) {
-      try {
-        fs.unlinkSync(path.join(DB_BACKUP_DIR, old.filename));
-      } catch {
-        // ignore
+    if (files.length > 25) {
+      const protectedNames = new Set<string>();
+      const newestImport = files.find((f) => f.filename.startsWith('tele_manager_before_import_'));
+      const newestRepair = files.find((f) => f.filename.startsWith('tele_manager_before_repair_'));
+      if (newestImport) protectedNames.add(newestImport.filename);
+      if (newestRepair) protectedNames.add(newestRepair.filename);
+
+      const keep = new Set<string>(protectedNames);
+      for (const f of files) {
+        if (keep.size >= 25) break;
+        keep.add(f.filename);
+      }
+
+      for (const f of files) {
+        if (!keep.has(f.filename)) {
+          try {
+            fs.unlinkSync(path.join(DB_BACKUP_DIR, f.filename));
+            this.migratedBackupSignatures.delete(f.filename);
+          } catch {
+            // ignore
+          }
+        }
       }
     }
 
@@ -446,28 +592,76 @@ class TeleManagerDatabase {
       .filter((f) => f.endsWith('.db'))
       .map((filename) => {
         const st = fs.statSync(path.join(DB_BACKUP_DIR, filename));
-        return { filename, size_bytes: st.size, created_at: Math.floor(st.mtimeMs / 1000) };
+        return {
+          filename,
+          size_bytes: st.size,
+          created_at: Math.floor(st.mtimeMs / 1000),
+          _mtimeMs: st.mtimeMs,
+        };
       })
-      .sort((a, b) => b.created_at - a.created_at);
+      .sort((a, b) => b._mtimeMs - a._mtimeMs || b.filename.localeCompare(a.filename))
+      .map(({ filename, size_bytes, created_at }) => ({ filename, size_bytes, created_at }));
   }
 
   public runIntegrityAndRepair(): { ok: boolean; detail: string } {
+    let initialDetail = 'ok';
+    let initialOk = true;
+    try {
+      const rows = this.db.prepare('PRAGMA integrity_check;').all() as Array<{
+        integrity_check: string;
+      }>;
+      initialDetail = rows.map((r) => r.integrity_check).join(' | ');
+      initialOk = initialDetail.trim().toLowerCase() === 'ok';
+    } catch (err) {
+      initialOk = false;
+      initialDetail = err instanceof Error ? err.message : String(err);
+    }
+
     this.createSafetyBackup('before_repair');
-    this.db.exec('REINDEX;');
-    this.db.exec('VACUUM;');
-    const rows = this.db.prepare('PRAGMA integrity_check;').all() as Array<{ integrity_check: string }>;
-    const detail = rows.map((r) => r.integrity_check).join(' | ');
-    const ok = detail.trim().toLowerCase() === 'ok';
-    appendDiagnosticLog('INFO', 'db_integrity_check', { ok, detail });
-    return { ok, detail };
+
+    const maintenanceErrors: string[] = [];
+    try {
+      this.db.exec('REINDEX;');
+    } catch (err) {
+      maintenanceErrors.push(`REINDEX: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    if (initialOk && maintenanceErrors.length === 0) {
+      try {
+        this.db.exec('VACUUM;');
+      } catch (err) {
+        maintenanceErrors.push(`VACUUM: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    let finalDetail = initialDetail;
+    let finalOk = initialOk && maintenanceErrors.length === 0;
+    try {
+      const rows = this.db.prepare('PRAGMA integrity_check;').all() as Array<{
+        integrity_check: string;
+      }>;
+      finalDetail = rows.map((r) => r.integrity_check).join(' | ');
+      finalOk = finalDetail.trim().toLowerCase() === 'ok' && maintenanceErrors.length === 0;
+    } catch (err) {
+      finalOk = false;
+      finalDetail = err instanceof Error ? err.message : String(err);
+    }
+
+    if (maintenanceErrors.length > 0) {
+      finalDetail = `${finalDetail} (${maintenanceErrors.join('; ')})`;
+    }
+    this.cachedIntegrity = finalOk ? 'ok' : finalDetail;
+    appendDiagnosticLog('INFO', 'db_integrity_check', { ok: finalOk, detail: finalDetail });
+    return { ok: finalOk, detail: finalDetail };
   }
 
   /**
-   * Validates an uploaded SQLite database, creates a backup of the current DB, swaps it in,
-   * and runs schema migrations so legacy tele_manager.db files work seamlessly.
+   * Validates an uploaded SQLite database, verifies that any encrypted account rows can be
+   * decrypted with the current installation key, creates a safety backup, swaps it in,
+   * and rolls back to the safety backup if any step fails.
    */
   public importDatabaseFile(tempUploadPath: string): { accounts: number; channels: number; history: number } {
-    // Verify SQLite header & integrity on the uploaded file first
+    this.refreshDataKeyIfRestored();
     const probe = openSqliteDatabase(tempUploadPath, { readOnly: true });
     try {
       const check = probe.prepare('PRAGMA integrity_check;').all() as Array<{ integrity_check: string }>;
@@ -475,17 +669,58 @@ class TeleManagerDatabase {
       if (status.trim().toLowerCase() !== 'ok') {
         throw new Error(`Uploaded database failed integrity check: ${status}`);
       }
+
+      // Verify that encrypted account rows in the uploaded DB can be decrypted before swapping it in
+      const cols = probe.prepare('PRAGMA table_info(accounts)').all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      if (colNames.has('api_hash') && colNames.has('session_string')) {
+        const rows = probe
+          .prepare('SELECT phone, api_hash, session_string FROM accounts')
+          .all() as Array<{ phone: string; api_hash: string; session_string: string }>;
+        for (const r of rows) {
+          if (isEncryptedSecret(r.api_hash) || isEncryptedSecret(r.session_string)) {
+            if (this.keyMissingForEncryptedDb) {
+              throw new Error(
+                'Cannot import encrypted database while .mirrorgram-data-key is missing. Restore the matching .mirrorgram-data-key file or set MIRRORGRAM_DATA_KEY first.'
+              );
+            }
+            try {
+              if (r.api_hash) decryptSecret(r.api_hash, this.dataKey, 'api_hash');
+              if (r.session_string) decryptSecret(r.session_string, this.dataKey, 'session_string');
+            } catch {
+              throw new Error(
+                `Uploaded database contains account credentials (${maskPhone(r.phone)}) encrypted with a different key. ` +
+                  'Copy the matching .mirrorgram-data-key file from that installation (or set MIRRORGRAM_DATA_KEY) before importing.'
+              );
+            }
+          }
+        }
+      }
     } finally {
       probe.close();
     }
 
-    this.createSafetyBackup('before_import');
+    const safetyBackup = this.createSafetyBackup('before_import');
+    const safetyBackupPath = path.join(DB_BACKUP_DIR, safetyBackup.filename);
     this.db.close();
     try {
       fs.copyFileSync(tempUploadPath, DB_PATH);
       restrictPathMode(DB_PATH, 0o600);
       this.openAndInit();
     } catch (err) {
+      try {
+        this.db?.close();
+      } catch {
+        // ignore
+      }
+      if (fs.existsSync(safetyBackupPath)) {
+        try {
+          fs.copyFileSync(safetyBackupPath, DB_PATH);
+          restrictPathMode(DB_PATH, 0o600);
+        } catch {
+          // ignore restore copy error
+        }
+      }
       this.openAndInit();
       throw err;
     }
@@ -504,20 +739,21 @@ class TeleManagerDatabase {
   }
 
   public getStats() {
-    const count = (table: string) =>
-      Number((this.db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number })?.c || 0);
-    const check = this.db.prepare('PRAGMA quick_check;').all() as Array<{ quick_check: string }>;
-    const integrity = check.map((r) => r.quick_check).join(' | ');
+    const count = (table: string, where = '') =>
+      Number(
+        (this.db.prepare(`SELECT COUNT(*) AS c FROM ${table}${where ? ` WHERE ${where}` : ''}`).get() as { c: number })
+          ?.c || 0
+      );
     const size_bytes = fs.existsSync(DB_PATH) ? fs.statSync(DB_PATH).size : 0;
     return {
       path: DB_PATH,
       size_bytes,
       accounts: count('accounts'),
-      channels: count('channels'),
+      channels: count('channels', 'active = 1'),
       channel_access: count('channel_access'),
       transfer_history: count('transfer_history'),
       cursors: count('cursors'),
-      integrity,
+      integrity: this.cachedIntegrity || 'ok',
     };
   }
 
@@ -531,9 +767,15 @@ class TeleManagerDatabase {
   }
 
   public getAccountRaw(phone: string): AccountRecord | null {
-    const row = this.db.prepare('SELECT * FROM accounts WHERE phone = ? LIMIT 1').get(phone) as
-      | AccountRecord
-      | undefined;
+    const normalized = normalizePhoneNumber(phone);
+    let row = this.db
+      .prepare('SELECT * FROM accounts WHERE phone = ? LIMIT 1')
+      .get(normalized) as AccountRecord | undefined;
+    if (!row && normalized !== phone) {
+      row = this.db
+        .prepare('SELECT * FROM accounts WHERE phone = ? LIMIT 1')
+        .get(phone) as AccountRecord | undefined;
+    }
     return row ? this.decryptAccountRow(row) : null;
   }
 
@@ -550,7 +792,7 @@ class TeleManagerDatabase {
       premium: a.premium || 0,
       created_at: a.created_at || 0,
       updated_at: a.updated_at || 0,
-      has_session: Boolean(a.session_string && a.session_string.trim().length > 0),
+      has_session: Boolean(!a.decryption_error && a.session_string && a.session_string.trim().length > 0),
     }));
   }
 
@@ -563,6 +805,13 @@ class TeleManagerDatabase {
     first_name?: string | null;
     premium?: boolean;
   }): void {
+    this.refreshDataKeyIfRestored();
+    if (this.keyMissingForEncryptedDb) {
+      throw new Error(
+        'Cannot save account while .mirrorgram-data-key is missing for existing encrypted accounts. Restore .mirrorgram-data-key or remove the unreadable accounts first.'
+      );
+    }
+    const normalizedPhone = normalizePhoneNumber(params.phone) || params.phone.trim();
     const now = Date.now() / 1000;
     const encryptedApiHash = encryptSecret(params.api_hash, this.dataKey, 'api_hash');
     const encryptedSession = encryptSecret(
@@ -570,42 +819,48 @@ class TeleManagerDatabase {
       this.dataKey,
       'session_string'
     );
-    this.db
-      .prepare(
-        `INSERT OR IGNORE INTO accounts
-          (phone, api_id, api_hash, session_string, username, first_name, account_status, status_detail, last_checked_at, premium, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'active', '', ?, ?, ?, ?)`
-      )
-      .run(
-        params.phone,
-        params.api_id,
-        encryptedApiHash,
-        encryptedSession,
-        params.username || null,
-        params.first_name || null,
-        now,
-        params.premium ? 1 : 0,
-        now,
-        now
-      );
-    this.db
-      .prepare(
-        `UPDATE accounts
-         SET api_id = ?, api_hash = ?, session_string = ?, username = ?, first_name = ?,
-             account_status = 'active', status_detail = '', last_checked_at = ?, premium = ?, updated_at = ?
-         WHERE phone = ?`
-      )
-      .run(
-        params.api_id,
-        encryptedApiHash,
-        encryptedSession,
-        params.username || null,
-        params.first_name || null,
-        now,
-        params.premium ? 1 : 0,
-        now,
-        params.phone
-      );
+
+    this.runInTransaction(() => {
+      if (normalizedPhone !== params.phone.trim()) {
+        // Migrate any duplicate unnormalized row for the same phone number
+        this.db
+          .prepare('UPDATE channel_access SET account_phone = ? WHERE account_phone = ?')
+          .run(normalizedPhone, params.phone.trim());
+        this.db
+          .prepare('DELETE FROM accounts WHERE phone = ?')
+          .run(params.phone.trim());
+      }
+      this.db
+        .prepare(
+          `INSERT INTO accounts
+            (phone, api_id, api_hash, session_string, username, first_name, account_status, status_detail, last_checked_at, premium, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', '', ?, ?, ?, ?)
+           ON CONFLICT(phone) DO UPDATE SET
+             api_id = excluded.api_id,
+             api_hash = excluded.api_hash,
+             session_string = excluded.session_string,
+             username = excluded.username,
+             first_name = excluded.first_name,
+             account_status = 'active',
+             status_detail = '',
+             last_checked_at = excluded.last_checked_at,
+             premium = excluded.premium,
+             updated_at = excluded.updated_at`
+        )
+        .run(
+          normalizedPhone,
+          params.api_id,
+          encryptedApiHash,
+          encryptedSession,
+          params.username || null,
+          params.first_name || null,
+          now,
+          params.premium ? 1 : 0,
+          now,
+          now
+        );
+    });
+    this.decryptedRowCache.delete(normalizedPhone);
   }
 
   public updateAccountHealth(
@@ -615,6 +870,7 @@ class TeleManagerDatabase {
     premium = false,
     profile?: { username?: string | null; first_name?: string | null }
   ): void {
+    const normalized = normalizePhoneNumber(phone) || phone;
     const now = Date.now() / 1000;
     if (profile) {
       this.db
@@ -622,7 +878,7 @@ class TeleManagerDatabase {
           `UPDATE accounts
            SET account_status = ?, status_detail = ?, last_checked_at = ?, premium = ?,
                username = COALESCE(?, username), first_name = COALESCE(?, first_name), updated_at = ?
-           WHERE phone = ?`
+           WHERE phone = ? OR phone = ?`
         )
         .run(
           status,
@@ -632,6 +888,7 @@ class TeleManagerDatabase {
           profile.username ?? null,
           profile.first_name ?? null,
           now,
+          normalized,
           phone
         );
     } else {
@@ -639,14 +896,70 @@ class TeleManagerDatabase {
         .prepare(
           `UPDATE accounts
            SET account_status = ?, status_detail = ?, last_checked_at = ?, premium = ?, updated_at = ?
-           WHERE phone = ?`
+           WHERE phone = ? OR phone = ?`
         )
-        .run(status, detail.slice(0, 500), now, premium ? 1 : 0, now, phone);
+        .run(status, detail.slice(0, 500), now, premium ? 1 : 0, now, normalized, phone);
     }
+    this.decryptedRowCache.delete(normalized);
+    this.decryptedRowCache.delete(phone);
   }
 
   public deleteAccount(phone: string): void {
-    this.db.prepare('DELETE FROM accounts WHERE phone = ?').run(phone);
+    const normalized = normalizePhoneNumber(phone) || phone;
+    this.db.prepare('DELETE FROM accounts WHERE phone = ? OR phone = ?').run(normalized, phone);
+    this.decryptedRowCache.delete(normalized);
+    this.decryptedRowCache.delete(phone);
+
+    // If no encrypted accounts remain, allow a fresh key to be created if key was missing
+    if (this.keyMissingForEncryptedDb && !databaseHasEncryptedRows(this.db)) {
+      this.keyMissingForEncryptedDb = false;
+      this.dataKey = resolveDataKey({ allowCreate: true });
+    }
+
+    // Also purge the deleted account's session from existing safety backup files
+    try {
+      if (fs.existsSync(DB_BACKUP_DIR)) {
+        for (const filename of fs.readdirSync(DB_BACKUP_DIR)) {
+          if (!filename.endsWith('.db')) continue;
+          const fullPath = path.join(DB_BACKUP_DIR, filename);
+          let prevStat: fs.Stats | null = null;
+          let backup: SqliteConnection | null = null;
+          try {
+            prevStat = fs.statSync(fullPath);
+            backup = openSqliteDatabase(fullPath);
+            const res = backup
+              .prepare('DELETE FROM accounts WHERE phone = ? OR phone = ?')
+              .run(normalized, phone);
+            if (Number(res.changes || 0) > 0) {
+              try {
+                backup.exec('VACUUM;');
+              } catch {
+                // ignore
+              }
+              backup.flush();
+              restrictPathMode(fullPath, 0o600);
+            }
+          } catch {
+            // ignore
+          } finally {
+            try {
+              backup?.close();
+            } catch {
+              // ignore
+            }
+            if (prevStat) {
+              try {
+                fs.utimesSync(fullPath, prevStat.atime, prevStat.mtime);
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore backup purge errors
+    }
   }
 
   // ---------------- CHANNELS & ACCESS ----------------
@@ -660,23 +973,21 @@ class TeleManagerDatabase {
     const now = Date.now() / 1000;
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO channels (channel_id, title, channel_type, username, active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 1, ?, ?)`
+        `INSERT INTO channels (channel_id, title, channel_type, username, active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 1, ?, ?)
+         ON CONFLICT(channel_id, channel_type) DO UPDATE SET
+           title = excluded.title,
+           username = COALESCE(excluded.username, channels.username),
+           active = 1,
+           updated_at = excluded.updated_at`
       )
       .run(channelId, title || 'Untitled Channel', channelType, username || null, now, now);
-    this.db
-      .prepare(
-        `UPDATE channels
-         SET title = ?, username = COALESCE(?, username), active = 1, updated_at = ?
-         WHERE channel_id = ? AND channel_type = ?`
-      )
-      .run(title || 'Untitled Channel', username || null, now, channelId, channelType);
   }
 
   public getChannel(channelId: number, channelType?: 'source' | 'destination'): RawChannelRecord | null {
     if (channelType) {
       const row = this.db
-        .prepare('SELECT * FROM channels WHERE channel_id = ? AND channel_type = ? LIMIT 1')
+        .prepare('SELECT * FROM channels WHERE channel_id = ? AND channel_type = ? AND active = 1 LIMIT 1')
         .get(channelId, channelType) as RawChannelRecord | undefined;
       return row || null;
     }
@@ -727,6 +1038,30 @@ class TeleManagerDatabase {
       .all(sourceId, relation) as unknown as RawChannelRecord[];
   }
 
+  private getImageListChannelIds(): Set<number> {
+    const explicit = this.db
+      .prepare(`SELECT dest_id FROM channel_links WHERE relation = 'image_list'`)
+      .all() as Array<{ dest_id: number }>;
+    const ids = new Set<number>(explicit.map((r) => Number(r.dest_id)));
+
+    // Legacy fallback: only treat an unlinked destination channel as a list channel
+    // if it has a cursor indexing FROM another destination channel AND a list title.
+    const legacyRows = this.db
+      .prepare(
+        `SELECT d.channel_id, d.title
+         FROM cursors cur
+         JOIN channels src ON src.channel_id = cur.source_id AND src.channel_type = 'destination' AND src.active = 1
+         JOIN channels d ON d.channel_id = cur.dest_id AND d.channel_type = 'destination' AND d.active = 1`
+      )
+      .all() as Array<{ channel_id: number; title: string }>;
+    for (const row of legacyRows) {
+      if (isListChannelTitle(row.title)) {
+        ids.add(Number(row.channel_id));
+      }
+    }
+    return ids;
+  }
+
   /**
    * Destinations that have an explicit relationship to this source through a
    * prior link or backup cursor. Title-only matches are intentionally excluded.
@@ -743,24 +1078,58 @@ class TeleManagerDatabase {
     for (const channel of this.getLinkedChannels(sourceId, 'backup')) {
       byId.set(channel.channel_id, channel);
     }
+    const listIds = this.getImageListChannelIds();
     const cursorRows = this.db
       .prepare('SELECT dest_id FROM cursors WHERE source_id = ?')
       .all(sourceId) as Array<{ dest_id: number }>;
     for (const row of cursorRows) {
-      if (byId.has(row.dest_id)) continue;
+      if (byId.has(row.dest_id) || listIds.has(row.dest_id)) continue;
       const channel = this.getChannel(row.dest_id, 'destination');
       if (channel) byId.set(channel.channel_id, channel);
     }
     return [...byId.values()];
   }
 
+  public setPairCompleted(sourceId: number, destId: number, isCompleted: boolean): void {
+    const now = Date.now() / 1000;
+    this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO cursors (source_id, dest_id, last_scanned_id, updated_at, completed)
+           VALUES (?, ?, 0, ?, ?)
+           ON CONFLICT(source_id, dest_id) DO UPDATE SET
+             completed = excluded.completed,
+             updated_at = excluded.updated_at`
+        )
+        .run(sourceId, destId, now, isCompleted ? 1 : 0);
+
+      // Mark destination channel completed only when all its backup cursors are completed
+      const pendingRow = this.db
+        .prepare('SELECT 1 FROM cursors WHERE dest_id = ? AND completed = 0 LIMIT 1')
+        .get(destId);
+      const allCompleted = isCompleted && !pendingRow;
+      this.db
+        .prepare(
+          `UPDATE channels SET is_completed = ?, updated_at = ?
+           WHERE channel_id = ? AND channel_type = 'destination'`
+        )
+        .run(allCompleted ? 1 : 0, now, destId);
+    });
+  }
+
   public setChannelCompleted(channelId: number, isCompleted: boolean): void {
-    this.db
-      .prepare(
-        `UPDATE channels SET is_completed = ?, updated_at = ?
-         WHERE channel_id = ? AND channel_type = 'destination'`
-      )
-      .run(isCompleted ? 1 : 0, Date.now() / 1000, channelId);
+    const now = Date.now() / 1000;
+    this.runInTransaction(() => {
+      this.db
+        .prepare('UPDATE cursors SET completed = ?, updated_at = ? WHERE dest_id = ?')
+        .run(isCompleted ? 1 : 0, now, channelId);
+      this.db
+        .prepare(
+          `UPDATE channels SET is_completed = ?, updated_at = ?
+           WHERE channel_id = ? AND channel_type = 'destination'`
+        )
+        .run(isCompleted ? 1 : 0, now, channelId);
+    });
   }
 
   public removeChannel(channelId: number, channelType: 'source' | 'destination'): void {
@@ -863,7 +1232,14 @@ class TeleManagerDatabase {
     verify_error?: string | null;
   }): void {
     const now = Date.now() / 1000;
-    const accessHashStr = BigInt(params.access_hash || 0).toString();
+    const normalizedPhone = normalizePhoneNumber(params.account_phone) || params.account_phone;
+    let parsedHash = 0n;
+    try {
+      parsedHash = BigInt(params.access_hash || 0);
+    } catch {
+      throw new Error(`Invalid channel access_hash: ${String(params.access_hash)}`);
+    }
+    const accessHashStr = parsedHash.toString();
     const state = params.access_state || 'verified';
     const detailStr =
       typeof params.permission_detail === 'string'
@@ -872,13 +1248,26 @@ class TeleManagerDatabase {
 
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO channel_access
+        `INSERT INTO channel_access
           (account_phone, channel_id, channel_type, access_hash, title, username, can_read, can_post,
            is_admin, is_owner, access_state, permission_detail, verify_error, last_verified_at, updated_at)
-         VALUES (?, ?, ?, CAST(? AS INTEGER), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, CAST(? AS INTEGER), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(account_phone, channel_id, channel_type) DO UPDATE SET
+           access_hash = CASE WHEN CAST(excluded.access_hash AS INTEGER) = 0 THEN channel_access.access_hash ELSE excluded.access_hash END,
+           title = CASE WHEN excluded.title = '' THEN channel_access.title ELSE excluded.title END,
+           username = COALESCE(excluded.username, channel_access.username),
+           can_read = excluded.can_read,
+           can_post = excluded.can_post,
+           is_admin = excluded.is_admin,
+           is_owner = excluded.is_owner,
+           access_state = excluded.access_state,
+           permission_detail = excluded.permission_detail,
+           verify_error = excluded.verify_error,
+           last_verified_at = COALESCE(excluded.last_verified_at, channel_access.last_verified_at),
+           updated_at = excluded.updated_at`
       )
       .run(
-        params.account_phone,
+        normalizedPhone,
         params.channel_id,
         params.channel_type,
         accessHashStr,
@@ -894,32 +1283,6 @@ class TeleManagerDatabase {
         state === 'verified' ? now : null,
         now
       );
-
-    this.db
-      .prepare(
-        `UPDATE channel_access
-         SET access_hash = CAST(? AS INTEGER), title = ?, username = COALESCE(?, username), can_read = ?, can_post = ?,
-             is_admin = ?, is_owner = ?, access_state = ?, permission_detail = ?, verify_error = ?,
-             last_verified_at = ?, updated_at = ?
-         WHERE account_phone = ? AND channel_id = ? AND channel_type = ?`
-      )
-      .run(
-        accessHashStr,
-        params.title || '',
-        params.username || null,
-        params.can_read ? 1 : 0,
-        params.can_post ? 1 : 0,
-        params.is_admin ? 1 : 0,
-        params.is_owner ? 1 : 0,
-        state,
-        detailStr,
-        params.verify_error || null,
-        state === 'verified' ? now : null,
-        now,
-        params.account_phone,
-        params.channel_id,
-        params.channel_type
-      );
   }
 
   public getChannelAccess(
@@ -927,6 +1290,7 @@ class TeleManagerDatabase {
     channelId: number,
     channelType?: 'source' | 'destination'
   ): RawChannelAccessRecord | null {
+    const normalizedPhone = normalizePhoneNumber(accountPhone) || accountPhone;
     if (channelType) {
       const row = this.db
         .prepare(
@@ -934,9 +1298,9 @@ class TeleManagerDatabase {
                   title, username, can_read, can_post, is_admin, is_owner, access_state,
                   permission_detail, verify_error, last_verified_at, updated_at
            FROM channel_access
-           WHERE account_phone = ? AND channel_id = ? AND channel_type = ? LIMIT 1`
+           WHERE (account_phone = ? OR account_phone = ?) AND channel_id = ? AND channel_type = ? LIMIT 1`
         )
-        .get(accountPhone, channelId, channelType) as RawChannelAccessRecord | undefined;
+        .get(normalizedPhone, accountPhone, channelId, channelType) as RawChannelAccessRecord | undefined;
       if (row) return row;
     }
     const fallback = this.db
@@ -945,9 +1309,9 @@ class TeleManagerDatabase {
                 title, username, can_read, can_post, is_admin, is_owner, access_state,
                 permission_detail, verify_error, last_verified_at, updated_at
          FROM channel_access
-         WHERE account_phone = ? AND channel_id = ? LIMIT 1`
+         WHERE (account_phone = ? OR account_phone = ?) AND channel_id = ? LIMIT 1`
       )
-      .get(accountPhone, channelId) as RawChannelAccessRecord | undefined;
+      .get(normalizedPhone, accountPhone, channelId) as RawChannelAccessRecord | undefined;
     return fallback || null;
   }
 
@@ -964,9 +1328,11 @@ class TeleManagerDatabase {
 
   public listChannelsDTO(): ChannelDTO[] {
     const channels = this.listChannelsRaw();
-    const accounts = this.listAccountsRaw();
+    const accountIdentities = this.db
+      .prepare('SELECT phone, first_name, username FROM accounts')
+      .all() as Array<{ phone: string; first_name: string | null; username: string | null }>;
     const accNames = new Map<string, string>();
-    for (const a of accounts) {
+    for (const a of accountIdentities) {
       accNames.set(a.phone, a.first_name || (a.username ? `@${a.username}` : maskPhone(a.phone)));
     }
 
@@ -1037,6 +1403,7 @@ class TeleManagerDatabase {
     const srcCursorMap = new Map(srcCursorRows.map((r) => [r.source_id, r]));
     const destTallyMap = new Map(destTallyRows.map((r) => [r.dest_id, r]));
     const srcTallyMap = new Map(srcTallyRows.map((r) => [r.source_id, r]));
+    const listChannelIds = this.getImageListChannelIds();
 
     return channels.map((c) => {
       const key = `${c.channel_id}:${c.channel_type}`;
@@ -1063,7 +1430,7 @@ class TeleManagerDatabase {
         last_verified_at: c.last_verified_at,
         created_at: c.created_at,
         updated_at: c.updated_at,
-        is_list: isListChannelTitle(c.title),
+        is_list: c.channel_type === 'destination' && listChannelIds.has(c.channel_id),
         access_summary: accessByKey.get(key) || [],
         progress,
       };
@@ -1106,8 +1473,10 @@ class TeleManagerDatabase {
   }
 
   public clearProgress(sourceId: number, destId: number): void {
-    this.db.prepare('DELETE FROM transfer_history WHERE source_id = ? AND dest_id = ?').run(sourceId, destId);
-    this.db.prepare('DELETE FROM cursors WHERE source_id = ? AND dest_id = ?').run(sourceId, destId);
+    this.runInTransaction(() => {
+      this.db.prepare('DELETE FROM transfer_history WHERE source_id = ? AND dest_id = ?').run(sourceId, destId);
+      this.db.prepare('DELETE FROM cursors WHERE source_id = ? AND dest_id = ?').run(sourceId, destId);
+    });
   }
 
   public countCompletedProtected(sourceId: number, destId: number): number {
@@ -1125,16 +1494,13 @@ class TeleManagerDatabase {
     const now = Date.now() / 1000;
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO cursors (source_id, dest_id, last_scanned_id, updated_at)
-         VALUES (?, ?, ?, ?)`
+        `INSERT INTO cursors (source_id, dest_id, last_scanned_id, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(source_id, dest_id) DO UPDATE SET
+           last_scanned_id = MAX(cursors.last_scanned_id, excluded.last_scanned_id),
+           updated_at = excluded.updated_at`
       )
       .run(sourceId, destId, lastId, now);
-    this.db
-      .prepare(
-        `UPDATE cursors SET last_scanned_id = MAX(last_scanned_id, ?), updated_at = ?
-         WHERE source_id = ? AND dest_id = ?`
-      )
-      .run(lastId, now, sourceId, destId);
   }
 
   public setCursorVerified(sourceId: number, destId: number, verifiedId: number): void {
@@ -1151,7 +1517,7 @@ class TeleManagerDatabase {
     const safeId = Math.max(0, Math.floor(toId));
     this.db
       .prepare(
-        `UPDATE cursors SET last_scanned_id = MIN(last_scanned_id, ?), updated_at = ?
+        `UPDATE cursors SET last_scanned_id = MIN(last_scanned_id, ?), completed = 0, updated_at = ?
          WHERE source_id = ? AND dest_id = ?`
       )
       .run(safeId, Date.now() / 1000, sourceId, destId);
@@ -1173,10 +1539,20 @@ class TeleManagerDatabase {
     const now = Date.now() / 1000;
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO transfer_history
+        `INSERT INTO transfer_history
           (source_id, dest_id, msg_id, status, detail, timestamp, dest_msg_id, method,
            account_phone, source_fingerprint, dest_fingerprint, verified_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(source_id, dest_id, msg_id) DO UPDATE SET
+           status = excluded.status,
+           detail = excluded.detail,
+           timestamp = excluded.timestamp,
+           dest_msg_id = COALESCE(excluded.dest_msg_id, transfer_history.dest_msg_id),
+           method = COALESCE(excluded.method, transfer_history.method),
+           account_phone = COALESCE(excluded.account_phone, transfer_history.account_phone),
+           source_fingerprint = COALESCE(excluded.source_fingerprint, transfer_history.source_fingerprint),
+           dest_fingerprint = COALESCE(excluded.dest_fingerprint, transfer_history.dest_fingerprint),
+           verified_at = excluded.verified_at`
       )
       .run(
         params.source_id,
@@ -1191,33 +1567,6 @@ class TeleManagerDatabase {
         params.source_fingerprint ?? null,
         params.dest_fingerprint ?? null,
         params.verified ? now : null
-      );
-
-    this.db
-      .prepare(
-        `UPDATE transfer_history
-         SET status = ?, detail = ?, timestamp = ?,
-             dest_msg_id = COALESCE(?, dest_msg_id),
-             method = COALESCE(?, method),
-             account_phone = COALESCE(?, account_phone),
-             source_fingerprint = COALESCE(?, source_fingerprint),
-             dest_fingerprint = COALESCE(?, dest_fingerprint),
-             verified_at = ?
-         WHERE source_id = ? AND dest_id = ? AND msg_id = ?`
-      )
-      .run(
-        params.status,
-        params.detail || '',
-        now,
-        params.dest_msg_id ?? null,
-        params.method ?? null,
-        params.account_phone ?? null,
-        params.source_fingerprint ?? null,
-        params.dest_fingerprint ?? null,
-        params.verified ? now : null,
-        params.source_id,
-        params.dest_id,
-        params.msg_id
       );
   }
 
@@ -1281,10 +1630,16 @@ class TeleManagerDatabase {
         )
         .run(Date.now() / 1000, sourceId, destId, msgId);
     } else {
-      this.db
-        .prepare('DELETE FROM transfer_history WHERE source_id = ? AND dest_id = ? AND msg_id = ?')
-        .run(sourceId, destId, msgId);
-      this.rewindCursor(sourceId, destId, msgId - 1);
+      this.runInTransaction(() => {
+        this.db
+          .prepare(
+            `UPDATE transfer_history
+             SET status = 'retry_pending', detail = 'Queued for retry via dashboard', timestamp = ?
+             WHERE source_id = ? AND dest_id = ? AND msg_id = ?`
+          )
+          .run(Date.now() / 1000, sourceId, destId, msgId);
+        this.rewindCursor(sourceId, destId, msgId - 1);
+      });
     }
   }
 
@@ -1317,6 +1672,15 @@ class TeleManagerDatabase {
       titleById.set(c.channel_id, c.title);
     }
 
+    const listChannelIds = this.getImageListChannelIds();
+    const explicitListPairs = new Set<string>(
+      (
+        this.db
+          .prepare(`SELECT source_id, dest_id FROM channel_links WHERE relation = 'image_list'`)
+          .all() as Array<{ source_id: number; dest_id: number }>
+      ).map((r) => `${r.source_id}:${r.dest_id}`)
+    );
+
     const cursorRows = this.db
       .prepare('SELECT * FROM cursors ORDER BY updated_at DESC')
       .all() as Array<{
@@ -1325,6 +1689,7 @@ class TeleManagerDatabase {
       last_scanned_id: number;
       last_verified_id: number | null;
       updated_at: number;
+      completed?: number;
     }>;
 
     const tallyStmt = this.db.prepare(
@@ -1338,8 +1703,10 @@ class TeleManagerDatabase {
 
     const out: BackupPairSummaryDTO[] = [];
     for (const cur of cursorRows) {
+      if (explicitListPairs.has(`${cur.source_id}:${cur.dest_id}`)) continue;
+      if (listChannelIds.has(cur.dest_id)) continue;
+
       const destChan = channelMap.get(`${cur.dest_id}:destination`);
-      if (destChan && isListChannelTitle(destChan.title)) continue; // skip list index cursors here
       const tally = tallyStmt.get(cur.source_id, cur.dest_id) as {
         completed_count: number | null;
         relayed_count: number | null;
@@ -1348,12 +1715,17 @@ class TeleManagerDatabase {
       };
       const destTitle = destChan?.title || titleById.get(cur.dest_id) || `Channel ${cur.dest_id}`;
       const assocList = this.findAssociatedListChannel(cur.dest_id, destTitle);
+      const isPairCompleted =
+        cur.completed !== undefined && cur.completed !== null
+          ? Boolean(cur.completed)
+          : Boolean(destChan?.is_completed);
+
       out.push({
         source_id: String(cur.source_id),
         dest_id: String(cur.dest_id),
         source_title: titleById.get(cur.source_id) || `Channel ${cur.source_id}`,
         dest_title: destTitle,
-        dest_completed: Boolean(destChan?.is_completed),
+        dest_completed: isPairCompleted,
         last_scanned_id: cur.last_scanned_id,
         last_verified_id: cur.last_verified_id,
         updated_at: cur.updated_at,

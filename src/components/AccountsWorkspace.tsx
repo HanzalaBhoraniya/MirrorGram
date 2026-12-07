@@ -25,9 +25,31 @@ export function AccountsWorkspace({
   const handleCheckAll = async () => {
     setCheckingAll(true);
     try {
-      await api.checkAccounts();
+      const res = await api.checkAccounts();
       await onRefresh();
-      onNotify('success', 'All account sessions verified with Telegram.');
+      const loggedOut =
+        res.summary?.logged_out_count ??
+        res.snapshot.accounts.filter((a) => a.account_status === 'logged_out').length;
+      const unreachable =
+        res.summary?.unreachable_count ??
+        res.snapshot.accounts.filter((a) => a.account_status === 'unreachable').length;
+      const active =
+        res.summary?.active_count ??
+        res.snapshot.accounts.filter((a) => a.account_status === 'active').length;
+
+      if (loggedOut > 0) {
+        onNotify(
+          'error',
+          `${loggedOut} account(s) need re-login (${active} active${unreachable > 0 ? `, ${unreachable} unreachable` : ''}).`
+        );
+      } else if (unreachable > 0) {
+        onNotify(
+          'info',
+          `${active} account(s) active, ${unreachable} temporarily unreachable.`
+        );
+      } else {
+        onNotify('success', `All ${active} account session(s) verified active with Telegram.`);
+      }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Session check failed');
     } finally {
@@ -38,9 +60,16 @@ export function AccountsWorkspace({
   const handleCheckOne = async (phone: string) => {
     setCheckingPhone(phone);
     try {
-      await api.checkAccounts(phone);
+      const res = await api.checkAccounts(phone);
       await onRefresh();
-      onNotify('success', 'Account session status refreshed.');
+      const acc = res.snapshot.accounts.find((a) => a.phone === phone);
+      if (acc?.account_status === 'logged_out') {
+        onNotify('error', `Account ${acc.masked_phone} session has expired — click Re-Login to reconnect.`);
+      } else if (acc?.account_status === 'unreachable') {
+        onNotify('info', `Account ${acc.masked_phone} is temporarily unreachable (${acc.status_detail || 'network issue'}).`);
+      } else {
+        onNotify('success', 'Account session verified active.');
+      }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Check failed');
     } finally {

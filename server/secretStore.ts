@@ -5,7 +5,7 @@ import { BASE_DIR, restrictPathMode } from './paths.ts';
 
 const ENCRYPTED_PREFIX = 'mgenc:v1:';
 const KEY_BYTES = 32;
-const KEY_FILE_NAME = '.mirrorgram-data-key';
+export const KEY_FILE_NAME = '.mirrorgram-data-key';
 
 export type SecretPurpose = 'api_hash' | 'session_string';
 
@@ -27,12 +27,30 @@ function decodeKey(rawValue: string, source: string): Buffer {
   return key;
 }
 
-function readOrCreateKeyFile(keyPath: string): Buffer {
+export function resolveKeyFilePath(): string {
+  const configuredPath = String(process.env.MIRRORGRAM_DATA_KEY_FILE || '').trim();
+  return configuredPath ? path.resolve(configuredPath) : path.join(BASE_DIR, KEY_FILE_NAME);
+}
+
+export function hasConfiguredDataKey(): boolean {
+  const envKey = String(process.env.MIRRORGRAM_DATA_KEY || '').trim();
+  if (envKey) return true;
+  return fs.existsSync(resolveKeyFilePath());
+}
+
+function readOrCreateKeyFile(keyPath: string, allowCreate = true): Buffer {
   try {
     return decodeKey(fs.readFileSync(keyPath, 'utf8'), keyPath);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code !== 'ENOENT') throw err;
+  }
+
+  if (!allowCreate) {
+    throw new Error(
+      `MirrorGram encryption key file (${keyPath}) is missing while encrypted account credentials exist. ` +
+        'Restore the original .mirrorgram-data-key file or set MIRRORGRAM_DATA_KEY.'
+    );
   }
 
   fs.mkdirSync(path.dirname(keyPath), { recursive: true });
@@ -55,15 +73,13 @@ function readOrCreateKeyFile(keyPath: string): Buffer {
  * Resolves the account-encryption key. Keeping the key outside the SQLite file
  * means a copied/exported database does not by itself reveal Telegram sessions.
  */
-export function resolveDataKey(): Buffer {
+export function resolveDataKey(options?: { allowCreate?: boolean }): Buffer {
   const envKey = String(process.env.MIRRORGRAM_DATA_KEY || '').trim();
   if (envKey) return decodeKey(envKey, 'MIRRORGRAM_DATA_KEY');
 
-  const configuredPath = String(process.env.MIRRORGRAM_DATA_KEY_FILE || '').trim();
-  const keyPath = configuredPath
-    ? path.resolve(configuredPath)
-    : path.join(BASE_DIR, KEY_FILE_NAME);
-  return readOrCreateKeyFile(keyPath);
+  const keyPath = resolveKeyFilePath();
+  const allowCreate = options?.allowCreate !== false;
+  return readOrCreateKeyFile(keyPath, allowCreate);
 }
 
 export function isEncryptedSecret(value: string | null | undefined): boolean {

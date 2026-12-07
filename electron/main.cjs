@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, dialog, shell, utilityProcess } = require('electron');
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -8,6 +9,7 @@ let serverProc = null;
 let activeDataDir = '';
 let activeDistDir = '';
 let activePort = 0;
+let activeApiToken = crypto.randomBytes(32).toString('hex');
 let isQuitting = false;
 let gracefulExitStarted = false;
 
@@ -71,6 +73,20 @@ function isAllowedExternalUrl(rawUrl) {
   }
 }
 
+function isSameAppOrigin(rawUrl) {
+  if (!activePort) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.origin === `http://127.0.0.1:${activePort}`;
+  } catch {
+    return false;
+  }
+}
+
+function buildAuthenticatedBootUrl(port) {
+  return `http://127.0.0.1:${port}/auth/login?token=${encodeURIComponent(activeApiToken)}`;
+}
+
 function startLocalBackend(dataDir, distDir) {
   return new Promise((resolve, reject) => {
     const serverEntry = resolveServerEntry();
@@ -79,12 +95,15 @@ function startLocalBackend(dataDir, distDir) {
       return;
     }
 
+    activeApiToken = crypto.randomBytes(32).toString('hex');
+
     const child = utilityProcess.fork(serverEntry, [], {
       env: {
         ...process.env,
         NODE_ENV: 'production',
         HOST: '127.0.0.1',
         PORT: '0',
+        MIRRORGRAM_API_TOKEN: activeApiToken,
         TELEGRAM_STUDIO_DATA_DIR: dataDir,
         TELEGRAM_STUDIO_DIST_DIR: distDir,
       },
@@ -167,7 +186,7 @@ async function handleUnexpectedBackendExit(code, stderrTail) {
       const port = await startLocalBackend(activeDataDir, activeDistDir);
       activePort = port;
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.loadURL(`http://127.0.0.1:${port}`);
+        mainWindow.loadURL(buildAuthenticatedBootUrl(port));
       } else {
         createMainWindow(port);
       }
@@ -185,11 +204,18 @@ async function handleUnexpectedBackendExit(code, stderrTail) {
   }
 }
 
-function requestGracefulJobStop(port) {
+function requestGracefulJobStop(port, token) {
   return new Promise((resolve) => {
     if (!port) {
       resolve();
       return;
+    }
+    const headers = {
+      'Content-Type': 'application/json',
+      'Content-Length': 2,
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
     }
     const req = http.request(
       {
@@ -197,8 +223,8 @@ function requestGracefulJobStop(port) {
         port,
         path: '/api/jobs/stop',
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Content-Length': 2 },
-        timeout: 800,
+        headers,
+        timeout: 1500,
       },
       (res) => {
         res.resume();
@@ -262,7 +288,6 @@ function buildAppMenu() {
 }
 
 function createMainWindow(port) {
-  const appOrigin = `http://127.0.0.1:${port}`;
   const win = new BrowserWindow({
     width: 1320,
     height: 860,
@@ -281,14 +306,14 @@ function createMainWindow(port) {
 
   // Open external links (my.telegram.org, t.me, etc.) in the user's system browser
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedExternalUrl(url) && !url.startsWith(appOrigin)) {
+    if (isAllowedExternalUrl(url) && !isSameAppOrigin(url)) {
       shell.openExternal(url);
     }
     return { action: 'deny' };
   });
 
   win.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith(appOrigin)) {
+    if (!isSameAppOrigin(url)) {
       event.preventDefault();
       if (isAllowedExternalUrl(url)) {
         shell.openExternal(url);
@@ -300,7 +325,7 @@ function createMainWindow(port) {
     mainWindow = null;
   });
 
-  win.loadURL(appOrigin);
+  win.loadURL(buildAuthenticatedBootUrl(port));
   mainWindow = win;
 }
 
@@ -342,12 +367,26 @@ if (!gotSingleInstanceLock) {
       gracefulExitStarted = true;
       event.preventDefault();
       const portToStop = activePort;
+      const tokenToStop = activeApiToken;
       const procToKill = serverProc;
       serverProc = null;
       activePort = 0;
 
-      void requestGracefulJobStop(portToStop)
-        .then(() => new Promise((r) => setTimeout(r, 400)))
+      void requestGracefulJobStop(portToStop, tokenToStop)
+        .then(
+          () =>
+            new Promise((resolve) => {
+              let done = false;
+              const finish = () => {
+                if (!done) {
+                  done = true;
+                  resolve();
+                }
+              };
+              procToKill.once('exit', finish);
+              setTimeout(finish, 1800);
+            })
+        )
         .finally(() => {
           try {
             procToKill.kill();

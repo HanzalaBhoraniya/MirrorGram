@@ -72,3 +72,32 @@ export function messageFingerprint(msg: FingerprintMessage, overrideText?: strin
   }
   return hash.digest('hex');
 }
+
+/**
+ * Builds an ID-independent content signature for reconciling an uncertain/retried
+ * relay upload against the destination channel (where re-uploaded media receives
+ * a new Telegram document/photo ID).
+ */
+export function messageRelayContentFingerprint(
+  msg: FingerprintMessage,
+  overrideText?: string
+): string {
+  const hash = crypto.createHash('sha256');
+  const text = overrideText !== undefined ? overrideText : msg.message || '';
+  hash.update(normalizeTextForFingerprint(text));
+  hash.update(msg.media ? msg.media.className : 'None');
+
+  if (msg.document && isDocument(msg.document)) {
+    hash.update(`doc-size:${msg.document.size?.toString() || '0'}`);
+    hash.update(msg.document.mimeType || '');
+    for (const attr of msg.document.attributes || []) {
+      if (isFilenameAttribute(attr)) hash.update(attr.fileName || '');
+      if (isVideoAttribute(attr)) {
+        hash.update(`v:${attr.w}x${attr.h}:${attr.duration}`);
+      }
+    }
+  } else if (msg.photo && isPhoto(msg.photo)) {
+    hash.update(getPhotoDimensionSignature(msg.photo));
+  }
+  return hash.digest('hex');
+}

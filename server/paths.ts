@@ -12,7 +12,12 @@ export const THUMBNAILS_DIR = path.join(RESOURCES_DIR, 'Thumbnails');
 export const DEFAULT_THUMBNAIL_PATH = path.join(THUMBNAILS_DIR, 'cover.jpg');
 export const REBRAND_RULES_FILE = path.join(RESOURCES_DIR, 'rebrand_rules.json');
 export const TEMP_FOLDER = path.join(BASE_DIR, 'temp_relay');
+export const UPLOAD_TEMP_FOLDER = path.join(BASE_DIR, 'temp_uploads');
 export const LOG_PATH = path.join(BASE_DIR, 'backup.log');
+
+const MAX_LOG_FILE_BYTES = 2 * 1024 * 1024;
+const KEEP_LOG_FILE_BYTES = 1 * 1024 * 1024;
+const MAX_LOG_READ_BYTES = 256 * 1024;
 
 export function restrictPathMode(targetPath: string, mode: number): void {
   if (process.platform === 'win32') return;
@@ -24,7 +29,15 @@ export function restrictPathMode(targetPath: string, mode: number): void {
 }
 
 export function ensureWorkspaceDirs(): void {
-  for (const dir of [BASE_DIR, DB_BACKUP_DIR, RESOURCES_DIR, PDF_DIR, THUMBNAILS_DIR, TEMP_FOLDER]) {
+  for (const dir of [
+    BASE_DIR,
+    DB_BACKUP_DIR,
+    RESOURCES_DIR,
+    PDF_DIR,
+    THUMBNAILS_DIR,
+    TEMP_FOLDER,
+    UPLOAD_TEMP_FOLDER,
+  ]) {
     fs.mkdirSync(dir, { recursive: true });
     restrictPathMode(dir, 0o700);
   }
@@ -44,6 +57,18 @@ export function resolveSafePath(baseDir: string, targetName: string): string {
   return resolved;
 }
 
+/**
+ * Normalizes a phone number into canonical E.164-like form (+<digits>) so
+ * "+1 555 123 4567" and "+15551234567" map to the same account record.
+ */
+export function normalizePhoneNumber(phone: string | null | undefined): string {
+  const trimmed = String(phone || '').trim();
+  if (!trimmed) return '';
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return trimmed;
+  return `+${digits}`;
+}
+
 export function maskPhone(phone: string | null | undefined): string {
   const digits = String(phone || '').replace(/\D/g, '');
   if (digits.length < 5) return '***';
@@ -58,7 +83,7 @@ export function redactText(input: string): string {
       /(api[_ -]?hash|session[_ -]?string|password|login[_ -]?code|phone[_ -]?code|bot[_ -]?token)\s*[:=]\s*[^ ,;\n]+/gi,
       '$1=<REDACTED>'
     )
-    .replace(/1[A-Za-z0-9_-]{90,}/g, '<SESSION_REDACTED>');
+    .replace(/1[A-Za-z0-9+/_-]{90,}={0,2}/g, '<SESSION_REDACTED>');
 }
 
 function sanitizeLogDetails(details: Record<string, unknown>): Record<string, unknown> {
@@ -79,6 +104,35 @@ function sanitizeLogDetails(details: Record<string, unknown>): Record<string, un
   return out;
 }
 
+function rotateLogIfNeeded(): void {
+  try {
+    if (!fs.existsSync(LOG_PATH)) return;
+    const st = fs.statSync(LOG_PATH);
+    if (st.size <= MAX_LOG_FILE_BYTES) return;
+
+    const fd = fs.openSync(LOG_PATH, 'r');
+    const keepBytes = Math.min(st.size, KEEP_LOG_FILE_BYTES);
+    const buf = Buffer.alloc(keepBytes);
+    try {
+      fs.readSync(fd, buf, 0, keepBytes, st.size - keepBytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+    let sliceText = buf.toString('utf8');
+    const firstNewline = sliceText.indexOf('\n');
+    if (firstNewline >= 0 && firstNewline < sliceText.length - 1) {
+      sliceText = sliceText.slice(firstNewline + 1);
+    }
+    const tmpPath = `${LOG_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, sliceText, { encoding: 'utf8', mode: 0o600 });
+    restrictPathMode(tmpPath, 0o600);
+    fs.renameSync(tmpPath, LOG_PATH);
+    restrictPathMode(LOG_PATH, 0o600);
+  } catch {
+    // Never interrupt logging on rotation failure
+  }
+}
+
 export function appendDiagnosticLog(
   level: 'INFO' | 'WARN' | 'ERROR' | 'DEBUG',
   event: string,
@@ -86,9 +140,11 @@ export function appendDiagnosticLog(
 ): void {
   try {
     ensureWorkspaceDirs();
+    rotateLogIfNeeded();
     const ts = new Date().toISOString();
     const line = `${ts} | ${level.padEnd(5)} | ${event} | ${JSON.stringify(sanitizeLogDetails(details))}\n`;
-    fs.appendFileSync(LOG_PATH, line, 'utf8');
+    fs.appendFileSync(LOG_PATH, line, { encoding: 'utf8', mode: 0o600 });
+    restrictPathMode(LOG_PATH, 0o600);
   } catch {
     // Diagnostics must never interrupt application logic.
   }
@@ -97,7 +153,23 @@ export function appendDiagnosticLog(
 export function readRecentLogs(maxLines = 250): string[] {
   try {
     if (!fs.existsSync(LOG_PATH)) return [];
-    const content = fs.readFileSync(LOG_PATH, 'utf8');
+    const st = fs.statSync(LOG_PATH);
+    if (st.size === 0) return [];
+    const readBytes = Math.min(st.size, MAX_LOG_READ_BYTES);
+    const fd = fs.openSync(LOG_PATH, 'r');
+    const buf = Buffer.alloc(readBytes);
+    try {
+      fs.readSync(fd, buf, 0, readBytes, st.size - readBytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+    let content = buf.toString('utf8');
+    if (st.size > readBytes) {
+      const firstNewline = content.indexOf('\n');
+      if (firstNewline >= 0) {
+        content = content.slice(firstNewline + 1);
+      }
+    }
     const lines = content.split(/\r?\n/).filter(Boolean);
     return lines.slice(-maxLines);
   } catch {
@@ -107,10 +179,26 @@ export function readRecentLogs(maxLines = 250): string[] {
 
 export function cleanupTempDir(): void {
   try {
-    if (!fs.existsSync(TEMP_FOLDER)) return;
-    for (const entry of fs.readdirSync(TEMP_FOLDER)) {
-      const full = path.join(TEMP_FOLDER, entry);
-      fs.rmSync(full, { recursive: true, force: true });
+    if (fs.existsSync(TEMP_FOLDER)) {
+      for (const entry of fs.readdirSync(TEMP_FOLDER)) {
+        const full = path.join(TEMP_FOLDER, entry);
+        fs.rmSync(full, { recursive: true, force: true });
+      }
+    }
+    // Clean only stale files (> 1 hour old) in UPLOAD_TEMP_FOLDER so active uploads are never deleted
+    if (fs.existsSync(UPLOAD_TEMP_FOLDER)) {
+      const cutoff = Date.now() - 60 * 60 * 1000;
+      for (const entry of fs.readdirSync(UPLOAD_TEMP_FOLDER)) {
+        const full = path.join(UPLOAD_TEMP_FOLDER, entry);
+        try {
+          const st = fs.statSync(full);
+          if (st.mtimeMs < cutoff) {
+            fs.rmSync(full, { recursive: true, force: true });
+          }
+        } catch {
+          // ignore
+        }
+      }
     }
   } catch {
     // Ignore cleanup errors on temp files

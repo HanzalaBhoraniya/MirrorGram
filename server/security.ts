@@ -192,6 +192,41 @@ function redirectToLogin(res: Response): void {
   res.redirect(302, '/auth/login');
 }
 
+/**
+ * Checks whether a request path attempts to read internal workspace files,
+ * SQLite databases, encryption keys, logs, or backend source code via static/Vite middleware.
+ */
+export function isForbiddenFilesystemPath(rawPath: string): boolean {
+  let decoded = rawPath;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return true;
+  }
+  const normalized = decoded.replace(/\\/g, '/').toLowerCase();
+  if (normalized.includes('..') || normalized.includes('\0')) return true;
+
+  // Never serve data directories, backend source, or project config files as static web assets
+  if (
+    /^\/(?:@fs\/.*)?(?:telegrambackup|server|electron|android|scripts|tests|\.git|\.github|\.audit)(?:\/|$)/i.test(
+      normalized
+    )
+  ) {
+    return true;
+  }
+  if (
+    /(?:^|\/)(?:\.mirrorgram-data-key|tele_manager[^/]*\.db|backup\.log|\.env(?:\.[^/]*)?|server\.ts|electron-builder\.yml|package(?:-lock)?\.json|bun\.lock)(?:$|[?#])/i.test(
+      normalized
+    )
+  ) {
+    return true;
+  }
+  if (!/^\/api(?:\/|$)/i.test(normalized) && /\.(?:db|sqlite|sqlite3|key|jks|keystore|log)$/i.test(normalized)) {
+    return true;
+  }
+  return false;
+}
+
 export function registerAuthRoutes(app: import('express').Express, config: SecurityConfig): void {
   app.get('/auth/login', (req, res) => {
     if (!config.authRequired) {
@@ -230,8 +265,9 @@ export function registerAuthRoutes(app: import('express').Express, config: Secur
 }
 
 /**
- * Protects the API when a token is configured and blocks DNS-rebinding style
- * requests to a loopback-only server through an unexpected Host header.
+ * Protects the API and all non-login routes when a token is configured, blocks
+ * DNS-rebinding style requests to a loopback-only server, and denies direct HTTP
+ * access to data files, keys, and server code in both dev and production modes.
  */
 export function createSecurityMiddleware(
   config: SecurityConfig,
@@ -260,50 +296,52 @@ export function createSecurityMiddleware(
       return;
     }
 
-    if (!config.authRequired) {
-      next();
-      return;
-    }
-
-    if (hasValidAuthHeaders(req.headers, config.token)) {
-      next();
-      return;
-    }
-
     const requestPath = req.path.toLowerCase();
-    if (/^\/auth\/(?:login|logout)\/?$/.test(requestPath)) {
-      next();
-      return;
-    }
 
-    // Allow a one-time ?token= bootstrap URL; immediately move the secret into
-    // an HttpOnly cookie and redirect to a clean URL.
-    if (req.method === 'GET' && req.path === '/') {
-      const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
-      if (queryToken && safeEqual(queryToken, config.token)) {
-        res.setHeader('Set-Cookie', buildAuthCookie(config.token, isSecureRequest(req)));
-        res.redirect(302, '/');
+    if (config.authRequired && !hasValidAuthHeaders(req.headers, config.token)) {
+      if (/^\/auth\/(?:login|logout)\/?$/.test(requestPath)) {
+        next();
         return;
       }
-    }
 
-    if (/^\/api(?:\/|$)/i.test(req.path)) {
+      // Allow a one-time ?token= bootstrap URL; immediately move the secret into
+      // an HttpOnly cookie and redirect to a clean URL.
+      if (req.method === 'GET' && req.path === '/') {
+        const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
+        if (queryToken && safeEqual(queryToken, config.token)) {
+          res.setHeader('Set-Cookie', buildAuthCookie(config.token, isSecureRequest(req)));
+          res.redirect(302, '/');
+          return;
+        }
+      }
+
+      if (/^\/api(?:\/|$)/i.test(req.path) || isForbiddenFilesystemPath(req.path)) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const looksLikeAppRoute =
+        req.method === 'GET' &&
+        (Boolean(req.accepts('html')) ||
+          requestPath === '/' ||
+          requestPath === '/index.html' ||
+          !requestPath.includes('.'));
+      if (looksLikeAppRoute) {
+        redirectToLogin(res);
+        return;
+      }
+
+      // Require authentication for all remaining paths (never bypass auth for dot-paths).
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
 
-    const looksLikeAppRoute =
-      req.method === 'GET' &&
-      (req.accepts('html') ||
-        requestPath === '/' ||
-        requestPath === '/index.html' ||
-        !requestPath.includes('.'));
-    if (looksLikeAppRoute) {
-      redirectToLogin(res);
+    // Even when authenticated (or on loopback without a token), never expose workspace data or server source files.
+    if (!/^\/api(?:\/|$)/i.test(req.path) && isForbiddenFilesystemPath(req.path)) {
+      res.status(404).json({ error: 'Not found.' });
       return;
     }
 
-    // Static assets contain no account data, but the app shell above stays gated.
     next();
   };
 }

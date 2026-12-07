@@ -56,11 +56,19 @@ export function OverviewWorkspace({
   >({});
 
   useEffect(() => {
-    if (!sourceId && sources[0]) setSourceId(sources[0].channel_id);
+    const stillValid = sources.some((s) => s.channel_id === sourceId);
+    if (!stillValid) {
+      setSourceId(sources[0]?.channel_id || '');
+      setRoles(null);
+    }
   }, [sources, sourceId]);
 
   useEffect(() => {
-    if (!destId && destinations[0]) setDestId(destinations[0].channel_id);
+    const stillValid = destinations.some((d) => d.channel_id === destId);
+    if (!stillValid) {
+      setDestId(destinations[0]?.channel_id || '');
+      setRoles(null);
+    }
   }, [destinations, destId]);
 
   const activeAccounts = snapshot.accounts.filter((a) => a.account_status === 'active').length;
@@ -211,7 +219,7 @@ export function OverviewWorkspace({
       {/* Live Job Monitor */}
       <LiveJobMonitor job={snapshot.job} onNotify={onNotify} />
 
-      {/* Quick Backup Launcher Card (Matches /make this real) */}
+      {/* Quick Backup Launcher Card */}
       <section className="bg-[#191C23] border border-[#87929A]/20 rounded-xl p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
           <div>
@@ -270,9 +278,18 @@ export function OverviewWorkspace({
               </div>
 
               <div className="md:col-span-4">
-                <label className="block text-xs font-medium text-[#BDC8D1] mb-1.5">
-                  Save to
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-medium text-[#BDC8D1]">
+                    Save to
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('channels')}
+                    className="text-[11px] font-medium text-[#8ED5FF] hover:underline"
+                  >
+                    + Add new channel
+                  </button>
+                </div>
                 <select
                   value={destId}
                   onChange={(e) => {

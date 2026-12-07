@@ -3,17 +3,29 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val packageJsonFile = rootProject.file("../package.json")
+val resolvedVersionName = if (packageJsonFile.exists()) {
+    Regex("\"version\"\\s*:\\s*\"([^\"]+)\"")
+        .find(packageJsonFile.readText())
+        ?.groupValues
+        ?.getOrNull(1)
+        ?: "1.0.0"
+} else {
+    "1.0.0"
+}
+val resolvedVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+
 android {
     namespace = "com.mirrorgram.app"
     compileSdk = 34
-    ndkVersion = "26.3.11579264"
+    ndkVersion = "24.0.8215888"
 
     defaultConfig {
         applicationId = "com.mirrorgram.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

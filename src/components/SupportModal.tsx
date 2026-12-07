@@ -31,15 +31,24 @@ export function SupportModal({ open, onClose, onNotify }: SupportModalProps) {
 
   const handleDownloadQr = () => {
     const svgMarkup = getUpiQrSvgMarkup();
-    const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
+    const isAndroid = /Android/i.test(navigator.userAgent || '');
     const link = document.createElement('a');
-    link.href = url;
     link.download = 'latens0x-upi-qr.svg';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+
+    if (isAndroid) {
+      link.href = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } else {
+      const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      link.href = url;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    }
     onNotify?.('success', 'Saved UPI QR code to your device.');
   };
 

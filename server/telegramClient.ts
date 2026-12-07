@@ -11,7 +11,7 @@ import {
   rawChannelIdFromMarked,
 } from './db.ts';
 import { jobManager } from './jobManager.ts';
-import { appendDiagnosticLog, maskPhone } from './paths.ts';
+import { appendDiagnosticLog, maskPhone, normalizePhoneNumber } from './paths.ts';
 import { buildGramJsSession, serializeTelethonCompatibleSession } from './sessionBridge.ts';
 import {
   classifyTelegramError,
@@ -32,6 +32,7 @@ export {
 export interface RightsSnapshot {
   can_read: boolean;
   can_post: boolean;
+  can_pin: boolean;
   is_admin: boolean;
   is_owner: boolean;
   restricted: boolean;
@@ -83,6 +84,7 @@ export function createTelegramClient(acc: Pick<AccountRecord, 'session_string' |
     baseLogger: new Logger(LogLevel.NONE),
   });
   client.floodSleepThreshold = 0;
+  client.setParseMode(undefined);
   return client;
 }
 
@@ -129,6 +131,7 @@ export function inspectRightsFromEntity(entity: unknown): RightsSnapshot {
     return {
       can_read: false,
       can_post: false,
+      can_pin: false,
       is_admin: false,
       is_owner: false,
       restricted: true,
@@ -156,9 +159,19 @@ export function inspectRightsFromEntity(entity: unknown): RightsSnapshot {
     canPost = !left && !Boolean(banned?.sendMessages) && !Boolean(defaultBanned?.sendMessages);
   }
 
+  let canPin = false;
+  if (isOwner) {
+    canPin = true;
+  } else if (admin) {
+    canPin = broadcast ? Boolean(admin.pinMessages || admin.editMessages) : Boolean(admin.pinMessages);
+  } else if (!broadcast) {
+    canPin = !left && !Boolean(banned?.pinMessages) && !Boolean(defaultBanned?.pinMessages);
+  }
+
   return {
     can_read: Boolean(!left || e.username),
     can_post: Boolean(canPost),
+    can_pin: Boolean(canPin),
     is_admin: Boolean(admin) || isOwner,
     is_owner: isOwner,
     restricted: Boolean(e.noforwards),
@@ -190,7 +203,7 @@ export async function startAccountAuth(params: {
   api_id: number;
   api_hash: string;
 }): Promise<{ authId: string; phone: string }> {
-  const phone = params.phone.trim();
+  const phone = normalizePhoneNumber(params.phone);
   const apiId = Number(params.api_id);
   const apiHash = params.api_hash.trim();
 
@@ -312,6 +325,28 @@ export async function cancelAccountAuth(authId: string): Promise<void> {
   }
 }
 
+export async function logoutAccountSession(phone: string): Promise<void> {
+  const acc = db.getAccountRaw(phone);
+  if (!acc || !acc.session_string || !acc.api_hash || acc.decryption_error) return;
+  let client: TelegramClient | null = null;
+  try {
+    client = createTelegramClient(acc);
+    await Promise.race([
+      (async () => {
+        await client!.connect();
+        await client!.invoke(new Api.auth.LogOut());
+      })(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Logout timed out')), 5000)),
+    ]);
+  } catch {
+    // Best-effort remote session termination before local deletion
+  } finally {
+    if (client) {
+      await client.disconnect().catch(() => {});
+    }
+  }
+}
+
 // ---------------- ACCOUNT HEALTH CHECKS (Option 10) ----------------
 
 export async function checkAccountHealth(acc: AccountRecord): Promise<{
@@ -319,6 +354,9 @@ export async function checkAccountHealth(acc: AccountRecord): Promise<{
   detail: string;
   premium: boolean;
 }> {
+  if (acc.decryption_error) {
+    return { status: 'logged_out', detail: acc.decryption_error, premium: false };
+  }
   if (!acc.session_string || !acc.session_string.trim()) {
     db.updateAccountHealth(acc.phone, 'logged_out', 'No saved session string', false);
     return { status: 'logged_out', detail: 'No saved session string', premium: false };
@@ -361,8 +399,9 @@ export async function checkAccountHealth(acc: AccountRecord): Promise<{
 }
 
 export async function checkAllAccountsHealth(onlyPhone?: string): Promise<void> {
-  const accounts = onlyPhone
-    ? db.listAccountsRaw().filter((a) => a.phone === onlyPhone)
+  const normalizedTarget = onlyPhone ? normalizePhoneNumber(onlyPhone) : undefined;
+  const accounts = normalizedTarget
+    ? db.listAccountsRaw().filter((a) => a.phone === normalizedTarget || a.phone === onlyPhone)
     : db.listAccountsRaw();
   await Promise.allSettled(accounts.map((a) => checkAccountHealth(a)));
 }
@@ -416,8 +455,8 @@ export async function resolveChannelForAccount(
     // Fall through
   }
 
-  // 3. Full dialog sweep
-  const dialogs = await client.getDialogs({ limit: 500 });
+  // 3. Uncapped dialog sweep across all user dialogs
+  const dialogs = await client.getDialogs({});
   for (const d of dialogs) {
     const entity = d.entity;
     if (!entity) continue;
@@ -474,12 +513,12 @@ export async function resolveChannelForAccount(
   );
 }
 
-type ParsedLocator =
+export type ParsedLocator =
   | { kind: 'id'; markedId: number }
   | { kind: 'invite'; hash: string }
   | { kind: 'username'; username: string };
 
-function parseTelegramLocator(raw: string): ParsedLocator | null {
+export function parseTelegramLocator(raw: string): ParsedLocator | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
@@ -503,11 +542,11 @@ function parseTelegramLocator(raw: string): ParsedLocator | null {
     return { kind: 'invite', hash: inviteMatch[1] };
   }
 
-  // Handle public links/post links: https://t.me/<username>(/<postId>)? or @username
+  // Handle public links/web preview links/post links: https://t.me/(s/)?<username>(/<postId>)? or @username
   let clean = trimmed;
   if (/^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\//i.test(clean)) {
     clean = clean
-      .replace(/^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\//i, '')
+      .replace(/^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\/(?:s\/)?/i, '')
       .split(/[?#]/)[0]
       .split('/')[0]
       .trim();
@@ -521,6 +560,7 @@ export async function findWorkingAccountForChannel(
   target: string | number | RawChannelRecord,
   options: {
     requireCanPost?: boolean;
+    requireCanPin?: boolean;
     pool?: Map<string, TelegramClient>;
     persist?: boolean;
     channelType?: 'source' | 'destination';
@@ -537,8 +577,11 @@ export async function findWorkingAccountForChannel(
     throw new Error('No Telegram accounts are connected yet. Add an account first.');
   }
 
-  const active = accounts.filter((a) => a.account_status !== 'logged_out');
-  const candidatesBase = active.length > 0 ? active : accounts;
+  const active = accounts.filter((a) => a.account_status !== 'logged_out' && !a.decryption_error);
+  const candidatesBase = active.length > 0 ? active : accounts.filter((a) => !a.decryption_error);
+  if (candidatesBase.length === 0) {
+    throw new Error('No usable Telegram accounts available. Reconnect or restore your encryption key.');
+  }
   const pool = options.pool || new Map<string, TelegramClient>();
 
   let chanDict: RawChannelRecord | null = null;
@@ -568,7 +611,8 @@ export async function findWorkingAccountForChannel(
       if (
         access &&
         access.access_state !== 'no_access' &&
-        (!options.requireCanPost || Boolean(access.can_post))
+        (!options.requireCanPost || Boolean(access.can_post)) &&
+        (!options.requireCanPin || Boolean(access.is_admin || access.is_owner))
       ) {
         prioritized.push(acc);
       } else {
@@ -650,11 +694,17 @@ export async function findWorkingAccountForChannel(
         if (options.requireCanPost && !rights.can_post) {
           continue;
         }
+        if (options.requireCanPin && !rights.can_pin) {
+          continue;
+        }
         const title = entity.title || chanDict?.title || `Channel ${resolvedId}`;
         const ctype: 'source' | 'destination' =
           options.channelType || chanDict?.channel_type || (options.requireCanPost ? 'destination' : 'source');
 
-        const shouldPersist = Boolean(options.persist || chanDict);
+        // Only persist to SQLite if explicitly requested (persist: true) or if the channel
+        // is already registered and active in the database (fixes #50).
+        const existingSaved = db.getChannel(resolvedId, ctype);
+        const shouldPersist = Boolean(options.persist || existingSaved);
         if (shouldPersist) {
           db.addChannel(resolvedId, title, ctype, entity.username || null);
           db.saveChannelAccess({
@@ -716,6 +766,7 @@ export interface DialogChannelPreview {
 export async function listAccountChannelDialogs(phone: string): Promise<DialogChannelPreview[]> {
   const acc = db.getAccountRaw(phone);
   if (!acc) throw new Error('Account not found.');
+  if (acc.decryption_error) throw new Error(acc.decryption_error);
 
   const existing = db.listChannelsRaw();
   const savedMap = new Map<number, Array<'source' | 'destination'>>();
@@ -728,7 +779,7 @@ export async function listAccountChannelDialogs(phone: string): Promise<DialogCh
   const client = createTelegramClient(acc);
   try {
     await ensureConnected(client);
-    const dialogs = await client.getDialogs({ limit: 300 });
+    const dialogs = await client.getDialogs({});
     const out: DialogChannelPreview[] = [];
     for (const d of dialogs) {
       const entity = d.entity;
@@ -787,7 +838,7 @@ export async function repairSavedChannelEntity(
   let latestTitle = chan.title;
 
   for (const acc of accounts) {
-    if (acc.account_status === 'logged_out') continue;
+    if (acc.account_status === 'logged_out' || acc.decryption_error) continue;
     const client = createTelegramClient(acc);
     try {
       await ensureConnected(client);
@@ -815,7 +866,7 @@ export async function repairSavedChannelEntity(
         account_phone: acc.phone,
         channel_id: channelId,
         channel_type: channelType,
-        access_hash: 0n,
+        access_hash: previous?.access_hash_str || 0n,
         title: chan.title,
         username: chan.username,
         can_read: transient ? Boolean(previous?.can_read) : false,
@@ -839,7 +890,7 @@ export async function repairSavedChannelEntity(
 // ---------------- FULL PERMISSION MATRIX REFRESH (Option 12) ----------------
 
 export async function runPermissionMatrixRefresh(signal: AbortSignal): Promise<string> {
-  const accounts = db.listAccountsRaw();
+  const accounts = db.listAccountsRaw().filter((a) => !a.decryption_error);
   const channels = db.listChannelsRaw();
   if (accounts.length === 0 || channels.length === 0) {
     throw new Error('Connect at least one account and register at least one channel first.');
@@ -873,7 +924,7 @@ export async function runPermissionMatrixRefresh(signal: AbortSignal): Promise<s
             account_phone: acc.phone,
             channel_id: chan.channel_id,
             channel_type: chan.channel_type,
-            access_hash: 0n,
+            access_hash: previous?.access_hash_str || 0n,
             title: chan.title,
             username: chan.username,
             can_read: Boolean(previous?.can_read),
@@ -918,7 +969,7 @@ export async function runPermissionMatrixRefresh(signal: AbortSignal): Promise<s
             account_phone: acc.phone,
             channel_id: chan.channel_id,
             channel_type: chan.channel_type,
-            access_hash: 0n,
+            access_hash: previous?.access_hash_str || 0n,
             title: chan.title,
             username: chan.username,
             can_read: transient ? Boolean(previous?.can_read) : false,
@@ -953,7 +1004,7 @@ export async function discoverRolesForPair(
   standbyUploader: AccountRecord | null;
   restrictedChannel: boolean;
 }> {
-  const accounts = db.listAccountsRaw().filter((a) => a.account_status !== 'logged_out');
+  const accounts = db.listAccountsRaw().filter((a) => a.account_status !== 'logged_out' && !a.decryption_error);
   const probes: Array<{
     acc: AccountRecord;
     src: RightsSnapshot | null;
