@@ -133,10 +133,11 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_FIXED" --clobber
-            gh release edit "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES" --latest
+            gh release edit "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES" --latest >/dev/null 2>&1 \
+              || gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest >/dev/null 2>&1 || true
 
             # Remove any legacy versioned or portable assets so only MirrorGram-Setup.exe and MirrorGram.apk remain
-            for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true); do
+            gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | while IFS= read -r asset; do
               if [ -n "$asset" ] && [ "$asset" != "MirrorGram-Setup.exe" ] && [ "$asset" != "MirrorGram.apk" ]; then
                 gh release delete-asset "$TAG" "$asset" --yes >/dev/null 2>&1 || true
               fi

@@ -87,14 +87,18 @@ jobs:
 
           if ($releaseExists) {
             gh release upload $tag $setupFile --clobber
-            gh release edit $tag --target "$env:GITHUB_SHA" --title $title --notes $notes --latest
+            $ErrorActionPreference = 'Continue'
+            gh release edit $tag --target "$env:GITHUB_SHA" --title $title --notes $notes --latest *> $null
+            if ($LASTEXITCODE -ne 0) {
+              gh release edit $tag --title $title --notes $notes --latest *> $null
+            }
 
             # Remove any legacy versioned or portable assets so only MirrorGram-Setup.exe and MirrorGram.apk remain
-            $ErrorActionPreference = 'Continue'
             $assetNames = @(gh release view $tag --json assets --jq ".assets[].name" 2>$null)
             foreach ($asset in $assetNames) {
-              if ($asset -and $asset -ne "MirrorGram-Setup.exe" -and $asset -ne "MirrorGram.apk") {
-                gh release delete-asset $tag $asset --yes *> $null
+              $cleanName = "$asset".Trim()
+              if ($cleanName -and $cleanName -ne "MirrorGram-Setup.exe" -and $cleanName -ne "MirrorGram.apk") {
+                gh release delete-asset $tag $cleanName --yes *> $null
               }
             }
             $ErrorActionPreference = 'Stop'
