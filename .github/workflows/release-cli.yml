@@ -54,11 +54,10 @@ jobs:
       - name: Auto-compute next semver tag and sync package.json
         run: |
           set -euo pipefail
-          PKG_VERSION="$(node -p "require('./package.json').version.trim().replace(/^v/, '')")"
           LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)"
 
           if [ -z "$LATEST_TAG" ]; then
-            NEXT_TAG="v${PKG_VERSION}"
+            NEXT_TAG="v1.0.0"
           else
             LATEST_VERSION="${LATEST_TAG#v}"
             IFS='.' read -r MAJOR MINOR PATCH <<< "$LATEST_VERSION"
@@ -79,29 +78,55 @@ jobs:
           echo "NEXT_TAG=${NEXT_TAG}" >> "$GITHUB_ENV"
           echo "NEXT_VERSION=${NEXT_VERSION}" >> "$GITHUB_ENV"
 
-      - name: Compile standalone cross-platform binaries
+      - name: Compile and verify all 4 standalone binaries
         run: |
           set -euo pipefail
           rm -rf dist
           mkdir -p dist
+
           bun build src/cli.ts --compile --minify --target=bun-windows-x64 --outfile=dist/mirrorgram-windows-x64.exe
           bun build src/cli.ts --compile --minify --target=bun-linux-x64 --outfile=dist/mirrorgram-linux-x64
           bun build src/cli.ts --compile --minify --target=bun-darwin-arm64 --outfile=dist/mirrorgram-macos-arm64
           bun build src/cli.ts --compile --minify --target=bun-linux-arm64 --outfile=dist/mirrorgram-android-arm64
-          chmod +x dist/mirrorgram-linux-x64
-          ./dist/mirrorgram-linux-x64 --version
 
-      - name: Generate SHA-256 checksums
-        working-directory: dist
-        run: |
-          set -euo pipefail
-          sha256sum \
-            mirrorgram-windows-x64.exe \
-            mirrorgram-linux-x64 \
-            mirrorgram-macos-arm64 \
-            mirrorgram-android-arm64 \
-            > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          (cd dist && sha256sum mirrorgram-* > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+          # Verify all 4 binaries exist and are at least 1 MB (1,048,576 bytes)
+          MIN_BYTES=1048576
+          for bin in \
+            dist/mirrorgram-windows-x64.exe \
+            dist/mirrorgram-linux-x64 \
+            dist/mirrorgram-macos-arm64 \
+            dist/mirrorgram-android-arm64; do
+            test -s "$bin" || { echo "ERROR: Missing or empty binary: $bin" >&2; exit 1; }
+            size="$(stat -c%s "$bin")"
+            if [ "$size" -lt "$MIN_BYTES" ]; then
+              echo "ERROR: Binary $bin is smaller than 1 MB (${size} bytes)" >&2
+              exit 1
+            fi
+          done
+
+          # Verify SHA256SUMS.txt exists, is non-empty, and has all 4 hashes
+          test -s dist/SHA256SUMS.txt || { echo "ERROR: Missing or empty dist/SHA256SUMS.txt" >&2; exit 1; }
+          SUM_COUNT="$(wc -l < dist/SHA256SUMS.txt | tr -d ' ')"
+          if [ "$SUM_COUNT" -lt 4 ]; then
+            echo "ERROR: Expected 4 checksum entries in dist/SHA256SUMS.txt, found ${SUM_COUNT}" >&2
+            exit 1
+          fi
+
+          # Smoke-test compiled Linux binary on runner (clean temp dir + --version check)
+          chmod +x dist/mirrorgram-linux-x64
+          ACTUAL_VER="$(./dist/mirrorgram-linux-x64 --version | tr -d '\r\n')"
+          echo "Compiled binary reported version: ${ACTUAL_VER}"
+          if [ "$ACTUAL_VER" != "$NEXT_VERSION" ]; then
+            echo "ERROR: Expected compiled binary version '${NEXT_VERSION}', got '${ACTUAL_VER}'" >&2
+            exit 1
+          fi
+          TMP_COLD="$(mktemp -d)"
+          TELEGRAM_STUDIO_DATA_DIR="$TMP_COLD" ./dist/mirrorgram-linux-x64 audit db --json
+          rm -rf "$TMP_COLD"
 
       - name: Create and push Git tag
         run: |
@@ -112,7 +137,7 @@ jobs:
           git push origin "$NEXT_TAG"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.NEXT_TAG }}
           name: "MirrorGram CLI ${{ env.NEXT_TAG }}"

@@ -13,6 +13,8 @@ export const DEFAULT_THUMBNAIL_PATH = path.join(THUMBNAILS_DIR, 'cover.jpg');
 export const REBRAND_RULES_FILE = path.join(RESOURCES_DIR, 'rebrand_rules.json');
 export const TEMP_FOLDER = path.join(BASE_DIR, 'temp_relay');
 export const UPLOAD_TEMP_FOLDER = path.join(BASE_DIR, 'temp_uploads');
+export const DOWNLOADS_DIR = path.join(BASE_DIR, 'Downloads');
+export const EXPORTS_DIR = path.join(BASE_DIR, 'Exports');
 export const LOG_PATH = path.join(BASE_DIR, 'backup.log');
 
 const MAX_LOG_FILE_BYTES = 2 * 1024 * 1024;
@@ -35,6 +37,8 @@ export function ensureWorkspaceDirs(): void {
     RESOURCES_DIR,
     PDF_DIR,
     THUMBNAILS_DIR,
+    DOWNLOADS_DIR,
+    EXPORTS_DIR,
     TEMP_FOLDER,
     UPLOAD_TEMP_FOLDER,
   ]) {

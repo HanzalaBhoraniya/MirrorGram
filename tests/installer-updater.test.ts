@@ -310,3 +310,95 @@ test('24-hour update cache respects TTL, strict timeout on slow/offline networks
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('Production launch readiness: /i and /w rewrites, /releases fallback, bun:sqlite adapter, and clean-machine cold start', () => {
+  // 1. Short installer rewrites in landing/vercel.json
+  const vercelCfg = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'landing', 'vercel.json'), 'utf8')
+  ) as { cleanUrls?: boolean; rewrites?: Array<{ source: string; destination: string }> };
+  assert.equal(vercelCfg.cleanUrls, true);
+  assert.ok(
+    vercelCfg.rewrites?.some((r) => r.source === '/i' && r.destination === '/install.sh'),
+    'vercel.json must rewrite /i -> /install.sh'
+  );
+  assert.ok(
+    vercelCfg.rewrites?.some((r) => r.source === '/w' && r.destination === '/install.ps1'),
+    'vercel.json must rewrite /w -> /install.ps1'
+  );
+
+  // 2. /releases fallback in both installer scripts + short install commands in landing pages
+  const shScript = fs.readFileSync(path.join(REPO_ROOT, 'landing', 'install.sh'), 'utf8');
+  const ps1Script = fs.readFileSync(path.join(REPO_ROOT, 'landing', 'install.ps1'), 'utf8');
+  assert.match(shScript, /releases\?per_page=/);
+  assert.match(ps1Script, /releases\?per_page=/);
+
+  const landingHtml = fs.readFileSync(path.join(REPO_ROOT, 'landing', 'index.html'), 'utf8');
+  const docsHtml = fs.readFileSync(path.join(REPO_ROOT, 'landing', 'docs', 'index.html'), 'utf8');
+  assert.match(landingHtml, /irm mirrorgram\.vercel\.app\/w \| iex/);
+  assert.match(landingHtml, /curl -sL mirrorgram\.vercel\.app\/i \| bash/);
+  assert.match(docsHtml, /irm mirrorgram\.vercel\.app\/w \| iex/);
+  assert.match(docsHtml, /curl -sL mirrorgram\.vercel\.app\/i \| bash/);
+
+  // 3. bun:sqlite runtime detection in SQLite adapter + #!/usr/bin/env bun shebang & package.json bin
+  const sqliteAdapterSrc = fs.readFileSync(path.join(REPO_ROOT, 'server', 'sqliteAdapter.ts'), 'utf8');
+  assert.match(sqliteAdapterSrc, /bun:sqlite/);
+  assert.match(sqliteAdapterSrc, /typeof \(globalThis as \{ Bun\?: unknown \}\)\.Bun !== 'undefined'/);
+
+  const cliSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli.ts'), 'utf8');
+  assert.ok(cliSrc.startsWith('#!/usr/bin/env bun\n'), 'src/cli.ts must start with #!/usr/bin/env bun');
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
+    bin?: Record<string, string>;
+  };
+  assert.equal(pkg.bin?.mirrorgram, './src/cli.ts');
+
+  // 4. Clean-machine cold start in an empty directory (no tele_manager.db, rebrand_rules.json, or mirrorgram.conf)
+  const coldDir = createTempDir('mirrorgram-cold-start-');
+  const dataDir = path.join(coldDir, 'TelegramBackup');
+  try {
+    const tsxBin = path.join(
+      REPO_ROOT,
+      'node_modules',
+      '.bin',
+      process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
+    );
+    const cliEntry = path.join(REPO_ROOT, 'src', 'cli.ts');
+
+    const zeroArg = spawnSync(tsxBin, [cliEntry], {
+      cwd: coldDir,
+      env: { ...process.env, TELEGRAM_STUDIO_DATA_DIR: dataDir },
+      encoding: 'utf8',
+    });
+    assert.equal(zeroArg.status, 0, `Cold-start zero-arg failed: ${zeroArg.stderr}`);
+    assert.equal(fs.existsSync(path.join(dataDir, 'tele_manager.db')), true, 'tele_manager.db should auto-initialize');
+    assert.equal(
+      fs.existsSync(path.join(dataDir, 'Resources', 'rebrand_rules.json')),
+      true,
+      'rebrand_rules.json should auto-initialize'
+    );
+    assert.equal(fs.existsSync(path.join(dataDir, 'db_backups')), true, 'db_backups/ should auto-create');
+    assert.equal(fs.existsSync(path.join(dataDir, 'Resources', 'PDFs')), true, 'Resources/PDFs/ should auto-create');
+    assert.equal(fs.existsSync(path.join(dataDir, 'Downloads')), true, 'Downloads/ should auto-create');
+    assert.equal(fs.existsSync(path.join(dataDir, 'Exports')), true, 'Exports/ should auto-create');
+
+    // Verify --version, --help, and audit db --json on cold start
+    const verRes = spawnSync(tsxBin, [cliEntry, '--version'], {
+      cwd: coldDir,
+      env: { ...process.env, TELEGRAM_STUDIO_DATA_DIR: dataDir },
+      encoding: 'utf8',
+    });
+    assert.equal(verRes.status, 0, verRes.stderr);
+    assert.match(verRes.stdout.trim(), /^\d+\.\d+\.\d+/);
+
+    const auditRes = spawnSync(tsxBin, [cliEntry, 'audit', 'db', '--json'], {
+      cwd: coldDir,
+      env: { ...process.env, TELEGRAM_STUDIO_DATA_DIR: dataDir },
+      encoding: 'utf8',
+    });
+    assert.equal(auditRes.status, 0, auditRes.stderr);
+    const auditJson = JSON.parse(auditRes.stdout);
+    assert.equal(auditJson.ok, true);
+  } finally {
+    fs.rmSync(coldDir, { recursive: true, force: true });
+  }
+});

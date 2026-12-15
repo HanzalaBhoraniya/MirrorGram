@@ -2,11 +2,12 @@
 set -euo pipefail
 
 # Zero-friction 1-line installer for MirrorGram CLI (Linux, macOS, and Android Termux)
-# Usage: curl -fsSL https://mirrorgram.vercel.app/install.sh | bash
+# Usage: curl -sL mirrorgram.vercel.app/i | bash
 
 REPO_OWNER="HanzalaBhoraniya"
 REPO_NAME="MirrorGram"
 RELEASE_API_URL="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest"
+RELEASES_LIST_API_URL="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases?per_page=15"
 RELEASES_PAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases"
 
 # Colors (disabled if neither stdout nor stderr is a TTY, or if NO_COLOR is set)
@@ -174,17 +175,44 @@ info "MirrorGram CLI Installer (${OS_RAW}/${ARCH_NORM})"
 printf '%sFetching latest release metadata from GitHub (%s/%s)...%s\n' "$C_DIM" "$REPO_OWNER" "$REPO_NAME" "$C_RESET"
 
 RELEASE_JSON_FILE="${TMP_DIR}/release.json"
+TAG_NAME=""
+BINARY_URL=""
+SUMS_URL=""
+
 http_fetch_file "$RELEASE_API_URL" "$RELEASE_JSON_FILE" "application/vnd.github+json"
-fail_on_http_error "Fetching latest release metadata" "$RELEASE_API_URL" "$RELEASE_JSON_FILE"
+LATEST_STATUS="${HTTP_STATUS:-000}"
 
-RELEASE_JSON="$(cat "$RELEASE_JSON_FILE")"
-TAG_NAME="$(printf '%s' "$RELEASE_JSON" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
-[ -n "$TAG_NAME" ] || err "Could not parse latest release tag from GitHub Releases API response (HTTP ${HTTP_STATUS}). Check ${RELEASES_PAGE_URL}."
+if [ "$LATEST_STATUS" = "200" ]; then
+  RELEASE_JSON="$(cat "$RELEASE_JSON_FILE")"
+  TAG_NAME="$(printf '%s' "$RELEASE_JSON" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
+  BINARY_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/${ASSET_NAME}\"" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
+  SUMS_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*/SHA256SUMS\.txt"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
+elif [ "$LATEST_STATUS" != "404" ]; then
+  # Immediately fail with clear red message on rate limits (403/429), 5xx, or network errors
+  fail_on_http_error "Fetching latest release metadata" "$RELEASE_API_URL" "$RELEASE_JSON_FILE"
+fi
 
-BINARY_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/${ASSET_NAME}\"" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
-[ -n "$BINARY_URL" ] || err "Release ${TAG_NAME} does not contain a matching binary asset '${ASSET_NAME}' for ${OS_RAW}/${ARCH_NORM}. Check available files at ${RELEASES_PAGE_URL}/tag/${TAG_NAME}."
+# Fallback: if /releases/latest returned 404 or lacked the platform binary, scan /releases for the newest release with a matching asset
+if [ -z "$BINARY_URL" ]; then
+  warn "Latest release endpoint did not contain '${ASSET_NAME}' (HTTP ${LATEST_STATUS}); checking recent releases..."
+  RELEASES_LIST_FILE="${TMP_DIR}/releases_list.json"
+  http_fetch_file "$RELEASES_LIST_API_URL" "$RELEASES_LIST_FILE" "application/vnd.github+json"
+  fail_on_http_error "Querying GitHub releases list" "$RELEASES_LIST_API_URL" "$RELEASES_LIST_FILE"
 
-SUMS_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*/SHA256SUMS\.txt"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
+  RELEASES_LIST_JSON="$(cat "$RELEASES_LIST_FILE")"
+  BINARY_URL="$(printf '%s' "$RELEASES_LIST_JSON" | grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/releases/download/[^/\"]+/${ASSET_NAME}\"" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
+
+  if [ -n "$BINARY_URL" ]; then
+    TAG_NAME="$(printf '%s' "$BINARY_URL" | sed -E 's#.*/releases/download/([^/]+)/[^/]+$#\1#')"
+    SUMS_URL="$(printf '%s' "$RELEASES_LIST_JSON" | grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/releases/download/${TAG_NAME}/SHA256SUMS\\.txt\"" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
+  elif [ "$LATEST_STATUS" = "404" ]; then
+    err "Fetching latest release metadata failed with HTTP 404 (Not Found) at ${RELEASE_API_URL}, and no published release in ${RELEASES_PAGE_URL} contains '${ASSET_NAME}' yet."
+  else
+    err "Release ${TAG_NAME:-latest} does not contain a matching binary asset '${ASSET_NAME}' for ${OS_RAW}/${ARCH_NORM}, and no recent release provides it. Check available files at ${RELEASES_PAGE_URL}."
+  fi
+fi
+
+[ -n "$TAG_NAME" ] || err "Could not determine release tag for '${ASSET_NAME}'. Check ${RELEASES_PAGE_URL}."
 
 TMP_BIN="${TMP_DIR}/${ASSET_NAME}"
 info "Downloading ${ASSET_NAME} (${TAG_NAME})..."

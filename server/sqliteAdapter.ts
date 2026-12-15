@@ -4,6 +4,8 @@ import path from 'path';
 import type { BindParams, Database as SqlJsDatabase, SqlJsStatic } from 'sql.js';
 import { restrictPathMode } from './paths.ts';
 
+export type SqliteEngineName = 'bun:sqlite' | 'node:sqlite' | 'sql.js';
+
 export interface SqliteRunResult {
   changes: number | bigint;
   lastInsertRowid: number | bigint;
@@ -16,7 +18,7 @@ export interface SqliteStatement {
 }
 
 export interface SqliteConnection {
-  readonly engine: 'node:sqlite' | 'sql.js';
+  readonly engine: SqliteEngineName;
   exec(sql: string): void;
   prepare(sql: string): SqliteStatement;
   flush(): void;
@@ -36,10 +38,28 @@ type NodeSqliteCtor = new (
   close(): void;
 };
 
+type BunSqliteCtor = new (
+  filename: string,
+  options?: { readonly?: boolean; create?: boolean }
+) => {
+  exec(sql: string): void;
+  prepare(sql: string): {
+    run(...params: unknown[]): { changes?: number | bigint; lastInsertRowid?: number | bigint } | undefined;
+    get(...params: unknown[]): Record<string, unknown> | null | undefined;
+    all(...params: unknown[]): Array<Record<string, unknown>>;
+  };
+  close(): void;
+};
+
 let initialized = false;
-let activeEngine: 'node:sqlite' | 'sql.js' = 'node:sqlite';
+let activeEngine: SqliteEngineName = 'node:sqlite';
+let bunSqliteCtor: BunSqliteCtor | null = null;
 let nodeSqliteCtor: NodeSqliteCtor | null = null;
 let sqlJsModule: SqlJsStatic | null = null;
+
+export function isBunRuntime(): boolean {
+  return typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined';
+}
 
 function resolveSqlWasmPath(): string {
   const candidates = [
@@ -60,18 +80,37 @@ function resolveSqlWasmPath(): string {
 }
 
 /**
- * Initialize the SQLite engine once at server startup.
- * Uses built-in Node 22+ `node:sqlite` on desktop/server and automatically falls back
- * to WebAssembly `sql.js` on Node 18 (Android nodejs-mobile) or when MIRRORGRAM_USE_SQLJS=1.
+ * Initialize the SQLite engine once at startup.
+ * - Uses built-in `bun:sqlite` automatically inside Bun / compiled standalone binaries
+ *   so cross-compiled Windows/Linux/macOS/ARM64 executables need zero native `.node` or `.wasm` files.
+ * - Uses built-in Node 22+ `node:sqlite` on Node.js runtimes.
+ * - Falls back to WebAssembly `sql.js` on older Node runtimes (e.g. Node 20) or when MIRRORGRAM_USE_SQLJS=1.
  */
-export async function initSqliteEngine(): Promise<'node:sqlite' | 'sql.js'> {
+export async function initSqliteEngine(): Promise<SqliteEngineName> {
   if (initialized) return activeEngine;
 
   const forceSqlJs = process.env.MIRRORGRAM_USE_SQLJS === '1';
 
+  if (!forceSqlJs && isBunRuntime()) {
+    try {
+      const bunSpecifier = 'bun' + ':sqlite';
+      const mod = (await import(/* @vite-ignore */ bunSpecifier)) as {
+        Database?: BunSqliteCtor;
+      };
+      if (mod && typeof mod.Database === 'function') {
+        bunSqliteCtor = mod.Database;
+        activeEngine = 'bun:sqlite';
+        initialized = true;
+        return activeEngine;
+      }
+    } catch {
+      // Fall through to node:sqlite / sql.js if bun:sqlite is unavailable
+    }
+  }
+
   if (!forceSqlJs) {
     try {
-      // Dynamic specifier prevents esbuild Android Node 18 bundle from failing on node:sqlite
+      // Dynamic specifier prevents bundlers targeting older runtimes from failing on node:sqlite
       const specifier = 'node' + ':sqlite';
       const mod = (await import(/* @vite-ignore */ specifier)) as {
         DatabaseSync?: NodeSqliteCtor;
@@ -83,7 +122,7 @@ export async function initSqliteEngine(): Promise<'node:sqlite' | 'sql.js'> {
         return activeEngine;
       }
     } catch {
-      // Fall through to sql.js on Node 18 / Android
+      // Fall through to sql.js on Node <22.13
     }
   }
 
@@ -102,8 +141,25 @@ export async function initSqliteEngine(): Promise<'node:sqlite' | 'sql.js'> {
 }
 
 export function tryInitNodeSqliteSync(): boolean {
-  if (initialized) return activeEngine === 'node:sqlite';
+  if (initialized) return activeEngine === 'bun:sqlite' || activeEngine === 'node:sqlite';
   if (process.env.MIRRORGRAM_USE_SQLJS === '1') return false;
+
+  if (isBunRuntime()) {
+    try {
+      const req = createRequire(import.meta.url);
+      const bunSpecifier = 'bun' + ':sqlite';
+      const mod = req(bunSpecifier) as { Database?: BunSqliteCtor };
+      if (mod && typeof mod.Database === 'function') {
+        bunSqliteCtor = mod.Database;
+        activeEngine = 'bun:sqlite';
+        initialized = true;
+        return true;
+      }
+    } catch {
+      // Fall through to node:sqlite
+    }
+  }
+
   try {
     const req = createRequire(import.meta.url);
     const specifier = 'node' + ':sqlite';
@@ -115,13 +171,22 @@ export function tryInitNodeSqliteSync(): boolean {
       return true;
     }
   } catch {
-    // Not available on Node 18 / Android
+    // Not available on Node <22.13
   }
   return false;
 }
 
-export function getActiveSqliteEngine(): 'node:sqlite' | 'sql.js' {
+export function getActiveSqliteEngine(): SqliteEngineName {
   return activeEngine;
+}
+
+function normalizeBunParams(params: unknown[]): unknown[] {
+  if (params.length === 0) return [];
+  return params.map((p) => {
+    if (p === undefined || p === null) return null;
+    if (typeof p === 'boolean') return p ? 1 : 0;
+    return p;
+  });
 }
 
 function normalizeSqlJsParams(params: unknown[]): BindParams {
@@ -142,9 +207,62 @@ function isMutatingSql(sql: string): boolean {
   return /^(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|REINDEX|VACUUM)\b/i.test(trimmed);
 }
 
+class BunSqliteConnection implements SqliteConnection {
+  public readonly engine = 'bun:sqlite' as const;
+  private raw: InstanceType<BunSqliteCtor>;
+  private closed = false;
+
+  constructor(filePath: string, options?: { readOnly?: boolean }) {
+    if (!bunSqliteCtor) {
+      throw new Error('bun:sqlite is not initialized.');
+    }
+    const readOnly = Boolean(options?.readOnly);
+    this.raw = new bunSqliteCtor(
+      filePath,
+      readOnly ? { readonly: true, create: false } : { create: true }
+    );
+  }
+
+  exec(sql: string): void {
+    this.raw.exec(sql);
+  }
+
+  prepare(sql: string): SqliteStatement {
+    const stmt = this.raw.prepare(sql);
+    return {
+      run: (...params: unknown[]): SqliteRunResult => {
+        const res = stmt.run(...normalizeBunParams(params));
+        return {
+          changes: res?.changes ?? 0,
+          lastInsertRowid: res?.lastInsertRowid ?? 0,
+        };
+      },
+      get: (...params: unknown[]): Record<string, unknown> | undefined => {
+        const row = stmt.get(...normalizeBunParams(params));
+        return row === null || row === undefined ? undefined : row;
+      },
+      all: (...params: unknown[]): Array<Record<string, unknown>> => {
+        const rows = stmt.all(...normalizeBunParams(params));
+        return Array.isArray(rows) ? rows : [];
+      },
+    };
+  }
+
+  flush(): void {
+    // bun:sqlite writes directly to disk
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.raw.close();
+    this.closed = true;
+  }
+}
+
 class NodeSqliteConnection implements SqliteConnection {
   public readonly engine = 'node:sqlite' as const;
   private raw: InstanceType<NodeSqliteCtor>;
+  private closed = false;
 
   constructor(filePath: string, options?: { readOnly?: boolean }) {
     if (!nodeSqliteCtor) {
@@ -171,7 +289,9 @@ class NodeSqliteConnection implements SqliteConnection {
   }
 
   close(): void {
+    if (this.closed) return;
     this.raw.close();
+    this.closed = true;
   }
 }
 
@@ -340,6 +460,9 @@ export function openSqliteDatabase(
 ): SqliteConnection {
   if (!initialized && !tryInitNodeSqliteSync()) {
     throw new Error('SQLite engine not initialized. Call await initSqliteEngine() before opening DB.');
+  }
+  if (activeEngine === 'bun:sqlite') {
+    return new BunSqliteConnection(filePath, options);
   }
   if (activeEngine === 'node:sqlite') {
     return new NodeSqliteConnection(filePath, options);

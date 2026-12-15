@@ -222,7 +222,7 @@
 
               <div class="flex items-center justify-between gap-3 rounded-lg bg-surface-container-lowest border border-outline-variant px-3.5 py-3">
                 <div class="min-w-0 flex-1 overflow-x-auto">
-                  <code id="install-cmd-text" class="font-mono text-xs sm:text-[13px] text-on-surface whitespace-nowrap select-all">irm https://mirrorgram.vercel.app/install.ps1 | iex</code>
+                  <code id="install-cmd-text" class="font-mono text-xs sm:text-[13px] text-on-surface whitespace-nowrap select-all">irm mirrorgram.vercel.app/w | iex</code>
                 </div>
                 <button
                   type="button"
@@ -1019,11 +1019,11 @@
       // 1. Hero 1-Line Installer Tabs
       const INSTALL_COMMANDS = {
         win: {
-          cmd: 'irm https://mirrorgram.vercel.app/install.ps1 | iex',
+          cmd: 'irm mirrorgram.vercel.app/w | iex',
           note: 'No Admin UAC required · SHA-256 verified',
         },
         unix: {
-          cmd: 'curl -fsSL https://mirrorgram.vercel.app/install.sh | bash',
+          cmd: 'curl -sL mirrorgram.vercel.app/i | bash',
           note: 'Linux, macOS & Android Termux · SHA-256 verified',
         },
       };

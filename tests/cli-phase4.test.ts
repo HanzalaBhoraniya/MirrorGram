@@ -477,7 +477,8 @@ test('Watch filter/topic pipeline, Forum Topic backup, export dry-run, all 9 dom
   assert.match(workflow, /bun-darwin-arm64/);
   assert.match(workflow, /bun-linux-arm64/);
   assert.match(workflow, /SHA256SUMS\.txt/);
-  assert.match(workflow, /softprops\/action-gh-release@v3/);
+  assert.match(workflow, /MIN_BYTES=1048576/);
+  assert.match(workflow, /softprops\/action-gh-release@v2/);
   assert.match(workflow, /make_latest:\s*true/);
   assert.match(workflow, /overwrite_files:\s*true/);
 

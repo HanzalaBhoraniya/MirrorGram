@@ -1,4 +1,8 @@
 {
   "cleanUrls": true,
-  "trailingSlash": false
+  "trailingSlash": false,
+  "rewrites": [
+    { "source": "/i", "destination": "/install.sh" },
+    { "source": "/w", "destination": "/install.ps1" }
+  ]
 }

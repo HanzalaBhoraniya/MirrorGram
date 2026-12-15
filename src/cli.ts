@@ -1,4 +1,4 @@
-#!/usr/bin/env tsx
+#!/usr/bin/env bun
 import 'dotenv/config';
 import * as p from '@clack/prompts';
 import { Command } from 'commander';
@@ -17,6 +17,7 @@ import { registerExportCommands } from './commands/export/index.ts';
 import { registerRebrandCommands } from './commands/rebrand/index.ts';
 import { registerWatchCommands } from './commands/watch/index.ts';
 import { loadMirrorGramConfig } from './core/config.ts';
+import { closeCoreStorage, initializeCoreStorage } from './core/db.ts';
 import {
   CliCancelledError,
   CliExitError,
@@ -564,6 +565,7 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
   await runWindowsStartupSelfInstallCheck(userArgs);
 
   if (userArgs.length === 0) {
+    await initializeCoreStorage();
     if (process.stdin.isTTY && process.stdout.isTTY) {
       await runInteractiveLauncher(version);
       return;
@@ -595,37 +597,70 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
 }
 
 function isDirectExecution(): boolean {
+  const bunMain = (import.meta as { main?: boolean }).main;
+  if (typeof bunMain === 'boolean') {
+    return bunMain;
+  }
   const entry = process.argv[1];
   if (!entry) return false;
   try {
-    return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
+    const entryPath = fs.existsSync(entry) ? fs.realpathSync(entry) : path.resolve(entry);
+    const selfFile = fileURLToPath(import.meta.url);
+    const selfPath = fs.existsSync(selfFile) ? fs.realpathSync(selfFile) : path.resolve(selfFile);
+    return entryPath === selfPath;
   } catch {
     return false;
   }
 }
 
-if (isDirectExecution()) {
-  runCli(process.argv).catch((err) => {
-    const wantsJson = process.argv.includes('--json');
-    const useColor = shouldUseColorFromArgv(process.argv);
-    const c = createColorizer(useColor && !wantsJson);
-
-    if (err instanceof CliCancelledError) {
-      if (wantsJson) {
-        emitJson({ ok: false, cancelled: true, error: err.message });
-      } else {
-        process.stderr.write(`${c.yellow('Cancelled:')} ${err.message}\n`);
-      }
-      process.exit(0);
+function installGracefulShutdownHandlers(): void {
+  const handleSignal = (signal: 'SIGINT' | 'SIGTERM') => {
+    // Allow active command-level handlers (e.g. watch/backup/download) to run their own graceful shutdown first
+    if (process.listenerCount(signal) > 1) {
+      return;
     }
-
-    const message = err instanceof Error ? err.message : String(err);
-    const code = err instanceof CliExitError ? err.exitCode : 1;
-    if (wantsJson) {
-      emitJson({ ok: false, error: message, exit_code: code });
-    } else {
-      process.stderr.write(`${c.red('Error:')} ${message}\n`);
+    closeCoreStorage();
+    if (process.stderr.isTTY) {
+      process.stderr.write('\n');
     }
-    process.exit(code);
+    process.exit(0);
+  };
+
+  process.on('SIGINT', () => handleSignal('SIGINT'));
+  process.on('SIGTERM', () => handleSignal('SIGTERM'));
+  process.on('exit', () => {
+    closeCoreStorage();
   });
+}
+
+if (isDirectExecution()) {
+  installGracefulShutdownHandlers();
+  runCli(process.argv)
+    .then(() => {
+      closeCoreStorage();
+    })
+    .catch((err) => {
+      closeCoreStorage();
+      const wantsJson = process.argv.includes('--json');
+      const useColor = shouldUseColorFromArgv(process.argv);
+      const c = createColorizer(useColor && !wantsJson);
+
+      if (err instanceof CliCancelledError) {
+        if (wantsJson) {
+          emitJson({ ok: false, cancelled: true, error: err.message });
+        } else {
+          process.stderr.write(`${c.yellow('Cancelled:')} ${err.message}\n`);
+        }
+        process.exit(0);
+      }
+
+      const message = err instanceof Error ? err.message : String(err);
+      const code = err instanceof CliExitError ? err.exitCode : 1;
+      if (wantsJson) {
+        emitJson({ ok: false, error: message, exit_code: code });
+      } else {
+        process.stderr.write(`${c.red('Error:')} ${message}\n`);
+      }
+      process.exit(code);
+    });
 }

@@ -3,7 +3,7 @@
 .SYNOPSIS
   Zero-friction 1-line installer for MirrorGram CLI on Windows (no Administrator UAC required).
 .EXAMPLE
-  irm https://mirrorgram.vercel.app/install.ps1 | iex
+  irm mirrorgram.vercel.app/w | iex
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -18,6 +18,7 @@ try {
 $RepoOwner = 'HanzalaBhoraniya'
 $RepoName = 'MirrorGram'
 $ReleaseApiUrl = "https://api.github.com/repos/$RepoOwner/$RepoName/releases/latest"
+$ReleasesListApiUrl = "https://api.github.com/repos/$RepoOwner/$RepoName/releases?per_page=15"
 $ReleasesPageUrl = "https://github.com/$RepoOwner/$RepoName/releases"
 $Headers = @{
   'Accept'     = 'application/vnd.github+json'
@@ -117,22 +118,53 @@ try {
   Write-Host 'MirrorGram CLI Installer (Windows)' -ForegroundColor Cyan
   Write-Host "Fetching latest release metadata from GitHub ($RepoOwner/$RepoName)..." -ForegroundColor DarkGray
 
+  $TagName = $null
+  $BinaryAsset = $null
+  $SumsAsset = $null
+  $LatestNotFound = $false
+
   try {
     $Release = Invoke-RestMethod -Uri $ReleaseApiUrl -Headers $Headers
+    if ($Release -and $Release.tag_name) {
+      $TagName = [string]$Release.tag_name
+      $BinaryAsset = $Release.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
+      $SumsAsset = $Release.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
+    }
   } catch {
-    throw (Format-HttpFailureMessage -Context 'Fetching latest release metadata' -Url $ReleaseApiUrl -ErrorRecord $_)
+    $ErrInfo = Get-HttpErrorInfo -ErrorRecord $_
+    if ($ErrInfo.StatusCode -eq 404) {
+      $LatestNotFound = $true
+    } else {
+      throw (Format-HttpFailureMessage -Context 'Fetching latest release metadata' -Url $ReleaseApiUrl -ErrorRecord $_)
+    }
   }
 
-  if (-not $Release -or -not $Release.tag_name) {
-    throw "Could not read the latest release tag from GitHub Releases API ($ReleaseApiUrl). Check $ReleasesPageUrl."
-  }
+  # Fallback: if /releases/latest returned 404 or had no matching binary asset, scan /releases for the newest release containing $AssetName
+  if (-not $BinaryAsset -or -not $BinaryAsset.browser_download_url) {
+    Write-Host "Latest release did not contain '$AssetName'; checking recent releases..." -ForegroundColor Yellow
+    try {
+      $AllReleases = Invoke-RestMethod -Uri $ReleasesListApiUrl -Headers $Headers
+    } catch {
+      throw (Format-HttpFailureMessage -Context 'Querying GitHub releases list' -Url $ReleasesListApiUrl -ErrorRecord $_)
+    }
 
-  $TagName = [string]$Release.tag_name
-  $BinaryAsset = $Release.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
-  $SumsAsset = $Release.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
+    foreach ($Candidate in @($AllReleases)) {
+      if (-not $Candidate -or $Candidate.draft -or -not $Candidate.assets) { continue }
+      $MatchedAsset = $Candidate.assets | Where-Object { $_.name -eq $AssetName -and $_.browser_download_url } | Select-Object -First 1
+      if ($MatchedAsset) {
+        $TagName = [string]$Candidate.tag_name
+        $BinaryAsset = $MatchedAsset
+        $SumsAsset = $Candidate.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
+        break
+      }
+    }
+  }
 
   if (-not $BinaryAsset -or -not $BinaryAsset.browser_download_url) {
-    throw "Release $TagName does not contain a matching binary asset '$AssetName' for Windows ($RawArch). Check available files at $ReleasesPageUrl/tag/$TagName."
+    if ($LatestNotFound) {
+      throw "Fetching latest release metadata failed with HTTP 404 (Not Found) at $ReleaseApiUrl, and no published release in $ReleasesPageUrl contains '$AssetName' yet."
+    }
+    throw "Release $(if ($TagName) { $TagName } else { 'latest' }) does not contain a matching binary asset '$AssetName' for Windows ($RawArch), and no recent release provides it. Check available files at $ReleasesPageUrl."
   }
 
   # 2. Prepare user-local install directory (%LOCALAPPDATA%\MirrorGram\bin)

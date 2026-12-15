@@ -174,6 +174,21 @@ class TeleManagerDatabase {
     }
   }
 
+  public close(): void {
+    if (!this.opened || !this.db) return;
+    try {
+      this.db.flush();
+    } catch {
+      // ignore flush error during shutdown
+    }
+    try {
+      this.db.close();
+    } catch {
+      // ignore close error during shutdown
+    }
+    this.opened = false;
+  }
+
   private openAndInit(): void {
     this.decryptedRowCache.clear();
     this.db = openSqliteDatabase(DB_PATH);
