@@ -27,6 +27,12 @@ import {
   type SecretPurpose,
 } from './secretStore.ts';
 import {
+  decryptVaultValue,
+  encryptVaultValue,
+  getMasterKeyFromEnv,
+  isVaultEncrypted,
+} from '../src/core/vault.ts';
+import {
   openSqliteDatabase,
   tryInitNodeSqliteSync,
   type SqliteConnection,
@@ -217,19 +223,32 @@ class TeleManagerDatabase {
     value: string | null | undefined,
     purpose: SecretPurpose
   ): string {
+    if (isVaultEncrypted(value)) {
+      const masterKey = getMasterKeyFromEnv();
+      if (!masterKey) {
+        throw new Error(
+          `Stored ${purpose} is locked with the MirrorGram vault (enc:v1:). ` +
+            'Set MIRRORGRAM_MASTER_KEY or run `mirrorgram auth vault --decrypt`.'
+        );
+      }
+      return decryptVaultValue(String(value), masterKey, purpose);
+    }
     return decryptSecret(value, this.dataKey, purpose);
   }
 
   private decryptAccountRow(row: AccountRecord): AccountRecord {
     this.refreshDataKeyIfRestored();
-    const sig = `${this.keyMissingForEncryptedDb ? 'missing' : 'ok'}:${row.updated_at}:${row.api_hash}:${row.session_string}:${row.account_status}:${row.status_detail}:${row.first_name}:${row.username}:${row.premium}`;
+    const envVaultKeyTag = getMasterKeyFromEnv() ? 'vault:set' : 'vault:unset';
+    const sig = `${envVaultKeyTag}:${this.keyMissingForEncryptedDb ? 'missing' : 'ok'}:${row.updated_at}:${row.api_hash}:${row.session_string}:${row.account_status}:${row.status_detail}:${row.first_name}:${row.username}:${row.premium}`;
     const cached = this.decryptedRowCache.get(row.phone);
     if (cached && cached.sig === sig) {
       return cached.record;
     }
 
     try {
+      const hasVaultSecret = isVaultEncrypted(row.api_hash) || isVaultEncrypted(row.session_string);
       if (
+        !hasVaultSecret &&
         this.keyMissingForEncryptedDb &&
         (isEncryptedSecret(row.api_hash) || isEncryptedSecret(row.session_string))
       ) {
@@ -290,8 +309,10 @@ class TeleManagerDatabase {
     try {
       for (const row of rows) {
         if (
-          (!row.api_hash || isEncryptedSecret(row.api_hash)) &&
-          (!row.session_string || isEncryptedSecret(row.session_string))
+          (!row.api_hash || isEncryptedSecret(row.api_hash) || isVaultEncrypted(row.api_hash)) &&
+          (!row.session_string ||
+            isEncryptedSecret(row.session_string) ||
+            isVaultEncrypted(row.session_string))
         ) {
           continue;
         }
@@ -491,9 +512,20 @@ class TeleManagerDatabase {
         updated_at REAL NOT NULL,
         PRIMARY KEY(source_id, dest_id, relation)
       );
+      CREATE TABLE IF NOT EXISTS downloads (
+        channel_id INTEGER NOT NULL,
+        msg_id INTEGER NOT NULL,
+        file_path TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        media_type TEXT NOT NULL DEFAULT 'doc',
+        status TEXT NOT NULL DEFAULT 'completed',
+        updated_at REAL NOT NULL,
+        PRIMARY KEY(channel_id, msg_id)
+      );
       CREATE INDEX IF NOT EXISTS idx_transfer_lookup ON transfer_history (source_id, dest_id, status);
       CREATE INDEX IF NOT EXISTS idx_transfer_method ON transfer_history (source_id, dest_id, method);
       CREATE INDEX IF NOT EXISTS idx_channel_links_source ON channel_links (source_id, relation);
+      CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads (channel_id, status);
     `);
 
     // Backwards-compatible column migrations matching Python Telethon suite
@@ -601,6 +633,22 @@ class TeleManagerDatabase {
       })
       .sort((a, b) => b._mtimeMs - a._mtimeMs || b.filename.localeCompare(a.filename))
       .map(({ filename, size_bytes, created_at }) => ({ filename, size_bytes, created_at }));
+  }
+
+  public verifyIntegrity(): { ok: boolean; detail: string } {
+    try {
+      const rows = this.db.prepare('PRAGMA integrity_check;').all() as Array<{
+        integrity_check: string;
+      }>;
+      const detail = rows.map((r) => r.integrity_check).join(' | ');
+      const ok = detail.trim().toLowerCase() === 'ok';
+      this.cachedIntegrity = ok ? 'ok' : detail;
+      return { ok, detail };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      this.cachedIntegrity = detail;
+      return { ok: false, detail };
+    }
   }
 
   public runIntegrityAndRepair(): { ok: boolean; detail: string } {
@@ -1782,6 +1830,181 @@ class TeleManagerDatabase {
       account_phone: string | null;
       source_fingerprint: string | null;
     }>;
+  }
+
+  // ---------------- DOWNLOAD ARCHIVE ----------------
+
+  public hasCompletedDownload(channelId: number, msgId: number): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS found FROM downloads
+         WHERE channel_id = ? AND msg_id = ? AND status = 'completed' LIMIT 1`
+      )
+      .get(channelId, msgId) as { found?: number } | undefined;
+    return Boolean(row?.found);
+  }
+
+  public listCompletedDownloadIds(channelId: number): Set<number> {
+    const rows = this.db
+      .prepare(
+        `SELECT msg_id FROM downloads
+         WHERE channel_id = ? AND status = 'completed'`
+      )
+      .all(channelId) as Array<{ msg_id: number }>;
+    return new Set(rows.map((r) => Number(r.msg_id)));
+  }
+
+  public upsertDownloadRecord(record: {
+    channel_id: number;
+    msg_id: number;
+    file_path: string;
+    size_bytes: number;
+    media_type: string;
+    status?: string;
+  }): void {
+    const now = Date.now() / 1000;
+    this.db
+      .prepare(
+        `INSERT INTO downloads (channel_id, msg_id, file_path, size_bytes, media_type, status, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(channel_id, msg_id) DO UPDATE SET
+           file_path = excluded.file_path,
+           size_bytes = excluded.size_bytes,
+           media_type = excluded.media_type,
+           status = excluded.status,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        record.channel_id,
+        record.msg_id,
+        record.file_path,
+        Math.max(0, Math.floor(record.size_bytes || 0)),
+        record.media_type || 'doc',
+        record.status || 'completed',
+        now
+      );
+  }
+
+  // ---------------- CREDENTIAL VAULT (enc:v1:) ----------------
+
+  public getVaultStatus(): {
+    total_accounts: number;
+    vault_encrypted: number;
+    keyfile_encrypted: number;
+    plaintext: number;
+  } {
+    const rows = this.db
+      .prepare('SELECT api_hash, session_string FROM accounts')
+      .all() as Array<{ api_hash: string; session_string: string }>;
+
+    let vaultEncrypted = 0;
+    let keyfileEncrypted = 0;
+    let plaintext = 0;
+
+    for (const r of rows) {
+      if (isVaultEncrypted(r.api_hash) || isVaultEncrypted(r.session_string)) {
+        vaultEncrypted++;
+      } else if (isEncryptedSecret(r.api_hash) || isEncryptedSecret(r.session_string)) {
+        keyfileEncrypted++;
+      } else {
+        plaintext++;
+      }
+    }
+
+    return {
+      total_accounts: rows.length,
+      vault_encrypted: vaultEncrypted,
+      keyfile_encrypted: keyfileEncrypted,
+      plaintext,
+    };
+  }
+
+  public encryptAccountsWithVault(passphrase: string): { encrypted: number; skipped: number } {
+    this.refreshDataKeyIfRestored();
+    const rows = this.db
+      .prepare('SELECT phone, api_hash, session_string FROM accounts')
+      .all() as Array<{ phone: string; api_hash: string; session_string: string }>;
+
+    let encrypted = 0;
+    let skipped = 0;
+
+    this.runInTransaction(() => {
+      const update = this.db.prepare(
+        'UPDATE accounts SET api_hash = ?, session_string = ?, updated_at = ? WHERE phone = ?'
+      );
+      const now = Date.now() / 1000;
+
+      for (const row of rows) {
+        if (isVaultEncrypted(row.api_hash) && (!row.session_string || isVaultEncrypted(row.session_string))) {
+          skipped++;
+          continue;
+        }
+        const plainHash = isVaultEncrypted(row.api_hash)
+          ? decryptVaultValue(row.api_hash, passphrase, 'api_hash')
+          : decryptSecret(row.api_hash, this.dataKey, 'api_hash');
+        const plainSession = isVaultEncrypted(row.session_string)
+          ? decryptVaultValue(row.session_string, passphrase, 'session_string')
+          : decryptSecret(row.session_string, this.dataKey, 'session_string');
+
+        update.run(
+          encryptVaultValue(plainHash, passphrase, 'api_hash'),
+          encryptVaultValue(plainSession, passphrase, 'session_string'),
+          now,
+          row.phone
+        );
+        encrypted++;
+      }
+    });
+
+    this.decryptedRowCache.clear();
+    this.flush();
+    return { encrypted, skipped };
+  }
+
+  public decryptAccountsFromVault(passphrase: string): { decrypted: number; skipped: number } {
+    this.refreshDataKeyIfRestored();
+    const rows = this.db
+      .prepare('SELECT phone, api_hash, session_string FROM accounts')
+      .all() as Array<{ phone: string; api_hash: string; session_string: string }>;
+
+    // Validate decryption of every vaulted row BEFORE mutating SQLite
+    const decoded: Array<{ phone: string; api_hash: string; session_string: string }> = [];
+    let skipped = 0;
+
+    for (const row of rows) {
+      if (!isVaultEncrypted(row.api_hash) && !isVaultEncrypted(row.session_string)) {
+        skipped++;
+        continue;
+      }
+      const plainHash = isVaultEncrypted(row.api_hash)
+        ? decryptVaultValue(row.api_hash, passphrase, 'api_hash')
+        : decryptSecret(row.api_hash, this.dataKey, 'api_hash');
+      const plainSession = isVaultEncrypted(row.session_string)
+        ? decryptVaultValue(row.session_string, passphrase, 'session_string')
+        : decryptSecret(row.session_string, this.dataKey, 'session_string');
+      decoded.push({ phone: row.phone, api_hash: plainHash, session_string: plainSession });
+    }
+
+    if (decoded.length > 0) {
+      this.runInTransaction(() => {
+        const update = this.db.prepare(
+          'UPDATE accounts SET api_hash = ?, session_string = ?, updated_at = ? WHERE phone = ?'
+        );
+        const now = Date.now() / 1000;
+        for (const item of decoded) {
+          update.run(
+            encryptSecret(item.api_hash, this.dataKey, 'api_hash'),
+            encryptSecret(item.session_string, this.dataKey, 'session_string'),
+            now,
+            item.phone
+          );
+        }
+      });
+      this.decryptedRowCache.clear();
+      this.flush();
+    }
+
+    return { decrypted: decoded.length, skipped };
   }
 }
 

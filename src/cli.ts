@@ -1,0 +1,627 @@
+#!/usr/bin/env tsx
+import 'dotenv/config';
+import * as p from '@clack/prompts';
+import { Command } from 'commander';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { registerAuditCommands } from './commands/audit/index.ts';
+import { registerAuthCommands } from './commands/auth/index.ts';
+import { registerBackupCommands } from './commands/backup/index.ts';
+import { registerCatalogCommands } from './commands/catalog/index.ts';
+import { registerChannelCommands } from './commands/channel/index.ts';
+import { registerDownloadCommands } from './commands/download/index.ts';
+import { registerExportCommands } from './commands/export/index.ts';
+import { registerRebrandCommands } from './commands/rebrand/index.ts';
+import { registerWatchCommands } from './commands/watch/index.ts';
+import { loadMirrorGramConfig } from './core/config.ts';
+import {
+  CliCancelledError,
+  CliExitError,
+  createColorizer,
+  emitJson,
+  resolveGlobalOptions,
+  writeLog,
+} from './core/output.ts';
+import { runWindowsStartupSelfInstallCheck } from './core/self_install.ts';
+import {
+  checkForCachedUpdate,
+  compareSemver,
+  readUpdateCache,
+  runSelfUpdate,
+  UPDATE_CACHE_TTL_MS,
+} from './core/updater.ts';
+
+interface CommandDomain {
+  name: string;
+  description: string;
+  implemented: boolean;
+}
+
+export const ALL_DOMAINS: readonly CommandDomain[] = [
+  { name: 'auth', description: 'Manage Telegram accounts, encrypted vault, sessions, and login health', implemented: true },
+  { name: 'channel', description: 'Discover, import, create, audit, and repair channels', implemented: true },
+  { name: 'backup', description: 'Run adaptive forwarding, protected relay, Forum Topics, and catch-up sync', implemented: true },
+  { name: 'download', description: 'Download Telegram media with parallel DC workers, filters & templates', implemented: true },
+  { name: 'catalog', description: 'Build visual PDF catalogs, photo books, and image list channels', implemented: true },
+  { name: 'rebrand', description: 'Configure entity-safe caption rebranding and video covers', implemented: true },
+  { name: 'export', description: 'Export chat history (JSON/NDJSON/MD/HTML), media, and member lists', implemented: true },
+  { name: 'watch', description: 'Watch source channels and mirror incoming posts live in real time', implemented: true },
+  { name: 'audit', description: 'Verify SQLite DB integrity, snapshots, and redacted logs', implemented: true },
+];
+
+const INTERACTIVE_DOMAINS: readonly CommandDomain[] = ALL_DOMAINS;
+
+function readPackageVersion(): string {
+  try {
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const pkgPath = path.resolve(currentDir, '..', 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return pkg.version || '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+}
+
+function shouldUseColorFromArgv(argv: string[]): boolean {
+  if (argv.includes('--no-color')) return false;
+  if (process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== '') return false;
+  return Boolean(process.stdout.isTTY);
+}
+
+function formatBanner(version: string, useColor: boolean): string {
+  const c = createColorizer(useColor);
+  return [
+    `${c.bold(c.cyan('MirrorGram CLI'))} ${c.dim(`v${version}`)}`,
+    c.dim('Standalone Telegram archiver, live mirror daemon, protected relay, exporter & media downloader'),
+  ].join('\n');
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function parsePreviewServerArgs(argv: string[]): { port: number; host: string } | null {
+  let port: number | null = null;
+  let host = '127.0.0.1';
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--port' && i + 1 < argv.length) {
+      const parsed = Number(argv[++i]);
+      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+        port = parsed;
+      }
+    } else if (arg.startsWith('--port=')) {
+      const parsed = Number(arg.slice('--port='.length));
+      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+        port = parsed;
+      }
+    } else if (arg === '--host' && i + 1 < argv.length) {
+      host = String(argv[++i] || '127.0.0.1').trim() || '127.0.0.1';
+    } else if (arg.startsWith('--host=')) {
+      host = arg.slice('--host='.length).trim() || '127.0.0.1';
+    }
+  }
+
+  if (port === null && process.env.npm_config_port) {
+    const firstNum = Number(argv[0]);
+    if (Number.isInteger(firstNum) && firstNum > 0 && firstNum <= 65535) {
+      port = firstNum;
+      if (argv[1] && !argv[1].startsWith('-')) {
+        host = argv[1].trim() || '127.0.0.1';
+      }
+    } else {
+      const envPort = Number(process.env.npm_config_port);
+      if (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535) {
+        port = envPort;
+      }
+    }
+  }
+
+  if (
+    port === null &&
+    argv.length === 0 &&
+    process.env.npm_lifecycle_event === 'dev' &&
+    !process.stdout.isTTY &&
+    /\.run\.app$/i.test(String(process.env.APP_URL || '').replace(/^https?:\/\//, '').split('/')[0])
+  ) {
+    return { port: 3000, host: '0.0.0.0' };
+  }
+
+  if (port === null) return null;
+  return { port, host };
+}
+
+function startCliPreviewServer(version: string, port: number, host: string): void {
+  const config = loadMirrorGramConfig();
+  const domainRows = ALL_DOMAINS.map(
+    (d) =>
+      `<tr><td class="cmd">${escapeHtml(d.name)}</td><td class="badge">${
+        d.implemented ? 'ready' : 'planned'
+      }</td><td class="desc">${escapeHtml(d.description)}</td></tr>`
+  ).join('');
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MirrorGram CLI v${escapeHtml(version)}</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #0b0f14;
+      color: #e6edf3;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+    main {
+      width: min(860px, 100%);
+      background: #111821;
+      border: 1px solid #243242;
+      border-radius: 12px;
+      padding: 28px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+    }
+    h1 { margin: 0 0 6px; font-size: 20px; color: #56d4ff; }
+    .sub { margin: 0 0 20px; color: #8b9bb0; font-size: 13px; line-height: 1.5; }
+    .box {
+      background: #0b0f14;
+      border: 1px solid #1e2a38;
+      border-radius: 8px;
+      padding: 14px 16px;
+      margin-bottom: 18px;
+      font-size: 13px;
+      line-height: 1.65;
+    }
+    .prompt { color: #56d4ff; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    td { padding: 7px 0; border-bottom: 1px solid #1b2532; vertical-align: top; }
+    tr:last-child td { border-bottom: 0; }
+    .cmd { width: 110px; color: #7ee787; font-weight: 600; }
+    .badge { width: 84px; color: #56d4ff; font-size: 12px; }
+    .desc { color: #c9d6e3; }
+    .meta { margin-top: 18px; font-size: 12px; color: #7b8ca0; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>MirrorGram CLI v${escapeHtml(version)}</h1>
+    <p class="sub">All 9 CLI domains ready — auth vault, channels, adaptive backup + Forum Topics, parallel swarm downloader, catalogs, rebrand, universal exporter, live watch daemon, audit &amp; in-place self-updater.</p>
+    <div class="box">
+      <div><span class="prompt">$</span> mirrorgram auth login | status | logout | vault</div>
+      <div><span class="prompt">$</span> mirrorgram channel list | import | create | permissions | repair</div>
+      <div><span class="prompt">$</span> mirrorgram backup run [--topic &lt;id&gt;] | sync | audit</div>
+      <div><span class="prompt">$</span> mirrorgram watch [-s &lt;src&gt; -d &lt;dest&gt;] [--topic &lt;id&gt;] [--rebrand]</div>
+      <div><span class="prompt">$</span> mirrorgram download [-s &lt;channel&gt; | -u &lt;t.me_link&gt;] [--types video,doc] [--threads 4]</div>
+      <div><span class="prompt">$</span> mirrorgram export [-s &lt;channel&gt;] [--format json|ndjson|md|html] [--with-media] [--members]</div>
+      <div><span class="prompt">$</span> mirrorgram catalog pdf | list-channel</div>
+      <div><span class="prompt">$</span> mirrorgram rebrand config | toggle | preview</div>
+      <div><span class="prompt">$</span> mirrorgram audit db | logs &nbsp;&nbsp;|&nbsp;&nbsp; mirrorgram -U / update --check</div>
+    </div>
+    <table>${domainRows}</table>
+    <div class="meta">Workspace: ${escapeHtml(config.dataDir)}</div>
+  </main>
+</body>
+</html>`;
+
+  const server = http.createServer((req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.url === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end('{"ok":true}');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+
+  server.listen(port, host, () => {
+    console.log(formatBanner(version, shouldUseColorFromArgv([])));
+    console.log(`CLI preview reference listening on http://${host}:${port}`);
+  });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+async function handleSelfUpdateCommand(
+  cmd: Command,
+  version: string,
+  opts: { check?: boolean; force?: boolean } = {}
+): Promise<void> {
+  const globalOpts = resolveGlobalOptions(cmd);
+  const c = createColorizer(globalOpts.color);
+
+  const result = await runSelfUpdate({
+    currentVersion: version,
+    checkOnly: Boolean(opts.check),
+    dryRun: globalOpts.dryRun,
+    force: Boolean(opts.force),
+  });
+
+  if (globalOpts.json) {
+    emitJson(result);
+    return;
+  }
+
+  writeLog(
+    globalOpts,
+    result.updated ? 'success' : 'info',
+    result.updated
+      ? c.green(result.message)
+      : result.update_available
+        ? c.cyan(result.message)
+        : result.message
+  );
+  if (result.release_url && !result.updated) {
+    writeLog(globalOpts, 'info', `Release page: ${c.dim(result.release_url)}`);
+  }
+}
+
+export function createCliProgram(argv: string[] = process.argv): Command {
+  const version = readPackageVersion();
+  const useColor = shouldUseColorFromArgv(argv);
+  const c = createColorizer(useColor);
+  const program = new Command();
+
+  program
+    .name('mirrorgram')
+    .description(
+      'Fast, zero-bloat Telegram CLI for archiving, live mirroring, protected-channel relaying, rebranding, exporting, and media downloading.'
+    )
+    .version(version, '-v, --version', 'Display MirrorGram CLI version')
+    .option('-U, --update', 'Check for and install the latest MirrorGram CLI release in-place')
+    .option('--dry-run', 'Simulate operations without mutating Telegram or SQLite')
+    .option('--json', 'Emit structured JSON to stdout and route logs/progress to stderr')
+    .option('-y, --yes', 'Skip interactive confirmation prompts (for scripts/cron)')
+    .option('--no-color', 'Disable ANSI colors (auto-disabled when stdout is not a TTY)')
+    .option('-c, --config <path>', 'Path to a mirrorgram.conf configuration file')
+    .option('--ignore-config', 'Ignore local and global MirrorGram config files')
+    .addHelpText('beforeAll', `\n${formatBanner(version, useColor)}\n`)
+    .addHelpText(
+      'after',
+      `\n${c.dim('Run')} ${c.cyan('mirrorgram <domain> --help')} ${c.dim('for domain subcommands and options.')}\n`
+    )
+    .action(async (opts: { update?: boolean }, cmd: Command) => {
+      if (opts.update) {
+        await handleSelfUpdateCommand(cmd, version);
+        return;
+      }
+      cmd.outputHelp();
+    });
+
+  // All 9 core domains wired and ready
+  registerAuthCommands(program);
+  registerChannelCommands(program);
+  registerBackupCommands(program);
+  registerDownloadCommands(program);
+  registerCatalogCommands(program);
+  registerRebrandCommands(program);
+  registerExportCommands(program);
+  registerWatchCommands(program);
+  registerAuditCommands(program);
+
+  // In-place self-updater command (`mirrorgram update [--check] [--force]`)
+  program
+    .command('update')
+    .description('Check GitHub Releases and self-update the MirrorGram CLI binary in-place')
+    .option('--check', 'Only check if a newer release is available without modifying the binary')
+    .option('--force', 'Reinstall the latest release even if already on the same version')
+    .action(async (opts: { check?: boolean; force?: boolean }, cmd: Command) => {
+      await handleSelfUpdateCommand(cmd, version, opts);
+    });
+
+  return program;
+}
+
+export function buildLauncherDomainOptions(
+  version: string,
+  updateNotice: { update_available: boolean; latest_version: string } | null
+): Array<{ value: string; label: string; hint: string }> {
+  const topUpdateOption = updateNotice?.update_available
+    ? [
+        {
+          value: '__self_update__',
+          label: `Update MirrorGram (v${version} -> v${updateNotice.latest_version})`,
+          hint: 'Download, verify SHA-256 & update in-place',
+        },
+      ]
+    : [];
+
+  return [
+    ...topUpdateOption,
+    ...INTERACTIVE_DOMAINS.map((d) => ({
+      value: d.name,
+      label: d.name.padEnd(10),
+      hint: d.description,
+    })),
+    {
+      value: '__update__',
+      label: 'update'.padEnd(10),
+      hint: 'Check for latest MirrorGram CLI release',
+    },
+    { value: '__exit__', label: 'Exit', hint: 'Close MirrorGram CLI' },
+  ];
+}
+
+async function runInteractiveLauncher(version: string): Promise<void> {
+  const useColor = shouldUseColorFromArgv([]);
+  const c = createColorizer(useColor);
+
+  p.intro(c.bgCyanBlack(` MirrorGram CLI v${version} `));
+
+  let updateNotice = await checkForCachedUpdate({ currentVersion: version }).catch(() => null);
+  if (updateNotice?.update_available) {
+    p.log.info(
+      c.yellow(
+        `Update available: v${updateNotice.latest_version} -> run "mirrorgram -U" to update`
+      )
+    );
+  }
+
+  while (true) {
+    const selectedDomain = await p.select({
+      message: 'Select a command domain:',
+      options: buildLauncherDomainOptions(version, updateNotice),
+    });
+
+    if (p.isCancel(selectedDomain) || selectedDomain === '__exit__') {
+      p.outro(c.dim('Goodbye.'));
+      return;
+    }
+
+    let subArgs: string[] | null = null;
+
+    if (selectedDomain === '__self_update__') {
+      subArgs = ['-U'];
+      updateNotice = null;
+    } else if (selectedDomain === '__update__') {
+      subArgs = ['update', '--check'];
+    } else if (selectedDomain === 'auth') {
+      const sub = await p.select({
+        message: 'Choose an auth command:',
+        options: [
+          { value: 'status', label: 'status', hint: 'Probe all saved Telegram accounts' },
+          { value: 'login', label: 'login', hint: 'Sign in with phone OTP + 2FA' },
+          { value: 'logout', label: 'logout', hint: 'Sign out and remove an account' },
+          { value: 'vault', label: 'vault', hint: 'Inspect or encrypt/decrypt credential vault' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = sub === 'vault' ? ['auth', 'vault', '--status'] : ['auth', String(sub)];
+    } else if (selectedDomain === 'channel') {
+      const sub = await p.select({
+        message: 'Choose a channel command:',
+        options: [
+          { value: 'list', label: 'list', hint: 'List saved channels, roles, and progress' },
+          { value: 'import', label: 'import', hint: 'Import Telegram dialogs or register manually' },
+          { value: 'create', label: 'create', hint: 'Auto-create backup channels & promote Co-Admins' },
+          { value: 'permissions', label: 'permissions', hint: 'Audit Account × Channel permission matrix' },
+          { value: 'repair', label: 'repair', hint: 'Repair channel entities or toggle SOURCE/DEST role' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = ['channel', String(sub)];
+    } else if (selectedDomain === 'backup') {
+      const sub = await p.select({
+        message: 'Choose a backup command:',
+        options: [
+          { value: 'run', label: 'run', hint: 'Run adaptive native forward + protected relay' },
+          { value: 'sync', label: 'sync', hint: 'Catch-up sync completed destination channels' },
+          { value: 'audit', label: 'audit', hint: 'Verify cursors and resolve uncertain transfers' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = ['backup', String(sub)];
+    } else if (selectedDomain === 'download') {
+      const sub = await p.select({
+        message: 'Choose a download mode:',
+        options: [
+          { value: 'run', label: 'download', hint: 'Interactive channel, media filter & template wizard' },
+          { value: 'dry-run', label: 'download --dry-run', hint: 'Preview matching files and total size without downloading' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = sub === 'dry-run' ? ['download', 'run', '--dry-run'] : ['download', 'run'];
+    } else if (selectedDomain === 'catalog') {
+      const sub = await p.select({
+        message: 'Choose a catalog command:',
+        options: [
+          { value: 'pdf', label: 'pdf', hint: 'Build A4 Pure Photo Book or Annotated Catalog PDF' },
+          { value: 'list-channel', label: 'list-channel', hint: 'Build or update an Image List Channel' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = ['catalog', String(sub)];
+    } else if (selectedDomain === 'rebrand') {
+      const sub = await p.select({
+        message: 'Choose a rebrand command:',
+        options: [
+          { value: 'config', label: 'config', hint: 'Edit swap rules, footer, and video cover' },
+          { value: 'toggle', label: 'toggle', hint: 'Enable/disable rebrand engine or cover mode' },
+          { value: 'preview', label: 'preview', hint: 'Test HTML caption rewriting & 1,024-char limit' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = ['rebrand', String(sub)];
+    } else if (selectedDomain === 'export') {
+      const sub = await p.select({
+        message: 'Choose an export command:',
+        options: [
+          { value: 'html', label: 'export --format html', hint: 'Export self-contained dark-mode HTML viewer' },
+          { value: 'json', label: 'export --format json', hint: 'Export structured JSON archive + SHA-256 hashes' },
+          { value: 'md', label: 'export --format md', hint: 'Export chronological Markdown transcript' },
+          { value: 'members', label: 'export members', hint: 'Export accessible group/channel member list' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs =
+        sub === 'members' ? ['export', 'members'] : ['export', 'run', '--format', String(sub)];
+    } else if (selectedDomain === 'watch') {
+      const sub = await p.select({
+        message: 'Choose a watch mode:',
+        options: [
+          { value: 'start', label: 'watch start', hint: 'Start real-time live mirror daemon' },
+          { value: 'dry-run', label: 'watch --dry-run', hint: 'Validate source/destination watch config' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = sub === 'dry-run' ? ['watch', 'start', '--dry-run'] : ['watch', 'start'];
+    } else if (selectedDomain === 'audit') {
+      const sub = await p.select({
+        message: 'Choose an audit command:',
+        options: [
+          { value: 'db:--verify', label: 'db --verify', hint: 'Run SQLite PRAGMA integrity_check & stats' },
+          { value: 'db:--backup', label: 'db --backup', hint: 'Create a safety snapshot in db_backups/' },
+          { value: 'db:--recover', label: 'db --recover', hint: 'Snapshot and run REINDEX + VACUUM recovery' },
+          { value: 'logs', label: 'logs', hint: 'Inspect recent redacted diagnostic logs' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      const [subName, subFlag] = String(sub).split(':');
+      subArgs = subFlag ? ['audit', subName, subFlag] : ['audit', subName];
+    } else {
+      subArgs = [String(selectedDomain)];
+    }
+
+    if (subArgs) {
+      const program = createCliProgram(['node', 'mirrorgram', ...subArgs]);
+      try {
+        await program.parseAsync(['node', 'mirrorgram', ...subArgs]);
+      } catch (err) {
+        if (err instanceof CliCancelledError) {
+          p.log.warn(err.message);
+        } else {
+          p.log.error(err instanceof Error ? err.message : String(err));
+        }
+      }
+    }
+  }
+}
+
+function emitCachedInteractiveUpdateNotice(version: string, userArgs: string[]): void {
+  if (!process.stdout.isTTY || !process.stderr.isTTY) return;
+  const silentFlags = new Set(['--json', '-y', '--yes', '-U', '--update', '-v', '--version', '-h', '--help', 'update']);
+  if (userArgs.some((arg) => silentFlags.has(arg))) return;
+
+  const cached = readUpdateCache();
+  if (!cached) return;
+  if (Date.now() - cached.checked_at > UPDATE_CACHE_TTL_MS) return;
+
+  try {
+    if (compareSemver(version, cached.latest_version) < 0) {
+      const c = createColorizer(shouldUseColorFromArgv(['node', 'mirrorgram', ...userArgs]));
+      process.stderr.write(
+        `${c.yellow(`Update available: v${cached.latest_version} -> run "mirrorgram -U" to update`)}\n`
+      );
+    }
+  } catch {
+    // Ignore invalid semver in cache
+  }
+}
+
+export async function runCli(argv: string[] = process.argv): Promise<void> {
+  const version = readPackageVersion();
+  const userArgs = argv.slice(2);
+
+  const previewArgs = parsePreviewServerArgs(userArgs);
+  if (previewArgs) {
+    startCliPreviewServer(version, previewArgs.port, previewArgs.host);
+    return;
+  }
+
+  await runWindowsStartupSelfInstallCheck(userArgs);
+
+  if (userArgs.length === 0) {
+    if (process.stdin.isTTY && process.stdout.isTTY) {
+      await runInteractiveLauncher(version);
+      return;
+    }
+    const config = loadMirrorGramConfig();
+    const useColor = shouldUseColorFromArgv(argv);
+    const c = createColorizer(useColor);
+    const domainList = ALL_DOMAINS.map(
+      (d) => `  ${c.cyan(d.name.padEnd(10))} ${c.dim(d.description)}`
+    ).join('\n');
+    process.stdout.write(
+      [
+        formatBanner(version, useColor),
+        '',
+        domainList,
+        '',
+        `Workspace: ${config.dataDir}`,
+        'Run `mirrorgram --help` for full CLI usage.',
+        '',
+      ].join('\n')
+    );
+    return;
+  }
+
+  emitCachedInteractiveUpdateNotice(version, userArgs);
+
+  const program = createCliProgram(argv);
+  await program.parseAsync(argv);
+}
+
+function isDirectExecution(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectExecution()) {
+  runCli(process.argv).catch((err) => {
+    const wantsJson = process.argv.includes('--json');
+    const useColor = shouldUseColorFromArgv(process.argv);
+    const c = createColorizer(useColor && !wantsJson);
+
+    if (err instanceof CliCancelledError) {
+      if (wantsJson) {
+        emitJson({ ok: false, cancelled: true, error: err.message });
+      } else {
+        process.stderr.write(`${c.yellow('Cancelled:')} ${err.message}\n`);
+      }
+      process.exit(0);
+    }
+
+    const message = err instanceof Error ? err.message : String(err);
+    const code = err instanceof CliExitError ? err.exitCode : 1;
+    if (wantsJson) {
+      emitJson({ ok: false, error: message, exit_code: code });
+    } else {
+      process.stderr.write(`${c.red('Error:')} ${message}\n`);
+    }
+    process.exit(code);
+  });
+}

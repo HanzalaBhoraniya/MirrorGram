@@ -43,6 +43,78 @@ export function isLoopbackHostHeader(hostHeader: string | undefined): boolean {
   }
 }
 
+function normalizeHostForProtocol(rawHost: string, protocol: string): string {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed) return '';
+  try {
+    return new URL(`${protocol}//${trimmed}`).host.toLowerCase();
+  } catch {
+    return trimmed;
+  }
+}
+
+/**
+ * Verifies that a browser Origin/Referer header matches the target Host,
+ * or (behind a trusted reverse proxy) X-Forwarded-Host / APP_URL.
+ */
+export function isSameHostOrigin(
+  originHeader: string | undefined,
+  hostHeader: string | string[] | undefined,
+  options?: {
+    forwardedHostHeader?: string | string[] | undefined;
+    appUrl?: string | undefined;
+    trustProxy?: boolean;
+  }
+): boolean {
+  if (!originHeader) return true;
+  let originUrl: URL;
+  try {
+    originUrl = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') {
+    return false;
+  }
+  const originHost = originUrl.host.toLowerCase();
+
+  const collectHosts = (value: string | string[] | undefined): string[] => {
+    if (!value) return [];
+    const raw = Array.isArray(value) ? value.join(',') : value;
+    return raw
+      .split(',')
+      .map((entry) => normalizeHostForProtocol(entry, originUrl.protocol))
+      .filter(Boolean);
+  };
+
+  const expectedHosts = new Set<string>(collectHosts(hostHeader));
+
+  const shouldTrustForwardedHost =
+    options?.trustProxy !== undefined ? options.trustProxy : Boolean(options?.forwardedHostHeader);
+  if (shouldTrustForwardedHost) {
+    for (const host of collectHosts(options?.forwardedHostHeader)) {
+      expectedHosts.add(host);
+    }
+  }
+
+  const rawAppUrl = String(options?.appUrl || '').trim();
+  if (rawAppUrl && /^https?:\/\//i.test(rawAppUrl)) {
+    try {
+      const appUrlHost = new URL(rawAppUrl).host.toLowerCase();
+      if (appUrlHost) {
+        expectedHosts.add(appUrlHost);
+      }
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+
+  if (expectedHosts.size === 0) {
+    return false;
+  }
+  return expectedHosts.has(originHost);
+}
+
 /**
  * Loopback is always the default. APP_URL is deliberately not treated as a reason
  * to expose the credential-bearing API on every network interface.
@@ -286,7 +358,11 @@ export function createSecurityMiddleware(
         "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
       );
     }
-    if (/^\/api(?:\/|$)/i.test(req.path) || /^\/auth(?:\/|$)/i.test(req.path)) {
+    if (
+      /^\/api(?:\/|$)/i.test(req.path) ||
+      /^\/auth(?:\/|$)/i.test(req.path) ||
+      /^\/healthz\/?$/i.test(req.path)
+    ) {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Pragma', 'no-cache');
     }
@@ -297,6 +373,11 @@ export function createSecurityMiddleware(
     }
 
     const requestPath = req.path.toLowerCase();
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && /^\/healthz\/?$/.test(requestPath)) {
+      next();
+      return;
+    }
 
     if (config.authRequired && !hasValidAuthHeaders(req.headers, config.token)) {
       if (/^\/auth\/(?:login|logout)\/?$/.test(requestPath)) {

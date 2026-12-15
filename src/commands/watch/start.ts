@@ -1,0 +1,488 @@
+import * as p from '@clack/prompts';
+import type { Command } from 'commander';
+import fs from 'fs';
+import path from 'path';
+import { Api, type TelegramClient } from 'telegram';
+import { NewMessage, type NewMessageEvent } from 'telegram/events/index.js';
+import { runBackupJob } from '../../../server/backupEngine.ts';
+import type { RawChannelRecord } from '../../../server/db.ts';
+import {
+  isJpegBuffer,
+  isWithinThumbnailLimit,
+  MAX_THUMBNAIL_BYTES,
+} from '../../../server/imageValidation.ts';
+import { jobManager } from '../../../server/jobManager.ts';
+import { findWorkingAccountForChannel } from '../../../server/telegramClient.ts';
+import { db, initializeCoreStorage } from '../../core/db.ts';
+import {
+  attachFilterOptions,
+  compileMessageFilter,
+  extractFilterableFromTelegramMessage,
+  matchesMessageFilter,
+  serializeFilterSummary,
+  type CompiledMessageFilter,
+  type FilterCliOptions,
+  type FilterableMessage,
+} from '../../core/filters.ts';
+import {
+  CliCancelledError,
+  CliExitError,
+  canPromptInteractively,
+  createColorizer,
+  emitJson,
+  resolveGlobalOptions,
+  writeLog,
+} from '../../core/output.ts';
+import { resolveOrPromptSavedChannel } from '../../core/resolver.ts';
+import { parseTopicId } from '../backup/run.ts';
+
+export interface WatchCmdOptions extends FilterCliOptions {
+  source?: string;
+  dest?: string;
+  topic?: string;
+  relayOnly?: boolean;
+  rebrand?: boolean;
+  cover?: string;
+  syncList?: boolean;
+  offline?: boolean;
+}
+
+export interface WatchRouteDecision {
+  accepted: boolean;
+  reason: string;
+  msgId: number;
+  topicId: number | null;
+  mode: 'whole_channel_relay' | 'adaptive_native_forward';
+  rebrand: boolean;
+  syncList: boolean;
+}
+
+/**
+ * Pure helper evaluating whether an incoming message passes the watch filter
+ * and which routing options apply (used by live handler and unit tests).
+ */
+export function evaluateWatchIncomingMessage(
+  item: FilterableMessage,
+  filter: CompiledMessageFilter,
+  options: {
+    topicId?: number;
+    relayOnly?: boolean;
+    rebrand?: boolean;
+    syncList?: boolean;
+  } = {}
+): WatchRouteDecision {
+  const accepted = matchesMessageFilter(item, filter);
+  return {
+    accepted,
+    reason: accepted ? 'matched' : 'filtered_out',
+    msgId: item.id,
+    topicId: options.topicId ?? null,
+    mode: options.relayOnly ? 'whole_channel_relay' : 'adaptive_native_forward',
+    rebrand: Boolean(options.rebrand),
+    syncList: Boolean(options.syncList),
+  };
+}
+
+export function attachWatchOptions(cmd: Command): Command {
+  cmd
+    .option('-s, --source <channel>', 'Source channel to watch (ID, @username, t.me link, or fuzzy title)')
+    .option('-d, --dest <channel>', 'Destination channel (ID, @username, t.me link, or fuzzy title)')
+    .option('--topic <topic_id>', 'Route mirrored posts into a specific Supergroup Forum Topic ID')
+    .option('--relay-only', 'Force download/re-upload relay mode instead of native forwarding')
+    .option('--rebrand', 'Enable entity-safe caption rebranding for mirrored posts')
+    .option('--cover <path>', 'Path to a custom JPEG video cover image for mirrored videos')
+    .option('--sync-list', 'Update the linked <Dest> list catalog channel after each mirrored post')
+    .option('--offline', 'Validate configuration and exit immediately when combined with --dry-run');
+
+  return attachFilterOptions(cmd);
+}
+
+export async function executeWatchAction(
+  rawCmdOpts: WatchCmdOptions,
+  command: Command
+): Promise<void> {
+  const parentOpts =
+    command.parent && command.parent.name() === 'watch'
+      ? command.parent.opts<WatchCmdOptions>()
+      : {};
+  const cmdOpts: WatchCmdOptions = { ...parentOpts, ...rawCmdOpts };
+  const globalOpts = resolveGlobalOptions(command);
+  const c = createColorizer(globalOpts.color);
+  const interactive = canPromptInteractively(globalOpts);
+
+  const filter = compileMessageFilter(cmdOpts);
+
+  let topicId: number | undefined;
+  if (cmdOpts.topic !== undefined) {
+    topicId = parseTopicId(cmdOpts.topic);
+  }
+
+  let coverPathOverride: string | undefined;
+  if (cmdOpts.cover) {
+    const resolvedCover = path.resolve(cmdOpts.cover);
+    if (!fs.existsSync(resolvedCover) || !fs.statSync(resolvedCover).isFile()) {
+      throw new CliExitError(`Cover image not found: ${resolvedCover}`, 2);
+    }
+    const buf = fs.readFileSync(resolvedCover);
+    if (!isJpegBuffer(buf)) {
+      throw new CliExitError('Custom video cover must be a valid JPEG (.jpg) image.', 2);
+    }
+    if (!isWithinThumbnailLimit(buf.length)) {
+      throw new CliExitError(
+        `Cover image exceeds ${Math.floor(MAX_THUMBNAIL_BYTES / 1024)} KB limit for Telegram video covers.`,
+        2
+      );
+    }
+    coverPathOverride = resolvedCover;
+  }
+
+  await initializeCoreStorage();
+
+  const { channel: sourceDto } = await resolveOrPromptSavedChannel(cmdOpts.source, {
+    message: 'Select a SOURCE channel to watch live:',
+    role: 'source',
+    globalOpts,
+  });
+  const sourceRecord = db.getChannel(Number(sourceDto.channel_id), 'source');
+  if (!sourceRecord) {
+    throw new CliExitError(`Source channel ${sourceDto.channel_id} could not be loaded.`);
+  }
+
+  const { channel: destDto } = await resolveOrPromptSavedChannel(cmdOpts.dest, {
+    message: 'Select a DESTINATION channel for live mirroring:',
+    role: 'destination',
+    globalOpts,
+  });
+  const destRecord = db.getChannel(Number(destDto.channel_id), 'destination');
+  if (!destRecord) {
+    throw new CliExitError(`Destination channel ${destDto.channel_id} could not be loaded.`);
+  }
+
+  if (sourceRecord.channel_id === destRecord.channel_id) {
+    throw new CliExitError('Source and destination channels must be different.', 2);
+  }
+
+  if (!globalOpts.yes && !globalOpts.dryRun && interactive && (!cmdOpts.source || !cmdOpts.dest)) {
+    const modeLabel = cmdOpts.relayOnly
+      ? 'Whole-Channel Relay (--relay-only)'
+      : 'Adaptive Native Forward + Protected Wall Relay';
+    const confirmed = await p.confirm({
+      message: `Start live watch daemon "${sourceRecord.title}" → "${destRecord.title}"${
+        topicId ? ` (Topic #${topicId})` : ''
+      } using ${modeLabel}?`,
+      initialValue: true,
+    });
+    if (p.isCancel(confirmed) || !confirmed) {
+      throw new CliCancelledError('Watch daemon cancelled.');
+    }
+  }
+
+  const progress = db.loadProgress(sourceRecord.channel_id, destRecord.channel_id);
+  const mode = cmdOpts.relayOnly ? 'whole_channel_relay' : 'adaptive_native_forward';
+
+  if (globalOpts.dryRun) {
+    const payload = {
+      ok: true,
+      dry_run: true,
+      daemon: 'watch',
+      source_id: String(sourceRecord.channel_id),
+      source_title: sourceRecord.title,
+      dest_id: String(destRecord.channel_id),
+      dest_title: destRecord.title,
+      topic_id: topicId ?? null,
+      mode,
+      rebrand: Boolean(cmdOpts.rebrand),
+      cover_override: coverPathOverride || null,
+      sync_list: Boolean(cmdOpts.syncList),
+      filter: serializeFilterSummary(filter),
+      current_cursor: progress.cursor,
+      already_done: progress.done.size,
+      reconnect_interval_ms: 15000,
+    };
+
+    if (globalOpts.json) {
+      emitJson(payload);
+    } else {
+      writeLog(
+        globalOpts,
+        'info',
+        `[dry-run] Live watch plan: ${c.bold(sourceRecord.title)} → ${c.bold(destRecord.title)}${
+          topicId ? ` | topic: ${c.cyan(`#${topicId}`)}` : ''
+        } | mode: ${c.cyan(mode)}`
+      );
+      writeLog(
+        globalOpts,
+        'info',
+        `[dry-run] Rebrand: ${cmdOpts.rebrand ? 'on' : 'default'} | Sync list: ${
+          cmdOpts.syncList ? 'on' : 'off'
+        } | Filter active: ${filter.isActive ? 'yes' : 'no'} | Cursor: #${progress.cursor}`
+      );
+    }
+    return;
+  }
+
+  const activeAccounts = db
+    .listAccountsRaw()
+    .filter((a) => a.account_status !== 'logged_out' && !a.decryption_error);
+
+  if (activeAccounts.length === 0) {
+    throw new CliExitError(
+      'No active Telegram accounts found. Sign in first with `mirrorgram auth login`.'
+    );
+  }
+
+  const pool = new Map<string, TelegramClient>();
+  const abortController = new AbortController();
+
+  let mirroredCount = 0;
+  let filteredOutCount = 0;
+  let errorCount = 0;
+  let reconnectCount = 0;
+  let lastMirroredId = progress.cursor;
+
+  const seenIds = new Set<number>();
+  const pendingAlbums = new Map<
+    string,
+    { ids: number[]; timer: ReturnType<typeof setTimeout> }
+  >();
+  let queue: Promise<void> = Promise.resolve();
+
+  let resolveShutdown: (() => void) | null = null;
+  const shutdownPromise = new Promise<void>((resolve) => {
+    resolveShutdown = resolve;
+  });
+
+  let shuttingDown = false;
+  const triggerShutdown = (sigName: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    writeLog(
+      globalOpts,
+      'warn',
+      `Received ${sigName} — flushing SQLite cursors and stopping live watch daemon cleanly...`
+    );
+    abortController.abort();
+    for (const pending of pendingAlbums.values()) {
+      clearTimeout(pending.timer);
+    }
+    pendingAlbums.clear();
+    resolveShutdown?.();
+  };
+
+  const onSigInt = () => triggerShutdown('SIGINT');
+  const onSigTerm = () => triggerShutdown('SIGTERM');
+  process.on('SIGINT', onSigInt);
+  process.on('SIGTERM', onSigTerm);
+
+  let lastLogCount = jobManager.getState().logs.length;
+  const unsubLogs = jobManager.subscribe((state) => {
+    if (state.logs.length > lastLogCount) {
+      for (const entry of state.logs.slice(lastLogCount)) {
+        writeLog(globalOpts, entry.level, entry.message);
+      }
+      lastLogCount = state.logs.length;
+    }
+  });
+
+  let reconnectTimer: ReturnType<typeof setInterval> | null = null;
+  let readerClient: TelegramClient | null = null;
+  let eventHandler: ((event: NewMessageEvent) => void) | null = null;
+  let eventBuilder: NewMessage | null = null;
+
+  const enqueueMirrorRange = (startId: number, endId: number, sourceRec: RawChannelRecord) => {
+    queue = queue
+      .then(async () => {
+        if (abortController.signal.aborted) return;
+        writeLog(
+          globalOpts,
+          'info',
+          `Mirroring live post ${startId === endId ? `#${startId}` : `#${startId}–#${endId}`} → ${c.bold(
+            destRecord.title
+          )}${topicId ? ` (Topic #${topicId})` : ''}...`
+        );
+        try {
+          await runBackupJob({
+            sourceId: sourceRec.channel_id,
+            destId: destRecord.channel_id,
+            sourceChannel: sourceRec,
+            destChannel: destRecord,
+            signal: abortController.signal,
+            range: { start: startId, end: endId },
+            topicId,
+            relayOnly: Boolean(cmdOpts.relayOnly),
+            rebrandOverride: cmdOpts.rebrand ? true : undefined,
+            coverPathOverride,
+            syncList: Boolean(cmdOpts.syncList),
+            filter: filter.isActive ? filter : undefined,
+          });
+          mirroredCount += endId - startId + 1;
+          lastMirroredId = Math.max(lastMirroredId, endId);
+          db.flush();
+          if (globalOpts.json) {
+            process.stderr.write(
+              `${JSON.stringify({
+                event: 'mirrored',
+                start_id: startId,
+                end_id: endId,
+                topic_id: topicId ?? null,
+                timestamp: new Date().toISOString(),
+              })}\n`
+            );
+          }
+        } catch (err) {
+          if (abortController.signal.aborted) return;
+          errorCount++;
+          const msg = err instanceof Error ? err.message : String(err);
+          writeLog(globalOpts, 'error', `Live mirror failed for #${startId}–#${endId}: ${msg}`);
+        }
+      })
+      .catch(() => {});
+  };
+
+  try {
+    writeLog(globalOpts, 'info', `Connecting watch listener to "${sourceRecord.title}"...`);
+    const reader = await findWorkingAccountForChannel(String(sourceRecord.channel_id), {
+      requireCanPost: false,
+      pool,
+      persist: false,
+      channelType: 'source',
+    });
+    readerClient = reader.client;
+
+    eventBuilder = new NewMessage({ chats: [reader.peer] });
+    eventHandler = (event: NewMessageEvent) => {
+      if (abortController.signal.aborted) return;
+      const msg = event.message;
+      if (!(msg instanceof Api.Message)) return;
+      if (seenIds.has(msg.id)) return;
+      seenIds.add(msg.id);
+
+      const meta = extractFilterableFromTelegramMessage(msg);
+      const decision = evaluateWatchIncomingMessage(meta, filter, {
+        topicId,
+        relayOnly: cmdOpts.relayOnly,
+        rebrand: cmdOpts.rebrand,
+        syncList: cmdOpts.syncList,
+      });
+
+      if (!decision.accepted) {
+        filteredOutCount++;
+        writeLog(
+          globalOpts,
+          'info',
+          `Skipped incoming post #${msg.id} [${meta.type}] (did not match filter).`
+        );
+        return;
+      }
+
+      const groupedId = msg.groupedId ? String(msg.groupedId) : null;
+      if (groupedId) {
+        const existing = pendingAlbums.get(groupedId);
+        if (existing) {
+          clearTimeout(existing.timer);
+          existing.ids.push(msg.id);
+          existing.timer = setTimeout(() => {
+            pendingAlbums.delete(groupedId);
+            const minId = Math.min(...existing.ids);
+            const maxId = Math.max(...existing.ids);
+            enqueueMirrorRange(minId, maxId, sourceRecord);
+          }, 500);
+        } else {
+          const ids = [msg.id];
+          const timer = setTimeout(() => {
+            pendingAlbums.delete(groupedId);
+            const minId = Math.min(...ids);
+            const maxId = Math.max(...ids);
+            enqueueMirrorRange(minId, maxId, sourceRecord);
+          }, 500);
+          pendingAlbums.set(groupedId, { ids, timer });
+        }
+      } else {
+        enqueueMirrorRange(msg.id, msg.id, sourceRecord);
+      }
+    };
+
+    readerClient.addEventHandler(eventHandler, eventBuilder);
+
+    // Reconnect resilience loop
+    reconnectTimer = setInterval(async () => {
+      if (abortController.signal.aborted || !readerClient) return;
+      if (!readerClient.connected) {
+        try {
+          writeLog(globalOpts, 'warn', 'Telegram watch connection dropped — attempting reconnect...');
+          await readerClient.connect();
+          reconnectCount++;
+          writeLog(globalOpts, 'success', 'Telegram watch listener reconnected.');
+        } catch (err) {
+          writeLog(
+            globalOpts,
+            'warn',
+            `Reconnect retry failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
+    }, 15000);
+    reconnectTimer.unref();
+
+    writeLog(
+      globalOpts,
+      'success',
+      `Watching ${c.bold(sourceRecord.title)} → ${c.bold(destRecord.title)}${
+        topicId ? ` (Topic #${topicId})` : ''
+      }. Press Ctrl+C to stop cleanly.`
+    );
+
+    await shutdownPromise;
+    await queue;
+  } finally {
+    if (reconnectTimer) clearInterval(reconnectTimer);
+    if (readerClient && eventHandler && eventBuilder) {
+      try {
+        readerClient.removeEventHandler(eventHandler, eventBuilder);
+      } catch {
+        // Ignore handler removal errors during shutdown
+      }
+    }
+    unsubLogs();
+    process.off('SIGINT', onSigInt);
+    process.off('SIGTERM', onSigTerm);
+    for (const client of pool.values()) {
+      await client.disconnect().catch(() => {});
+    }
+    db.flush();
+  }
+
+  const summaryPayload = {
+    ok: true,
+    daemon: 'watch',
+    stopped_cleanly: true,
+    source_id: String(sourceRecord.channel_id),
+    source_title: sourceRecord.title,
+    dest_id: String(destRecord.channel_id),
+    dest_title: destRecord.title,
+    topic_id: topicId ?? null,
+    mirrored_count: mirroredCount,
+    filtered_out_count: filteredOutCount,
+    error_count: errorCount,
+    reconnect_count: reconnectCount,
+    last_cursor: lastMirroredId,
+  };
+
+  if (globalOpts.json) {
+    emitJson(summaryPayload);
+  } else {
+    writeLog(
+      globalOpts,
+      'success',
+      `Watch daemon stopped cleanly | mirrored: ${mirroredCount} | filtered: ${filteredOutCount} | errors: ${errorCount}`
+    );
+  }
+}
+
+export function registerWatchStartCommand(watchCmd: Command): void {
+  const startCmd = watchCmd
+    .command('start')
+    .description('Start the real-time live mirror daemon for a source → destination pair');
+
+  attachWatchOptions(startCmd).action(executeWatchAction);
+}

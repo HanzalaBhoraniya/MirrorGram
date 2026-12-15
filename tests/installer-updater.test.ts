@@ -1,0 +1,302 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { buildLauncherDomainOptions } from '../src/cli.ts';
+import {
+  cleanupOldWindowsBinaries,
+  getWindowsInstallBinDir,
+  installExecutableToWindowsPath,
+  isCompiledWindowsExecutable,
+  shouldOfferWindowsSelfInstall,
+} from '../src/core/self_install.ts';
+import {
+  checkForCachedUpdate,
+  getUpdateCachePath,
+  readUpdateCache,
+  UPDATE_CACHE_TTL_MS,
+  writeUpdateCache,
+} from '../src/core/updater.ts';
+
+const REPO_ROOT = process.cwd();
+
+function createTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test('landing/install.sh passes bash syntax check and maps Linux, macOS, and Termux assets with SHA-256 verification', () => {
+  const shPath = path.join(REPO_ROOT, 'landing', 'install.sh');
+  assert.equal(fs.existsSync(shPath), true, 'landing/install.sh must exist');
+
+  // Verify bash syntax using `bash -n`
+  const syntax = spawnSync('bash', ['-n', shPath], { encoding: 'utf8' });
+  assert.equal(syntax.status, 0, `install.sh syntax error: ${syntax.stderr}`);
+
+  const script = fs.readFileSync(shPath, 'utf8');
+  assert.match(script, /https:\/\/api\.github\.com\/repos\/\$\{REPO_OWNER\}\/\$\{REPO_NAME\}\/releases\/latest/);
+  assert.match(script, /HanzalaBhoraniya/);
+  assert.match(script, /MirrorGram/);
+  assert.match(script, /com\.termux/);
+  assert.match(script, /mirrorgram-linux-x64/);
+  assert.match(script, /mirrorgram-macos-arm64/);
+  assert.match(script, /mirrorgram-android-arm64/);
+  assert.match(script, /SHA256SUMS\.txt/);
+  assert.match(script, /sha256sum/);
+  assert.match(script, /shasum -a 256/);
+  assert.match(script, /chmod \+x/);
+  assert.match(script, /\.bashrc/);
+  assert.match(script, /\.zshrc/);
+  assert.match(script, /--version/);
+});
+
+test('landing/install.ps1 has valid structure, verifies SHA-256, installs to LOCALAPPDATA without Admin UAC, and updates User PATH', () => {
+  const ps1Path = path.join(REPO_ROOT, 'landing', 'install.ps1');
+  assert.equal(fs.existsSync(ps1Path), true, 'landing/install.ps1 must exist');
+
+  const script = fs.readFileSync(ps1Path, 'utf8');
+
+  // Basic structural brace balance check
+  const openBraces = (script.match(/\{/g) || []).length;
+  const closeBraces = (script.match(/\}/g) || []).length;
+  assert.equal(openBraces, closeBraces, 'install.ps1 curly braces must be balanced');
+
+  assert.match(script, /https:\/\/api\.github\.com\/repos\/\$RepoOwner\/\$RepoName\/releases\/latest/);
+  assert.match(script, /mirrorgram-windows-x64\.exe/);
+  assert.match(script, /SHA256SUMS\.txt/);
+  assert.match(script, /Get-FileHash[\s\S]*-Algorithm\s+SHA256/);
+  assert.match(script, /\$env:LOCALAPPDATA/);
+  assert.match(script, /MirrorGram\\bin/);
+  assert.match(script, /\[Environment\]::SetEnvironmentVariable\('Path',\s*\$NewUserPath,\s*'User'\)/);
+  assert.match(script, /\$env:Path\s*=/);
+  assert.match(script, /--version/);
+  // Must NOT request Admin elevation / UAC
+  assert.doesNotMatch(script, /#Requires\s+-RunAsAdministrator/i);
+  assert.doesNotMatch(script, /'Machine'/);
+});
+
+test('Windows self-install detects compiled .exe, cleans *.exe.old files, gates prompts, and installs to target bin dir', () => {
+  // Executable detection
+  assert.equal(
+    isCompiledWindowsExecutable('C:\\Users\\Demo\\Downloads\\mirrorgram-windows-x64.exe', 'win32'),
+    true
+  );
+  assert.equal(isCompiledWindowsExecutable('C:\\Program Files\\nodejs\\node.exe', 'win32'), false);
+  assert.equal(isCompiledWindowsExecutable('C:\\Users\\Demo\\.bun\\bin\\bun.exe', 'win32'), false);
+  assert.equal(isCompiledWindowsExecutable('/usr/local/bin/mirrorgram', 'linux'), false);
+
+  // Target bin dir resolution
+  assert.equal(
+    getWindowsInstallBinDir('C:\\Users\\Demo\\AppData\\Local'),
+    'C:\\Users\\Demo\\AppData\\Local\\MirrorGram\\bin'
+  );
+
+  // Prompt gating
+  assert.equal(
+    shouldOfferWindowsSelfInstall({
+      execPath: 'C:\\Users\\Demo\\Downloads\\mirrorgram-windows-x64.exe',
+      platform: 'win32',
+      localAppData: 'C:\\Users\\Demo\\AppData\\Local',
+      isInteractiveTty: true,
+      argv: [],
+    }),
+    true
+  );
+  // Already installed in %LOCALAPPDATA%\MirrorGram\bin -> do not prompt
+  assert.equal(
+    shouldOfferWindowsSelfInstall({
+      execPath: 'C:\\Users\\Demo\\AppData\\Local\\MirrorGram\\bin\\mirrorgram.exe',
+      platform: 'win32',
+      localAppData: 'C:\\Users\\Demo\\AppData\\Local',
+      isInteractiveTty: true,
+      argv: [],
+    }),
+    false
+  );
+  // Suppressed by --yes, --json, or non-TTY
+  assert.equal(
+    shouldOfferWindowsSelfInstall({
+      execPath: 'C:\\Users\\Demo\\Downloads\\mirrorgram.exe',
+      platform: 'win32',
+      localAppData: 'C:\\Users\\Demo\\AppData\\Local',
+      isInteractiveTty: true,
+      argv: ['--yes'],
+    }),
+    false
+  );
+  assert.equal(
+    shouldOfferWindowsSelfInstall({
+      execPath: 'C:\\Users\\Demo\\Downloads\\mirrorgram.exe',
+      platform: 'win32',
+      localAppData: 'C:\\Users\\Demo\\AppData\\Local',
+      isInteractiveTty: true,
+      argv: ['--json'],
+    }),
+    false
+  );
+  assert.equal(
+    shouldOfferWindowsSelfInstall({
+      execPath: 'C:\\Users\\Demo\\Downloads\\mirrorgram.exe',
+      platform: 'win32',
+      localAppData: 'C:\\Users\\Demo\\AppData\\Local',
+      isInteractiveTty: false,
+      argv: [],
+    }),
+    false
+  );
+
+  // .exe.old cleanup and self-install copy
+  const workDir = createTempDir('mirrorgram-self-install-');
+  try {
+    const downloadsDir = path.join(workDir, 'Downloads');
+    const installBinDir = path.join(workDir, 'LocalAppData', 'MirrorGram', 'bin');
+    fs.mkdirSync(downloadsDir, { recursive: true });
+
+    const runningExe = path.join(downloadsDir, 'mirrorgram.exe');
+    const staleOld1 = path.join(downloadsDir, 'mirrorgram.exe.old');
+    const staleOld2 = path.join(downloadsDir, 'mirrorgram-windows-x64.EXE.OLD');
+    const keepFile = path.join(downloadsDir, 'readme.txt');
+
+    fs.writeFileSync(runningExe, 'binary-payload-v2');
+    fs.writeFileSync(staleOld1, 'old-1');
+    fs.writeFileSync(staleOld2, 'old-2');
+    fs.writeFileSync(keepFile, 'keep-me');
+
+    const removed = cleanupOldWindowsBinaries(runningExe);
+    assert.equal(removed.length, 2);
+    assert.equal(fs.existsSync(staleOld1), false);
+    assert.equal(fs.existsSync(staleOld2), false);
+    assert.equal(fs.existsSync(runningExe), true);
+    assert.equal(fs.existsSync(keepFile), true);
+
+    // Self-install copies binary to target bin dir and triggers PATH registration
+    let registeredDir = '';
+    const installed = installExecutableToWindowsPath({
+      execPath: runningExe,
+      targetBinDir: installBinDir,
+      addPathRunner: (dir) => {
+        registeredDir = dir;
+        return true;
+      },
+    });
+    assert.equal(installed.pathAdded, true);
+    assert.equal(registeredDir, installBinDir);
+    assert.equal(installed.targetExe, path.join(installBinDir, 'mirrorgram.exe'));
+    assert.equal(fs.readFileSync(installed.targetExe, 'utf8'), 'binary-payload-v2');
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('24-hour update cache respects TTL, strict timeout on slow/offline networks, and top interactive launcher option', async () => {
+  // Platform cache path resolution
+  assert.equal(
+    getUpdateCachePath('win32', { LOCALAPPDATA: 'C:\\Users\\Demo\\AppData\\Local' }, 'C:\\Users\\Demo'),
+    'C:\\Users\\Demo\\AppData\\Local\\MirrorGram\\update-cache.json'
+  );
+  assert.equal(
+    getUpdateCachePath('linux', {}, '/home/demo'),
+    path.join('/home/demo', '.mirrorgram', 'update-cache.json')
+  );
+
+  const workDir = createTempDir('mirrorgram-update-cache-');
+  const cachePath = path.join(workDir, 'update-cache.json');
+  try {
+    let fetchCalls = 0;
+    let remoteTag = 'v2.1.0';
+    const mockFetch: typeof fetch = (async () => {
+      fetchCalls++;
+      return new Response(
+        JSON.stringify({
+          tag_name: remoteTag,
+          html_url: `https://github.com/HanzalaBhoraniya/MirrorGram/releases/tag/${remoteTag}`,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const t0 = 1_750_000_000_000;
+
+    // 1. Cache miss -> hits network once and writes cache
+    const first = await checkForCachedUpdate({
+      currentVersion: '1.0.0',
+      cachePath,
+      now: t0,
+      fetchImpl: mockFetch,
+    });
+    assert.ok(first);
+    assert.equal(first.update_available, true);
+    assert.equal(first.latest_version, '2.1.0');
+    assert.equal(first.from_cache, false);
+    assert.equal(fetchCalls, 1);
+
+    const diskEntry = readUpdateCache(cachePath);
+    assert.ok(diskEntry);
+    assert.equal(diskEntry.latest_version, '2.1.0');
+    assert.equal(diskEntry.checked_at, t0);
+
+    // 2. Within 24h TTL (23 hours later) -> served from cache, 0 extra network calls
+    const second = await checkForCachedUpdate({
+      currentVersion: '1.0.0',
+      cachePath,
+      now: t0 + UPDATE_CACHE_TTL_MS - 60_000,
+      fetchImpl: mockFetch,
+    });
+    assert.ok(second);
+    assert.equal(second.from_cache, true);
+    assert.equal(second.update_available, true);
+    assert.equal(fetchCalls, 1);
+
+    // 3. Past 24h TTL -> refreshes from network
+    remoteTag = 'v2.2.0';
+    const third = await checkForCachedUpdate({
+      currentVersion: '1.0.0',
+      cachePath,
+      now: t0 + UPDATE_CACHE_TTL_MS + 1000,
+      fetchImpl: mockFetch,
+    });
+    assert.ok(third);
+    assert.equal(third.from_cache, false);
+    assert.equal(third.latest_version, '2.2.0');
+    assert.equal(fetchCalls, 2);
+
+    // 4. Slow / hung network aborts within strict timeout and returns null without throwing
+    writeUpdateCache({ checked_at: 0, latest_version: '1.0.0' }, cachePath); // expired
+    const hangingFetch: typeof fetch = ((_url, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+      });
+    }) as typeof fetch;
+
+    const startMs = Date.now();
+    const timedOut = await checkForCachedUpdate({
+      currentVersion: '1.0.0',
+      cachePath,
+      timeoutMs: 40,
+      now: t0 + UPDATE_CACHE_TTL_MS * 2,
+      fetchImpl: hangingFetch,
+    });
+    const elapsedMs = Date.now() - startMs;
+    assert.equal(timedOut, null);
+    assert.ok(elapsedMs < 1000, `Expected fast abort on slow network, took ${elapsedMs}ms`);
+
+    // 5. Interactive launcher dynamically puts Update MirrorGram as the first option
+    const optsWithUpdate = buildLauncherDomainOptions('1.0.0', {
+      update_available: true,
+      latest_version: '2.2.0',
+    });
+    assert.equal(optsWithUpdate[0].value, '__self_update__');
+    assert.equal(optsWithUpdate[0].label, 'Update MirrorGram (v1.0.0 -> v2.2.0)');
+
+    const optsUpToDate = buildLauncherDomainOptions('2.2.0', {
+      update_available: false,
+      latest_version: '2.2.0',
+    });
+    assert.equal(optsUpToDate[0].value, 'auth');
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});

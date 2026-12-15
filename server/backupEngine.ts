@@ -2,7 +2,12 @@ import { messageFingerprint, messageRelayContentFingerprint } from './fingerprin
 import fs from 'fs';
 import path from 'path';
 import { Api, TelegramClient, helpers } from 'telegram';
-import { type AccountRecord, db } from './db.ts';
+import { type AccountRecord, type RawChannelRecord, db } from './db.ts';
+import type { RebrandRules } from '../src/types.ts';
+import {
+  type CompiledMessageFilter,
+  matchesTelegramMessage,
+} from '../src/core/filters.ts';
 import { jobManager } from './jobManager.ts';
 import { TEMP_FOLDER } from './paths.ts';
 import {
@@ -168,7 +173,7 @@ async function findExistingDestinationCopy(
   const matchesCandidate = (cand: Api.Message): boolean => {
     if (expectedFps.has(messageFingerprint(cand))) return true;
     const contentFp = messageRelayContentFingerprint(cand);
-    return !contentFp.startsWith('text:') && expectedContentFps.has(contentFp);
+    return expectedContentFps.has(contentFp);
   };
 
   if (row.dest_msg_id) {
@@ -243,21 +248,69 @@ class ForwardTuner {
   }
 }
 
+export interface BackupDryRunReport {
+  source_id: string;
+  dest_id: string;
+  source_title: string;
+  dest_title: string;
+  mode: 'adaptive_native_forward' | 'whole_channel_relay';
+  restricted_channel: boolean;
+  range: { start: number; end: number } | null;
+  resume_from_id: number;
+  already_done: number;
+  normal_pending: number;
+  protected_pending: number;
+  total_pending: number;
+}
+
 export async function runBackupJob(params: {
   sourceId: number;
   destId: number;
   signal: AbortSignal;
+  sourceChannel?: RawChannelRecord;
+  destChannel?: RawChannelRecord;
+  range?: { start: number; end: number };
+  relayOnly?: boolean;
+  rebrandOverride?: boolean;
+  coverPathOverride?: string;
+  syncList?: boolean;
+  dryRun?: boolean;
+  topicId?: number;
+  filter?: CompiledMessageFilter;
+  onDryRunReport?: (report: BackupDryRunReport) => void;
 }): Promise<string> {
-  const { sourceId, destId, signal } = params;
-  const sourceChan = db.getChannel(sourceId, 'source');
-  const destChan = db.getChannel(destId, 'destination');
+  const { sourceId, destId, signal, range, filter, topicId } = params;
+  const hasActiveFilter = Boolean(filter?.isActive);
+  const topicReplyHeader = topicId
+    ? new Api.InputReplyToMessage({ replyToMsgId: topicId, topMsgId: topicId })
+    : undefined;
+  const sourceChan = params.sourceChannel || db.getChannel(sourceId, 'source');
+  const destChan = params.destChannel || db.getChannel(destId, 'destination');
   if (!sourceChan || !destChan) {
     throw new Error('Selected source or destination channel was not found.');
   }
 
-  if (db.hasUncertain(sourceId, destId)) {
+  const getEffectiveRebrandRules = (): RebrandRules => {
+    const base = loadRebrandRules();
+    return {
+      ...base,
+      enabled: params.rebrandOverride !== undefined ? params.rebrandOverride : base.enabled,
+      thumbnail_mode:
+        params.coverPathOverride && base.thumbnail_mode === 0 ? 1 : base.thumbnail_mode,
+    };
+  };
+
+  const getEffectiveThumbPath = (rules: RebrandRules): string | null => {
+    if (params.coverPathOverride) {
+      const resolved = path.resolve(params.coverPathOverride);
+      return fs.existsSync(resolved) && fs.statSync(resolved).isFile() ? resolved : null;
+    }
+    return resolveThumbnailPath(rules);
+  };
+
+  if (!params.dryRun && db.hasUncertain(sourceId, destId)) {
     jobManager.markPausedUncertain(
-      'This channel pair has unresolved uncertain transfers. Resolve them in Channels & Tools before resuming.'
+      'This channel pair has unresolved uncertain transfers. Resolve them via `mirrorgram backup audit` before resuming.'
     );
     return 'Paused due to unresolved uncertain transfers.';
   }
@@ -273,7 +326,7 @@ export async function runBackupJob(params: {
     throw new Error('No connected account can read the source channel.');
   }
 
-  const forceRelay = restrictedChannel || !forwarder;
+  const forceRelay = Boolean(params.relayOnly) || restrictedChannel || !forwarder;
   const relayPossible = Boolean(downloader && uploader);
   if (forceRelay && !relayPossible) {
     throw new Error(
@@ -335,7 +388,7 @@ export async function runBackupJob(params: {
     }
 
     const { done: processedSet, cursor: initialCursor } = db.loadProgress(sourceId, destId);
-    let resumeOffset = initialCursor;
+    let resumeOffset = range ? Math.max(0, range.start - 1) : initialCursor;
     let totalMessages: number | null = null;
     try {
       const head = await dlClient.getMessages(sDlPeer, { limit: 1 });
@@ -344,6 +397,40 @@ export async function runBackupJob(params: {
       }
     } catch {
       // ignore total estimation
+    }
+
+    if (params.dryRun) {
+      let normalPending = 0;
+      let protectedPending = 0;
+      for await (const msg of dlClient.iterMessages(sDlPeer, { offsetId: resumeOffset, reverse: true })) {
+        if (signal.aborted) break;
+        if (!(msg instanceof Api.Message)) continue;
+        if (range && msg.id < range.start) continue;
+        if (range && msg.id > range.end) break;
+        if (processedSet.has(msg.id)) continue;
+        if (filter && !matchesTelegramMessage(msg, filter)) continue;
+        if (forceRelay || Boolean(msg.noforwards)) {
+          protectedPending++;
+        } else {
+          normalPending++;
+        }
+      }
+      const report: BackupDryRunReport = {
+        source_id: String(sourceId),
+        dest_id: String(destId),
+        source_title: sourceChan.title,
+        dest_title: destChan.title,
+        mode: forceRelay ? 'whole_channel_relay' : 'adaptive_native_forward',
+        restricted_channel: restrictedChannel,
+        range: range ?? null,
+        resume_from_id: resumeOffset,
+        already_done: processedSet.size,
+        normal_pending: normalPending,
+        protected_pending: protectedPending,
+        total_pending: normalPending + protectedPending,
+      };
+      params.onDryRunReport?.(report);
+      return `Dry-run scan complete: ${report.total_pending} pending (${normalPending} normal, ${protectedPending} protected/relay).`;
     }
 
     const initialProtDone = db.countCompletedProtected(sourceId, destId);
@@ -389,6 +476,7 @@ export async function runBackupJob(params: {
               vcard: media.vcard || '',
             }),
             message: '',
+            replyTo: topicReplyHeader,
             randomId: helpers.generateRandomLong(),
           })
         );
@@ -434,6 +522,7 @@ export async function runBackupJob(params: {
               }),
             }),
             message: '',
+            replyTo: topicReplyHeader,
             randomId: helpers.generateRandomLong(),
           })
         );
@@ -484,6 +573,7 @@ export async function runBackupJob(params: {
               venueType: media.venueType || '',
             }),
             message: '',
+            replyTo: topicReplyHeader,
             randomId: helpers.generateRandomLong(),
           })
         );
@@ -581,7 +671,7 @@ export async function runBackupJob(params: {
         return;
       }
 
-      const rules = loadRebrandRules();
+      const rules = getEffectiveRebrandRules();
       const rawText = msg.message || '';
       const hasDownloadableMedia = isDownloadableFileMedia(msg.media);
       const caption = rules.enabled
@@ -626,6 +716,7 @@ export async function runBackupJob(params: {
               message: chunks[chunkIndex],
               formattingEntities: entitiesForChunk,
               linkPreview: msg.media instanceof Api.MessageMediaWebPage,
+              replyTo: topicId,
             });
             sentMessages.push(sent);
             chunkIndex++;
@@ -835,8 +926,10 @@ export async function runBackupJob(params: {
         // 2. Upload media with adaptive failover & optional custom video thumbnail
         const localSize = fs.statSync(localPath).size;
         const thumbPath =
-          rules.enabled && (rules.thumbnail_mode === 1 || rules.thumbnail_mode === 2) && isVideoMessage(msg)
-            ? resolveThumbnailPath(rules)
+          (rules.enabled || Boolean(params.coverPathOverride)) &&
+          (rules.thumbnail_mode === 1 || rules.thumbnail_mode === 2) &&
+          isVideoMessage(msg)
+            ? getEffectiveThumbPath(rules)
             : null;
         const mediaOpts = extractMediaUploadOptions(msg);
 
@@ -875,6 +968,7 @@ export async function runBackupJob(params: {
               voiceNote: mediaOpts.voiceNote,
               videoNote: mediaOpts.videoNote,
               supportsStreaming: mediaOpts.supportsStreaming,
+              replyTo: topicId,
               progressCallback: (progress) => {
                 const now = Date.now();
                 const doneBytes = Math.round(progress * localSize);
@@ -981,12 +1075,17 @@ export async function runBackupJob(params: {
       for await (const msg of dlClient.iterMessages(sDlPeer, { offsetId: resumeOffset, reverse: true })) {
         if (signal.aborted) break;
         if (!(msg instanceof Api.Message) || processedSet.has(msg.id)) continue;
+        if (range && msg.id < range.start) continue;
+        if (range && msg.id > range.end) break;
+        if (filter && !matchesTelegramMessage(msg, filter)) continue;
         await relaySingleMessage(msg);
         if (jobManager.getState().status === 'paused_uncertain') return 'Paused on uncertain transfer.';
         if (!signal.aborted && processedSet.has(msg.id)) {
           resumeOffset = Math.max(resumeOffset, msg.id);
-          db.setCursor(sourceId, destId, resumeOffset);
-          db.setCursorVerified(sourceId, destId, resumeOffset);
+          if (!range) {
+            db.setCursor(sourceId, destId, resumeOffset);
+            db.setCursorVerified(sourceId, destId, resumeOffset);
+          }
         }
       }
     } else {
@@ -1020,10 +1119,11 @@ export async function runBackupJob(params: {
                 id: ids,
                 randomId: randomIds,
                 dropAuthor: true,
+                topMsgId: topicId,
               })
             );
 
-            const rules = loadRebrandRules();
+            const rules = getEffectiveRebrandRules();
             const updates = (res as { updates?: unknown[] })?.updates || [];
             const randomIdToDestId = new Map<string, number>();
             const destMsgById = new Map<number, Api.Message>();
@@ -1190,13 +1290,20 @@ export async function runBackupJob(params: {
       for await (const msg of fwdClient.iterMessages(sFwdPeer, { offsetId: resumeOffset, reverse: true })) {
         if (signal.aborted) break;
         if (!(msg instanceof Api.Message)) continue;
+        if (range && msg.id < range.start) continue;
+        if (range && msg.id > range.end) break;
         if (processedSet.has(msg.id)) continue;
+        if (filter && !matchesTelegramMessage(msg, filter)) continue;
 
-        const rules = loadRebrandRules();
+        const rules = getEffectiveRebrandRules();
         const isProtected = Boolean(msg.noforwards);
-        const hasCoverFile = Boolean(resolveThumbnailPath(rules));
+        const hasCoverFile = Boolean(getEffectiveThumbPath(rules));
         const forceVideoRebrand =
-          rules.enabled && rules.thumbnail_mode === 2 && hasCoverFile && isVideoMessage(msg) && relayPossible;
+          (rules.enabled || Boolean(params.coverPathOverride)) &&
+          rules.thumbnail_mode === 2 &&
+          hasCoverFile &&
+          isVideoMessage(msg) &&
+          relayPossible;
 
         if (isProtected || forceVideoRebrand) {
           await flushBatch();
@@ -1256,14 +1363,23 @@ export async function runBackupJob(params: {
     }
 
     if (!signal.aborted) {
-      db.setPairCompleted(sourceId, destId, true);
+      if (!range && !hasActiveFilter) {
+        db.setPairCompleted(sourceId, destId, true);
+      }
       const finalForwarded = jobManager.getState().forwarded_count;
       const finalRelayed = jobManager.getState().relayed_count;
       const finalDone = processedSet.size;
-      jobManager.log('success', `Channel "${destChan.title}" backup reached 100% and is marked Completed.`);
+      jobManager.log(
+        'success',
+        range
+          ? `Range #${range.start}–#${range.end} backup completed for "${destChan.title}".`
+          : hasActiveFilter
+            ? `Filtered backup completed for "${destChan.title}".`
+            : `Channel "${destChan.title}" backup reached 100% and is marked Completed.`
+      );
 
-      // Auto-sync linked List Channel if present (Feature 14 + 16 parity)
-      const listChan = db.findAssociatedListChannel(destId, destChan.title);
+      // Auto-sync linked List Channel if present (unless explicitly disabled with syncList: false)
+      const listChan = params.syncList === false ? null : db.findAssociatedListChannel(destId, destChan.title);
       if (listChan) {
         jobManager.log('info', `Auto-syncing linked Image List Channel "${listChan.title}"...`);
         await populateListChannelFromDestination({

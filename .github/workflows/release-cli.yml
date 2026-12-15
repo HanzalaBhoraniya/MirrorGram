@@ -1,0 +1,80 @@
+name: Release MirrorGram CLI Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag override (defaults to ref name)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-release:
+    name: Test, Compile & Publish Standalone Binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check and run unit tests
+        run: |
+          npm run build
+          npm test
+
+      - name: Compile standalone cross-platform binaries
+        run: |
+          mkdir -p dist/release
+          bun build src/cli.ts --compile --target=bun-windows-x64 --outfile=dist/release/mirrorgram-windows-x64.exe
+          bun build src/cli.ts --compile --target=bun-linux-x64 --outfile=dist/release/mirrorgram-linux-x64
+          bun build src/cli.ts --compile --target=bun-darwin-arm64 --outfile=dist/release/mirrorgram-macos-arm64
+          bun build src/cli.ts --compile --target=bun-linux-arm64 --outfile=dist/release/mirrorgram-android-arm64
+
+      - name: Generate SHA-256 checksums
+        working-directory: dist/release
+        run: |
+          sha256sum \
+            mirrorgram-windows-x64.exe \
+            mirrorgram-linux-x64 \
+            mirrorgram-macos-arm64 \
+            mirrorgram-android-arm64 \
+            > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mirrorgram-cli-binaries
+          path: dist/release/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/release/mirrorgram-windows-x64.exe
+            dist/release/mirrorgram-linux-x64
+            dist/release/mirrorgram-macos-arm64
+            dist/release/mirrorgram-android-arm64
+            dist/release/SHA256SUMS.txt

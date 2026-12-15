@@ -1,6 +1,6 @@
 # MirrorGram Landing Page
 
-A self-contained, responsive landing page for MirrorGram. It uses Telegram's dark color palette and has **no external dependencies** — all CSS, JavaScript, icons, and the favicon are embedded in `index.html`.
+A static, responsive landing page for MirrorGram with **no build step required**. It uses Telegram's dark color palette, loads Tailwind CSS via the Tailwind Play CDN (`cdn.tailwindcss.com`) along with Google Fonts (`Space Grotesk`, `DM Sans`, `IBM Plex Mono`, and `Material Symbols Outlined`), and embeds its interactive JavaScript and SVG icons directly inside `index.html`.
 
 ## Preview locally
 
@@ -11,20 +11,20 @@ python3 -m http.server 4173
 
 Open `http://localhost:4173`. You can also open `index.html` directly in a browser.
 
-## Set the real download links
+## Download links
 
-Near the top of `index.html`, update the two URLs in this block:
+Near the top of `index.html`, the direct GitHub Releases URLs are configured in:
 
 ```html
 <script>
   window.MIRRORGRAM_DOWNLOADS = {
-    windows: "https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest",
-    android: "https://github.com/HanzalaBhoraniya/MirrorGram/releases"
+    windows: 'https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/MirrorGram-Setup.exe',
+    android: 'https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/MirrorGram.apk',
   };
 </script>
 ```
 
-Every Windows and Android button on the page uses these values. Point them at your published `.exe` and `.apk` files (or their release pages). The visible filenames under the buttons — for example `MirrorGram-Android-1.0.0.apk` — should then be changed to match the real files.
+Every Windows and Android button on the page uses these values so users download `MirrorGram-Setup.exe` and `MirrorGram.apk` directly without navigating GitHub's release UI.
 
 The main navigation Download button automatically favors Android on Android devices and Windows elsewhere.
 

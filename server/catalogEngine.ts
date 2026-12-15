@@ -441,7 +441,7 @@ export async function populateListChannelFromDestination(params: {
   }
 }
 
-async function createBroadcastChannelSafe(
+export async function createBroadcastChannelSafe(
   client: TelegramClient,
   title: string,
   about: string,
@@ -473,7 +473,7 @@ async function createBroadcastChannelSafe(
   throw new Error(`Could not create channel "${title}" after multiple attempts.`);
 }
 
-async function promoteOtherAccountsToCoAdmin(
+export async function promoteOtherAccountsToCoAdmin(
   creatorClient: TelegramClient,
   creatorPhone: string,
   channelEntity: Api.Channel,
@@ -772,9 +772,14 @@ export async function runPdfCatalogJob(params: {
   target: string; // channel_id or outside locator
   style: 'photobook' | 'catalog';
   signal: AbortSignal;
+  strictPhotosOnly?: boolean;
+  outputDir?: string;
 }): Promise<string> {
   const { target, style, signal } = params;
+  const strictPhotosOnly = Boolean(params.strictPhotosOnly);
   ensureWorkspaceDirs();
+  const targetOutDir = params.outputDir ? path.resolve(params.outputDir) : PDF_DIR;
+  fs.mkdirSync(targetOutDir, { recursive: true });
   const pool = new Map<string, TelegramClient>();
 
   try {
@@ -805,7 +810,7 @@ export async function runPdfCatalogJob(params: {
             const gid = m.groupedId.toString();
             if (!albumCaptions.has(gid)) albumCaptions.set(gid, (m.message || '').trim());
           }
-          if (isImageMessage(m, false)) {
+          if (isImageMessage(m, strictPhotosOnly)) {
             imageMsgs.push(m);
           }
         }
@@ -848,7 +853,7 @@ export async function runPdfCatalogJob(params: {
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
     const suffix = style === 'photobook' ? 'PhotoBook' : 'Catalog';
     const pdfFilename = `${cleanTitle}_${suffix}_${stamp}.pdf`;
-    const pdfPath = path.join(PDF_DIR, pdfFilename);
+    const pdfPath = path.join(targetOutDir, pdfFilename);
     const tempPdfPath = `${pdfPath}.tmp`;
 
     jobManager.update({
