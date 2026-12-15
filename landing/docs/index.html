@@ -1,0 +1,858 @@
+<!-- MirrorGram CLI v1.0.0 — Plain-English Setup Guide (/docs) -->
+<!DOCTYPE html>
+<html lang="en" class="dark scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>How to Use MirrorGram CLI — Plain-English Setup Guide</title>
+  <meta
+    name="description"
+    content="Step-by-step plain-English guide for MirrorGram CLI v1.0.0: 5-second installation, getting free my.telegram.org API keys, encrypting your vault, importing channels without -100 IDs, and essential commands."
+  />
+  <meta property="og:title" content="How to Use MirrorGram CLI — Plain-English Setup Guide" />
+  <meta
+    property="og:description"
+    content="Install MirrorGram CLI in 5 seconds, connect your Telegram account safely, skip -100 channel IDs with fuzzy search, and copy essential commands."
+  />
+  <meta property="og:url" content="https://mirrorgram.vercel.app/docs" />
+  <meta property="og:type" content="article" />
+  <link rel="canonical" href="https://mirrorgram.vercel.app/docs" />
+  <meta name="theme-color" content="#10131A" />
+  <link rel="icon" type="image/svg+xml" href="../assets/mirrorgram-icon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon-32x32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="../assets/favicon-16x16.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../assets/apple-touch-icon.png" />
+
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">
+    globalThis.tailwind = globalThis.tailwind || {};
+    globalThis.tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'primary': '#8ED5FF',
+            'on-primary': '#00354A',
+            'primary-container': '#38BDF8',
+            'on-primary-container': '#002B3D',
+            'secondary': '#FFB95F',
+            'on-secondary': '#472A00',
+            'secondary-container': '#3B280E',
+            'on-secondary-container': '#FFDDB8',
+            'success': '#6EE7B7',
+            'on-success': '#022C22',
+            'success-container': '#123128',
+            'on-success-container': '#A7F3D0',
+            'background': '#10131A',
+            'on-background': '#E0E2EC',
+            'surface': '#10131A',
+            'surface-container-lowest': '#0B0E15',
+            'surface-container-low': '#171B24',
+            'surface-container': '#1D222D',
+            'surface-container-high': '#252B38',
+            'surface-container-highest': '#313847',
+            'on-surface': '#E6EAF2',
+            'on-surface-variant': '#B2BECC',
+            'outline': '#8290A0',
+            'outline-variant': '#2A3242',
+            'scrim': '#000000',
+          },
+          fontFamily: {
+            'display': ['"Plus Jakarta Sans"', 'sans-serif'],
+            'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
+            'body': ['"DM Sans"', 'sans-serif'],
+            'mono': ['"IBM Plex Mono"', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;family=Plus+Jakarta+Sans:wght@600;700;800&amp;display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet" />
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    .headline-balance { text-wrap: balance; }
+    .copy-pretty { text-wrap: pretty; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased min-h-screen selection:bg-primary-container/30 selection:text-primary">
+  <div class="min-h-screen flex flex-col">
+
+    <!-- Top Site Navigation (Matches Landing Page 3-Zone Bar) -->
+    <header class="sticky top-0 z-30 w-full border-b border-outline-variant bg-surface/95 backdrop-blur-md">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+        <a href="/" class="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-lg">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none" class="w-8 h-8 rounded-lg shrink-0" aria-hidden="true">
+            <defs>
+              <linearGradient id="mg-bg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#1D222D" />
+                <stop offset="100%" stop-color="#0B0E15" />
+              </linearGradient>
+              <linearGradient id="mg-sky" x1="120" y1="140" x2="400" y2="380" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#8ED5FF" />
+                <stop offset="100%" stop-color="#38BDF8" />
+              </linearGradient>
+              <linearGradient id="mg-shadow" x1="160" y1="220" x2="340" y2="380" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#00668A" />
+                <stop offset="100%" stop-color="#00354A" />
+              </linearGradient>
+            </defs>
+            <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#mg-bg)" />
+            <rect x="18" y="18" width="476" height="476" rx="110" stroke="#2A3242" stroke-width="4" />
+            <path d="M112 224 L372 124 C382 120 392 129 389 139 L337 335 C334 345 322 349 314 342 L236 278 L112 224 Z" fill="#192836" stroke="#2E4A62" stroke-width="3" stroke-linejoin="round" />
+            <path d="M126 266 L396 154 C406 150 416 159 413 169 L355 379 C352 389 340 393 331 386 L252 321 L126 266 Z" fill="url(#mg-sky)" />
+            <path d="M214 304 L406 161 L252 321 L234 374 C230 374 226 371 224 366 L214 304 Z" fill="url(#mg-shadow)" />
+            <path d="M252 321 L286 349 L234 374 L252 321 Z" fill="#38BDF8" opacity="0.7" />
+            <circle cx="388" cy="388" r="24" fill="#0B0E15" />
+            <circle cx="388" cy="388" r="14" fill="#6EE7B7" />
+          </svg>
+          <span class="font-headline text-lg font-bold tracking-tight text-on-surface">MirrorGram</span>
+        </a>
+
+        <nav aria-label="Primary" class="hidden md:flex items-center gap-6 text-sm font-medium">
+          <a href="/" class="text-on-surface-variant hover:text-on-surface transition-colors whitespace-nowrap shrink-0">Home</a>
+          <a href="#install" class="text-on-surface-variant hover:text-on-surface transition-colors whitespace-nowrap shrink-0">Install</a>
+          <a href="#api-keys" class="text-on-surface-variant hover:text-on-surface transition-colors whitespace-nowrap shrink-0">API Keys</a>
+          <a href="#channels" class="text-on-surface-variant hover:text-on-surface transition-colors whitespace-nowrap shrink-0">Channels</a>
+          <a href="#cheatsheet" class="text-primary hover:text-primary-container transition-colors whitespace-nowrap shrink-0">Cheat Sheet</a>
+        </nav>
+
+        <div class="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            data-open-support
+            class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors whitespace-nowrap shrink-0"
+          >
+            <span class="text-secondary" aria-hidden="true">&#9825;</span>
+            <span>Support</span>
+          </button>
+          <a
+            href="/#platforms"
+            class="inline-flex items-center justify-center px-4 py-2 rounded-lg bg-primary-container text-on-primary-container text-sm font-semibold hover:bg-primary transition-colors whitespace-nowrap shrink-0"
+          >
+            <span>Direct Binaries</span>
+          </a>
+        </div>
+      </div>
+
+      <!-- Mobile Quick-Jump Strip -->
+      <div class="lg:hidden border-t border-outline-variant bg-surface-container-lowest px-4 py-2 flex items-center gap-2 overflow-x-auto text-xs font-semibold">
+        <a href="#install" class="px-3 py-1.5 rounded-md bg-surface-container-high text-primary whitespace-nowrap shrink-0">1. Install</a>
+        <a href="#api-keys" class="px-3 py-1.5 rounded-md bg-surface-container text-on-surface-variant whitespace-nowrap shrink-0">2. API Keys</a>
+        <a href="#channels" class="px-3 py-1.5 rounded-md bg-surface-container text-on-surface-variant whitespace-nowrap shrink-0">3. Channels</a>
+        <a href="#cheatsheet" class="px-3 py-1.5 rounded-md bg-surface-container text-on-surface-variant whitespace-nowrap shrink-0">4. Cheat Sheet</a>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Documentation Layout -->
+    <main id="top" class="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 lg:py-14">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+
+        <!-- Left Sticky Sidebar Rail -->
+        <aside class="hidden lg:flex lg:col-span-3 flex-col gap-5 lg:sticky lg:top-24">
+          <div class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col gap-3">
+            <div class="text-xs font-semibold text-on-surface-variant">Setup Guide Chapters</div>
+            <nav aria-label="Guide sections" class="flex flex-col gap-1 text-sm font-medium">
+              <a href="#install" class="px-3 py-2 rounded-lg text-on-surface hover:bg-surface-container hover:text-primary transition-colors">1. 5-Second Installation</a>
+              <a href="#api-keys" class="px-3 py-2 rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors">2. Telegram API Keys &amp; Vault</a>
+              <a href="#channels" class="px-3 py-2 rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors">3. Channels &amp; Fuzzy Names</a>
+              <a href="#cheatsheet" class="px-3 py-2 rounded-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors">4. Essential Cheat Sheet</a>
+            </nav>
+          </div>
+
+          <div class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col gap-3">
+            <div class="font-headline text-sm font-bold text-on-surface">Need setup help?</div>
+            <p class="text-xs leading-relaxed text-on-surface-variant copy-pretty">
+              Ask in our Telegram community for quick, plain-English help with Windows, Linux, macOS, or Termux.
+            </p>
+            <div class="flex flex-col gap-2 pt-1 text-xs font-semibold">
+              <a href="https://t.me/timepass37" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">Join @timepass37 &rarr;</a>
+              <a href="https://t.me/latens0x" target="_blank" rel="noopener noreferrer" class="text-on-surface-variant hover:text-on-surface">Creator @latens0x</a>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Right Guide Content -->
+        <div class="lg:col-span-9 flex flex-col gap-14">
+
+          <!-- Page Header -->
+          <div class="space-y-4 pb-8 border-b border-outline-variant">
+            <div class="text-xs font-medium text-primary">
+              MirrorGram CLI v1.0.0 &middot; Plain-English Beginner Guide &middot; Zero Coding Required
+            </div>
+            <h1 class="font-display font-extrabold tracking-tight text-on-surface headline-balance" style="font-size: clamp(2rem, 3.6vw, 3rem); line-height: 1.12;">
+              How to Use MirrorGram CLI
+            </h1>
+            <p class="text-base sm:text-[17px] leading-relaxed text-on-surface-variant copy-pretty max-w-2xl">
+              Go from zero to backing up protected Telegram channels, downloading media in parallel, and running live mirrors in under 5 minutes. Every command below can be copied with one click&mdash;or skipped entirely by typing <code class="font-mono text-sm text-primary">mirrorgram</code> to open the arrow-key menu.
+            </p>
+          </div>
+
+          <!-- CHAPTER 1: 5-SECOND INSTALLATION -->
+          <section id="install" class="space-y-6 scroll-mt-24">
+            <div class="space-y-2">
+              <div class="text-xs font-mono text-primary">01. Installation</div>
+              <h2 class="font-display text-2xl font-bold tracking-tight text-on-surface">5-Second Installation</h2>
+              <p class="text-sm sm:text-base leading-relaxed text-on-surface-variant copy-pretty">
+                No Python, Node.js, or FFmpeg is needed. Paste the one-line installer for your operating system below&mdash;it downloads the latest GitHub Release binary, verifies its <code class="font-mono text-on-surface">SHA256SUMS.txt</code> checksum, and adds <code class="font-mono text-on-surface">mirrorgram</code> to your <code class="font-mono text-on-surface">PATH</code> automatically.
+              </p>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <!-- Windows PowerShell -->
+              <div class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
+                <div class="space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <h3 class="font-headline text-base font-bold text-on-surface">Windows (PowerShell)</h3>
+                    <span class="text-xs text-success font-medium">No Admin UAC</span>
+                  </div>
+                  <p class="text-sm text-on-surface-variant leading-relaxed">
+                    Open PowerShell (press <kbd class="font-mono text-xs px-1.5 py-0.5 rounded bg-surface-container border border-outline-variant text-on-surface">Win</kbd> and type <code class="font-mono text-on-surface">PowerShell</code>) and paste:
+                  </p>
+                </div>
+                <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2.5">
+                  <code class="font-mono text-xs text-on-surface overflow-x-auto whitespace-nowrap">irm https://mirrorgram.vercel.app/install.ps1 | iex</code>
+                  <button type="button" data-copy-cmd="irm https://mirrorgram.vercel.app/install.ps1 | iex" class="px-2.5 py-1.5 rounded-md bg-primary-container text-on-primary-container text-xs font-semibold hover:bg-primary whitespace-nowrap shrink-0">Copy</button>
+                </div>
+              </div>
+
+              <!-- Linux / macOS / Termux -->
+              <div class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
+                <div class="space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <h3 class="font-headline text-base font-bold text-on-surface">Linux, macOS &amp; Android Termux</h3>
+                    <span class="text-xs text-primary font-medium">Auto-detects OS</span>
+                  </div>
+                  <p class="text-sm text-on-surface-variant leading-relaxed">
+                    Open Terminal (or Termux on Android) and paste:
+                  </p>
+                </div>
+                <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2.5">
+                  <code class="font-mono text-xs text-on-surface overflow-x-auto whitespace-nowrap">curl -fsSL https://mirrorgram.vercel.app/install.sh | bash</code>
+                  <button type="button" data-copy-cmd="curl -fsSL https://mirrorgram.vercel.app/install.sh | bash" class="px-2.5 py-1.5 rounded-md bg-primary-container text-on-primary-container text-xs font-semibold hover:bg-primary whitespace-nowrap shrink-0">Copy</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Alternative: Double-Click Windows .exe + SmartScreen -->
+            <div class="rounded-xl bg-surface-container-low border border-outline-variant p-5 sm:p-6 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-headline text-base font-bold text-on-surface">Prefer double-clicking on Windows?</h3>
+                <a
+                  href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-windows-x64.exe"
+                  download="mirrorgram-windows-x64.exe"
+                  class="text-xs font-semibold text-primary hover:underline"
+                >
+                  Download mirrorgram-windows-x64.exe &rarr;
+                </a>
+              </div>
+              <p class="text-sm text-on-surface-variant leading-relaxed copy-pretty">
+                Download <code class="font-mono text-on-surface">mirrorgram-windows-x64.exe</code> and double-click it directly inside your Downloads folder. MirrorGram automatically detects it is not yet in your User <code class="font-mono text-on-surface">PATH</code> and asks: <em class="text-on-surface">&ldquo;Install MirrorGram to your PC PATH so you can run &apos;mirrorgram&apos; from any terminal?&rdquo;</em> Press <strong class="text-success">Enter</strong> and it installs itself to <code class="font-mono text-on-surface">%LOCALAPPDATA%\MirrorGram\bin</code>.
+              </p>
+              <p class="text-xs text-on-surface-variant leading-relaxed pt-2 border-t border-outline-variant">
+                <strong class="text-secondary">Windows SmartScreen tip:</strong> Because MirrorGram is free open-source software without a paid corporate signing certificate, Windows may show &ldquo;Windows protected your PC&rdquo; on first launch. Click <strong class="text-on-surface">More info</strong> &rarr; <strong class="text-success">Run anyway</strong>.
+              </p>
+            </div>
+          </section>
+
+          <!-- CHAPTER 2: GETTING YOUR TELEGRAM KEYS & AUTH VAULT -->
+          <section id="api-keys" class="space-y-6 pt-10 border-t border-outline-variant scroll-mt-24">
+            <div class="space-y-2">
+              <div class="text-xs font-mono text-primary">02. Telegram Login &amp; Encryption</div>
+              <h2 class="font-display text-2xl font-bold tracking-tight text-on-surface">Getting Your Telegram Keys &amp; Signing In</h2>
+              <p class="text-sm sm:text-base leading-relaxed text-on-surface-variant copy-pretty">
+                Your <code class="font-mono text-on-surface">api_id</code> and <code class="font-mono text-on-surface">api_hash</code> are a free personal pass from Telegram so MirrorGram connects straight from your device to Telegram with zero middleman servers. You only create them once.
+              </p>
+            </div>
+
+            <div class="rounded-xl bg-surface-container-low border border-outline-variant p-5 sm:p-6 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-headline text-base font-bold text-on-surface">Step-by-Step: my.telegram.org</h3>
+                <a href="https://my.telegram.org" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold text-primary hover:underline">
+                  Open my.telegram.org &nearr;
+                </a>
+              </div>
+
+              <ol class="space-y-3 text-sm text-on-surface-variant leading-relaxed list-decimal list-inside">
+                <li>Open <a href="https://my.telegram.org" target="_blank" rel="noopener noreferrer" class="text-primary font-semibold hover:underline">https://my.telegram.org</a> and enter your phone number with country code (e.g. <code class="font-mono text-on-surface">+919876543210</code>).</li>
+                <li>Paste the login code sent inside your <strong class="text-on-surface">Telegram app</strong> (not SMS).</li>
+                <li>Click <strong class="text-on-surface">API development tools</strong>. If prompted to create an app, enter <code class="font-mono text-success">MirrorGram</code> as App title and <code class="font-mono text-success">mirrorgram</code> as Short name, pick <strong class="text-on-surface">Desktop</strong>, and submit.</li>
+                <li>Copy your numeric <strong class="text-primary">App api_id</strong> and 32-character <strong class="text-primary">App api_hash</strong>.</li>
+              </ol>
+
+              <p class="text-xs text-on-surface-variant pt-3 border-t border-outline-variant">
+                <strong class="text-secondary">Seeing an &ldquo;ERROR&rdquo; popup on my.telegram.org?</strong> Temporarily disable any VPN or browser ad-blocker, use only letters in Short name, or open the page on mobile data.
+              </p>
+            </div>
+
+            <!-- Sign in + Encrypt Vault Commands -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
+                <div class="space-y-1.5">
+                  <h3 class="font-headline text-base font-bold text-on-surface">Sign in to Telegram (Multi-Account)</h3>
+                  <p class="text-sm text-on-surface-variant leading-relaxed">
+                    Follow the interactive phone OTP + optional 2FA password prompt. Run it again to connect a second account for multi-account protected relays.
+                  </p>
+                </div>
+                <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2.5">
+                  <code class="font-mono text-xs text-on-surface truncate">mirrorgram auth login</code>
+                  <button type="button" data-copy-cmd="mirrorgram auth login" class="px-2.5 py-1 rounded-md bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+                </div>
+              </div>
+
+              <div class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
+                <div class="space-y-1.5">
+                  <h3 class="font-headline text-base font-bold text-on-surface">Lock Sessions in Encrypted Vault</h3>
+                  <p class="text-sm text-on-surface-variant leading-relaxed">
+                    Protect saved API hashes and Telegram session strings in SQLite with a master password (AES-256-GCM + <code class="font-mono text-on-surface">scrypt</code>).
+                  </p>
+                </div>
+                <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2.5">
+                  <code class="font-mono text-xs text-on-surface truncate">mirrorgram auth vault --encrypt</code>
+                  <button type="button" data-copy-cmd="mirrorgram auth vault --encrypt" class="px-2.5 py-1 rounded-md bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- CHAPTER 3: IMPORTING CHANNELS & SKIPPING -100 IDs -->
+          <section id="channels" class="space-y-6 pt-10 border-t border-outline-variant scroll-mt-24">
+            <div class="space-y-2">
+              <div class="text-xs font-mono text-primary">03. Fuzzy Channel Resolver</div>
+              <h2 class="font-display text-2xl font-bold tracking-tight text-on-surface">Importing Channels &amp; Skipping <code class="font-mono text-primary">-100...</code> IDs</h2>
+              <p class="text-sm sm:text-base leading-relaxed text-on-surface-variant copy-pretty">
+                You never have to look up or memorize raw <code class="font-mono text-on-surface">-1002343159658</code> channel IDs anymore. Import your joined channels once, then pass partial channel names straight into <code class="font-mono text-on-surface">-s</code> and <code class="font-mono text-on-surface">-d</code> (or pass any <code class="font-mono text-on-surface">t.me/</code> link directly).
+              </p>
+            </div>
+
+            <div class="rounded-xl bg-surface-container-low border border-outline-variant p-5 sm:p-6 space-y-4">
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div class="space-y-2">
+                  <div class="text-xs font-semibold text-on-surface">1. Import your Telegram channels in one step</div>
+                  <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2.5">
+                    <code class="font-mono text-xs text-on-surface truncate">mirrorgram channel import</code>
+                    <button type="button" data-copy-cmd="mirrorgram channel import" class="px-2.5 py-1 rounded-md bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+                  </div>
+                </div>
+                <div class="space-y-2">
+                  <div class="text-xs font-semibold text-on-surface">2. Verify read/write access across all accounts</div>
+                  <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2.5">
+                    <code class="font-mono text-xs text-on-surface truncate">mirrorgram channel permissions</code>
+                    <button type="button" data-copy-cmd="mirrorgram channel permissions" class="px-2.5 py-1 rounded-md bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="space-y-2 pt-2 border-t border-outline-variant">
+                <div class="text-xs font-semibold text-on-surface">3. Reference channels by fuzzy name, @username, or t.me link</div>
+                <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2.5">
+                  <code class="font-mono text-xs text-primary overflow-x-auto whitespace-nowrap">mirrorgram backup run -s "Course Vault" -d "Mirror 1"</code>
+                  <button type="button" data-copy-cmd='mirrorgram backup run -s "Course Vault" -d "Mirror 1"' class="px-2.5 py-1 rounded-md bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+                </div>
+                <p class="text-xs text-on-surface-variant">
+                  If multiple channels match a short keyword, MirrorGram automatically opens an interactive arrow-key selector so you pick the exact channel.
+                </p>
+              </div>
+            </div>
+
+            <!-- Bonus Helper: Optional t.me/c/... -> -100 ID Converter -->
+            <div class="rounded-xl bg-surface-container border border-outline-variant p-5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-headline text-sm font-bold text-on-surface">Optional Tool: Private Post Link &rarr; -100 ID Converter</span>
+                <span class="text-xs text-on-surface-variant">Paste any <code class="font-mono text-on-surface">t.me/c/...</code> link if you ever need the raw ID</span>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                <div class="md:col-span-7">
+                  <input
+                    id="guide-link-input"
+                    type="text"
+                    value="https://t.me/c/2149837102/48"
+                    aria-label="Telegram private post link"
+                    class="w-full h-10 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono text-xs text-on-surface focus:outline-none focus:border-primary"
+                    placeholder="Paste https://t.me/c/123456789/1 here..."
+                  />
+                </div>
+                <div class="md:col-span-5 flex items-center gap-2">
+                  <div class="flex-1 h-10 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant flex items-center justify-between">
+                    <span class="text-xs text-on-surface-variant">ID:</span>
+                    <code id="guide-converted-id" class="font-mono text-xs text-success font-semibold">-1002149837102</code>
+                  </div>
+                  <button
+                    type="button"
+                    id="guide-copy-id-btn"
+                    class="h-10 px-3.5 rounded-lg bg-primary-container hover:bg-primary text-on-primary-container text-xs font-semibold shrink-0 transition-colors"
+                  >
+                    Copy ID
+                  </button>
+                </div>
+              </div>
+              <p id="guide-converter-hint" class="text-xs text-on-surface-variant">
+                Extracted private channel number 2149837102 and added -100 prefix automatically.
+              </p>
+            </div>
+          </section>
+
+          <!-- CHAPTER 4: ESSENTIAL COMMANDS CHEAT SHEET -->
+          <section id="cheatsheet" class="space-y-6 pt-10 border-t border-outline-variant scroll-mt-24">
+            <div class="space-y-2">
+              <div class="text-xs font-mono text-primary">04. Daily Reference</div>
+              <h2 class="font-display text-2xl font-bold tracking-tight text-on-surface">Essential Commands Cheat Sheet</h2>
+              <p class="text-sm sm:text-base leading-relaxed text-on-surface-variant copy-pretty">
+                Add <code class="font-mono text-on-surface">--dry-run</code> to any command below to preview what will happen without touching Telegram or SQLite, or <code class="font-mono text-on-surface">--json</code> for clean script output.
+              </p>
+            </div>
+
+            <div class="rounded-xl bg-surface-container-low border border-outline-variant divide-y divide-outline-variant overflow-hidden">
+
+              <!-- Row 1: Interactive Launcher -->
+              <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="space-y-1 min-w-0">
+                  <div class="text-sm font-semibold text-on-surface">Open Guided Arrow-Key Launcher</div>
+                  <code class="block font-mono text-xs text-primary overflow-x-auto whitespace-nowrap">mirrorgram</code>
+                </div>
+                <button type="button" data-copy-cmd="mirrorgram" class="self-start sm:self-center px-3 py-1.5 rounded-lg bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+              </div>
+
+              <!-- Row 2: Backup Run -->
+              <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="space-y-1 min-w-0">
+                  <div class="text-sm font-semibold text-on-surface">Backup + Protected Relay + Caption Rebrand + Forum Topic</div>
+                  <code class="block font-mono text-xs text-primary overflow-x-auto whitespace-nowrap">mirrorgram backup run -s "Course Vault" -d "Mirror 1" --rebrand --sync-list --topic 42</code>
+                </div>
+                <button type="button" data-copy-cmd='mirrorgram backup run -s "Course Vault" -d "Mirror 1" --rebrand --sync-list --topic 42' class="self-start sm:self-center px-3 py-1.5 rounded-lg bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+              </div>
+
+              <!-- Row 3: Download -->
+              <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="space-y-1 min-w-0">
+                  <div class="text-sm font-semibold text-on-surface">High-Speed Parallel Media Download (4 DC Workers + Smart Filters)</div>
+                  <code class="block font-mono text-xs text-primary overflow-x-auto whitespace-nowrap">mirrorgram download -s "Course Vault" --types video,doc --min-size 10MB --threads 4</code>
+                </div>
+                <button type="button" data-copy-cmd='mirrorgram download -s "Course Vault" --types video,doc --min-size 10MB --threads 4' class="self-start sm:self-center px-3 py-1.5 rounded-lg bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+              </div>
+
+              <!-- Row 4: Watch -->
+              <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="space-y-1 min-w-0">
+                  <div class="text-sm font-semibold text-on-surface">Real-Time Live Mirror Daemon</div>
+                  <code class="block font-mono text-xs text-primary overflow-x-auto whitespace-nowrap">mirrorgram watch -s "Course Vault" -d "Mirror 1" --rebrand --sync-list</code>
+                </div>
+                <button type="button" data-copy-cmd='mirrorgram watch -s "Course Vault" -d "Mirror 1" --rebrand --sync-list' class="self-start sm:self-center px-3 py-1.5 rounded-lg bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+              </div>
+
+              <!-- Row 5: Catalog PDF -->
+              <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="space-y-1 min-w-0">
+                  <div class="text-sm font-semibold text-on-surface">Generate Clickable A4 PDF Catalog</div>
+                  <code class="block font-mono text-xs text-primary overflow-x-auto whitespace-nowrap">mirrorgram catalog pdf -s "Mirror 1" --mode annotated</code>
+                </div>
+                <button type="button" data-copy-cmd='mirrorgram catalog pdf -s "Mirror 1" --mode annotated' class="self-start sm:self-center px-3 py-1.5 rounded-lg bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+              </div>
+
+              <!-- Row 6: Export HTML -->
+              <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="space-y-1 min-w-0">
+                  <div class="text-sm font-semibold text-on-surface">Export Offline Searchable HTML Viewer + Media &amp; Members</div>
+                  <code class="block font-mono text-xs text-primary overflow-x-auto whitespace-nowrap">mirrorgram export -s "Course Vault" --format html --with-media --members</code>
+                </div>
+                <button type="button" data-copy-cmd='mirrorgram export -s "Course Vault" --format html --with-media --members' class="self-start sm:self-center px-3 py-1.5 rounded-lg bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+              </div>
+
+              <!-- Row 7: Self-Update -->
+              <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="space-y-1 min-w-0">
+                  <div class="text-sm font-semibold text-on-surface">Update MirrorGram In-Place (SHA-256 Verified)</div>
+                  <code class="block font-mono text-xs text-success overflow-x-auto whitespace-nowrap">mirrorgram -U</code>
+                </div>
+                <button type="button" data-copy-cmd="mirrorgram -U" class="self-start sm:self-center px-3 py-1.5 rounded-lg bg-surface-container-high text-success text-xs font-semibold hover:bg-surface-container-highest whitespace-nowrap shrink-0">Copy</button>
+              </div>
+
+            </div>
+          </section>
+
+        </div>
+      </div>
+    </main>
+
+    <!-- Quiet Footer -->
+    <footer class="w-full border-t border-outline-variant bg-surface-container-lowest">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm">
+        <div class="flex items-center gap-2.5">
+          <span class="font-headline font-bold text-on-surface">MirrorGram CLI</span>
+          <span class="text-outline" aria-hidden="true">&middot;</span>
+          <span class="text-xs text-on-surface-variant">Independent open-source tool, not affiliated with Telegram.</span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-5">
+          <a href="/" class="text-on-surface-variant hover:text-on-surface transition-colors">Home</a>
+          <a href="https://github.com/HanzalaBhoraniya/MirrorGram" target="_blank" rel="noopener noreferrer" class="text-on-surface-variant hover:text-on-surface transition-colors">GitHub</a>
+          <a href="https://t.me/latens0x" target="_blank" rel="noopener noreferrer" class="text-on-surface-variant hover:text-on-surface transition-colors">Crafted by @latens0x</a>
+          <a href="https://t.me/timepass37" target="_blank" rel="noopener noreferrer" class="text-primary font-semibold hover:text-primary-container transition-colors">Join @timepass37</a>
+          <button
+            type="button"
+            data-open-support
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-variant text-on-surface text-xs font-semibold hover:bg-surface-container-high transition-colors"
+          >
+            <span class="text-secondary" aria-hidden="true">&#9825;</span>
+            <span>Support</span>
+          </button>
+        </div>
+      </div>
+    </footer>
+
+  </div>
+
+  <!-- Preserved Support / Donate Modal Popup (@latens0x — UPI QR + Copy UPI ID + @timepass37) -->
+  <div id="support-modal" role="dialog" aria-modal="true" aria-labelledby="support-modal-title" class="hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-scrim/75 backdrop-blur-[2px]">
+    <div class="w-full sm:max-w-[400px] rounded-t-2xl sm:rounded-2xl bg-surface-container-low border-t sm:border border-outline-variant p-6 flex flex-col items-center text-center gap-4 relative shadow-2xl">
+      <div class="w-10 h-1 rounded-full bg-outline/40 sm:hidden" aria-hidden="true"></div>
+
+      <button
+        type="button"
+        id="close-support-modal"
+        aria-label="Close support dialog"
+        class="absolute top-4 right-4 inline-flex items-center justify-center w-9 h-9 rounded-full bg-surface-container text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors"
+      >
+        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+      </button>
+
+      <div class="w-11 h-11 rounded-full bg-secondary-container text-secondary flex items-center justify-center">
+        <span class="material-symbols-outlined text-[22px]" aria-hidden="true">favorite</span>
+      </div>
+
+      <div class="space-y-1">
+        <h2 id="support-modal-title" class="font-headline text-lg font-bold text-on-surface">Support @latens0x</h2>
+        <p class="text-sm text-on-surface-variant copy-pretty">
+          MirrorGram is 100% free, local-first, and has zero ads. If it saves you time, consider buying me a coffee via UPI.
+        </p>
+      </div>
+
+      <div class="p-2.5 bg-on-surface rounded-xl shadow-md border border-outline/30">
+        <div id="upi-qr-container" class="w-48 h-48 rounded-lg overflow-hidden"></div>
+      </div>
+      <span class="text-xs text-on-surface-variant">
+        Scan with GPay, PhonePe, Paytm, BHIM, or any UPI app
+      </span>
+
+      <div class="w-full rounded-lg bg-surface-container px-3.5 py-2.5 flex items-center justify-between gap-2 border border-outline-variant">
+        <div class="text-left min-w-0">
+          <div class="text-[11px] text-on-surface-variant font-medium">UPI ID</div>
+          <div id="upi-id-value" class="font-mono text-xs sm:text-[13px] text-on-surface truncate select-all">sohailbhoraniya98-3@okicici</div>
+        </div>
+        <button
+          type="button"
+          id="copy-upi-btn"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest transition-colors shrink-0"
+        >
+          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">content_copy</span>
+          <span id="copy-upi-label">Copy UPI ID</span>
+        </button>
+      </div>
+
+      <div class="w-full flex flex-col gap-2">
+        <a
+          href="upi://pay?pa=sohailbhoraniya98-3@okicici&pn=latens0x&cu=INR"
+          class="sm:hidden w-full py-2.5 px-4 rounded-lg bg-primary-container hover:bg-primary text-on-primary-container text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2"
+        >
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">smartphone</span>
+          <span>Open UPI App</span>
+        </a>
+        <button
+          type="button"
+          id="download-qr-btn"
+          class="w-full py-2.5 px-4 rounded-lg bg-surface-container-high hover:bg-surface-container-highest text-on-surface text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5"
+        >
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>
+          <span>Save QR Code</span>
+        </button>
+      </div>
+
+      <div class="w-full pt-3 border-t border-outline-variant flex items-center justify-between text-xs text-on-surface-variant">
+        <span>Zero ads &middot; Free forever</span>
+        <div class="flex items-center gap-2">
+          <a href="https://t.me/latens0x" target="_blank" rel="noopener noreferrer" class="text-on-surface hover:text-primary">@latens0x</a>
+          <span aria-hidden="true">&middot;</span>
+          <a href="https://t.me/timepass37" target="_blank" rel="noopener noreferrer" class="text-primary font-semibold hover:underline">Join @timepass37</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Bit-perfect 37x37 Reed-Solomon QR Version 5-M generator for upi://pay?pa=sohailbhoraniya98-3@okicici&pn=latens0x&cu=INR
+    function buildBitPerfectUpiQrSvg() {
+      const payload = 'upi://pay?pa=sohailbhoraniya98-3@okicici&pn=latens0x&cu=INR';
+      const N = 37;
+      const grid = Array.from({ length: N }, () => Array(N).fill(0));
+      const reserved = Array.from({ length: N }, () => Array(N).fill(false));
+
+      function markFinder(r0, c0) {
+        for (let dr = -1; dr <= 7; dr++) {
+          for (let dc = -1; dc <= 7; dc++) {
+            const r = r0 + dr, c = c0 + dc;
+            if (r >= 0 && r < N && c >= 0 && c < N) {
+              reserved[r][c] = true;
+              if (dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6) {
+                if (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4)) {
+                  grid[r][c] = 1;
+                }
+              }
+            }
+          }
+        }
+      }
+      markFinder(0, 0);
+      markFinder(0, N - 7);
+      markFinder(N - 7, 0);
+
+      for (let dr = -2; dr <= 2; dr++) {
+        for (let dc = -2; dc <= 2; dc++) {
+          const r = 30 + dr, c = 30 + dc;
+          reserved[r][c] = true;
+          if (Math.abs(dr) === 2 || Math.abs(dc) === 2 || (dr === 0 && dc === 0)) grid[r][c] = 1;
+        }
+      }
+
+      for (let i = 8; i < N - 8; i++) {
+        reserved[6][i] = true; reserved[i][6] = true;
+        grid[6][i] = i % 2 === 0 ? 1 : 0;
+        grid[i][6] = i % 2 === 0 ? 1 : 0;
+      }
+
+      reserved[N - 8][8] = true; grid[N - 8][8] = 1;
+      for (let i = 0; i < 9; i++) { reserved[8][i] = true; reserved[i][8] = true; }
+      for (let i = N - 8; i < N; i++) { reserved[8][i] = true; reserved[i][8] = true; }
+
+      const formatBits = 0b101111001111100;
+      const f1 = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
+      const f2 = [[N-1,8],[N-2,8],[N-3,8],[N-4,8],[N-5,8],[N-6,8],[N-7,8],[8,N-8],[8,N-7],[8,N-6],[8,N-5],[8,N-4],[8,N-3],[8,N-2],[8,N-1]];
+      for (let i = 0; i < 15; i++) {
+        const bit = (formatBits >> (14 - i)) & 1;
+        grid[f1[i][0]][f1[i][1]] = bit;
+        grid[f2[i][0]][f2[i][1]] = bit;
+      }
+
+      const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+      let x = 1;
+      for (let i = 0; i < 255; i++) { EXP[i] = x; LOG[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; }
+      for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+      const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : EXP[LOG[a] + LOG[b]]);
+
+      let gen = [1];
+      for (let i = 0; i < 24; i++) {
+        const next = new Array(gen.length + 1).fill(0);
+        for (let j = 0; j < gen.length; j++) { next[j] ^= gen[j]; next[j + 1] ^= gfMul(gen[j], EXP[i]); }
+        gen = next;
+      }
+      function rsEncode(data) {
+        const rem = new Array(24).fill(0);
+        for (const b of data) {
+          const factor = b ^ rem[0]; rem.shift(); rem.push(0);
+          for (let j = 0; j < 24; j++) rem[j] ^= gfMul(gen[j + 1], factor);
+        }
+        return rem;
+      }
+
+      const bits = [0, 1, 0, 0];
+      for (let i = 7; i >= 0; i--) bits.push((payload.length >> i) & 1);
+      for (let idx = 0; idx < payload.length; idx++) {
+        const c = payload.charCodeAt(idx);
+        for (let i = 7; i >= 0; i--) bits.push((c >> i) & 1);
+      }
+      bits.push(0, 0, 0, 0);
+      const cw = [];
+      for (let i = 0; i < bits.length; i += 8) {
+        let b = 0;
+        for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+        cw.push(b);
+      }
+      const pads = [0xec, 0x11];
+      while (cw.length < 86) cw.push(pads[cw.length % 2]);
+
+      const b1 = cw.slice(0, 43), b2 = cw.slice(43, 86);
+      const e1 = rsEncode(b1), e2 = rsEncode(b2);
+      const inter = [];
+      for (let i = 0; i < 43; i++) inter.push(b1[i], b2[i]);
+      for (let i = 0; i < 24; i++) inter.push(e1[i], e2[i]);
+
+      const allBits = [];
+      for (const byte of inter) for (let i = 7; i >= 0; i--) allBits.push((byte >> i) & 1);
+
+      let bitIdx = 0, upward = true;
+      for (let rightCol = N - 1; rightCol > 0; rightCol -= 2) {
+        if (rightCol === 6) rightCol = 5;
+        for (let step = 0; step < N; step++) {
+          const r = upward ? N - 1 - step : step;
+          for (let dc = 0; dc < 2; dc++) {
+            const c = rightCol - dc;
+            if (!reserved[r][c]) {
+              const dataBit = bitIdx < allBits.length ? allBits[bitIdx++] : 0;
+              grid[r][c] = c % 3 === 0 ? dataBit ^ 1 : dataBit;
+            }
+          }
+        }
+        upward = !upward;
+      }
+
+      const rects = [];
+      for (let r = 0; r < N; r++) {
+        for (let c = 0; c < N; c++) {
+          if (grid[r][c] === 1) {
+            const isFinder = (r <= 6 && c <= 6) || (r <= 6 && c >= N - 7) || (r >= N - 7 && c <= 6);
+            rects.push(`<rect x="${40 + c * 10}" y="${40 + r * 10}" width="10" height="10" rx="2" fill="${isFinder ? '#00354A' : '#10131A'}" />`);
+          }
+        }
+      }
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 450 450" shape-rendering="geometricPrecision" class="w-full h-full"><rect width="450" height="450" rx="32" fill="#E6EAF2" />${rects.join('')}</svg>`;
+    }
+
+    (function () {
+      function copyText(text, onDone) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(onDone).catch(function () {
+            fallbackCopy(text, onDone);
+          });
+        } else {
+          fallbackCopy(text, onDone);
+        }
+      }
+
+      function fallbackCopy(text, onDone) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch (_) {}
+        document.body.removeChild(ta);
+        if (onDone) onDone();
+      }
+
+      // Copy buttons for every CLI snippet
+      document.querySelectorAll('[data-copy-cmd]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const cmd = btn.getAttribute('data-copy-cmd') || '';
+          copyText(cmd, function () {
+            btn.textContent = 'Copied!';
+            setTimeout(function () { btn.textContent = 'Copy'; }, 1800);
+          });
+        });
+      });
+
+      // Interactive t.me/c/... -> -100 ID Converter
+      const linkInput = document.getElementById('guide-link-input');
+      const convertedOut = document.getElementById('guide-converted-id');
+      const hintOut = document.getElementById('guide-converter-hint');
+      const copyIdBtn = document.getElementById('guide-copy-id-btn');
+
+      if (linkInput && convertedOut && hintOut) {
+        linkInput.addEventListener('input', function () {
+          const raw = (linkInput.value || '').trim();
+          const m = raw.match(/t\.me\/c\/(\d+)/i);
+          if (m) {
+            convertedOut.textContent = '-100' + m[1];
+            hintOut.textContent = 'Extracted private channel number ' + m[1] + ' and added -100 prefix automatically.';
+          } else if (/^-100\d{6,}$/.test(raw)) {
+            convertedOut.textContent = raw;
+            hintOut.textContent = 'Already a valid -100 Telegram Channel ID.';
+          } else if (/^\d{7,}$/.test(raw)) {
+            const digits = raw.replace(/^100/, '');
+            convertedOut.textContent = '-100' + digits;
+            hintOut.textContent = 'Converted numeric ID into -100' + digits + '.';
+          } else {
+            convertedOut.textContent = '—';
+            hintOut.textContent = 'Paste any https://t.me/c/... private post link above to extract its -100 channel ID.';
+          }
+        });
+      }
+
+      if (copyIdBtn && convertedOut) {
+        copyIdBtn.addEventListener('click', function () {
+          const val = convertedOut.textContent.trim();
+          if (!val || val === '—') return;
+          copyText(val, function () {
+            copyIdBtn.textContent = 'Copied!';
+            setTimeout(function () { copyIdBtn.textContent = 'Copy ID'; }, 1800);
+          });
+        });
+      }
+
+      // Support @latens0x Modal + Bit-Perfect UPI QR Code
+      const qrMarkup = buildBitPerfectUpiQrSvg();
+      const qrContainer = document.getElementById('upi-qr-container');
+      if (qrContainer) qrContainer.innerHTML = qrMarkup;
+
+      const modal = document.getElementById('support-modal');
+      const openButtons = document.querySelectorAll('[data-open-support]');
+      const closeBtn = document.getElementById('close-support-modal');
+      const copyUpiBtn = document.getElementById('copy-upi-btn');
+      const copyUpiLabel = document.getElementById('copy-upi-label');
+      const downloadQrBtn = document.getElementById('download-qr-btn');
+      const upiValue = document.getElementById('upi-id-value');
+
+      function closeModal() {
+        if (modal) modal.classList.add('hidden');
+      }
+
+      openButtons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          if (modal) modal.classList.remove('hidden');
+        });
+      });
+
+      if (closeBtn) closeBtn.addEventListener('click', closeModal);
+      if (modal) {
+        modal.addEventListener('click', function (e) {
+          if (e.target === modal) closeModal();
+        });
+      }
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') closeModal();
+      });
+
+      if (copyUpiBtn && upiValue && copyUpiLabel) {
+        copyUpiBtn.addEventListener('click', function () {
+          copyText(upiValue.textContent.trim(), function () {
+            copyUpiLabel.textContent = 'Copied!';
+            setTimeout(function () { copyUpiLabel.textContent = 'Copy UPI ID'; }, 2000);
+          });
+        });
+      }
+
+      if (downloadQrBtn) {
+        downloadQrBtn.addEventListener('click', function () {
+          const blob = new Blob([qrMarkup], { type: 'image/svg+xml;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'latens0x-upi-qr.svg';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
