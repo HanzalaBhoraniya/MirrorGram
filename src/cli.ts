@@ -6,6 +6,7 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import packageJson from '../package.json' with { type: 'json' };
 import { registerAuditCommands } from './commands/audit/index.ts';
 import { registerAuthCommands } from './commands/auth/index.ts';
 import { registerBackupCommands } from './commands/backup/index.ts';
@@ -54,6 +55,9 @@ export const ALL_DOMAINS: readonly CommandDomain[] = [
 const INTERACTIVE_DOMAINS: readonly CommandDomain[] = ALL_DOMAINS;
 
 function readPackageVersion(): string {
+  if (typeof packageJson?.version === 'string' && packageJson.version.trim()) {
+    return packageJson.version.trim();
+  }
   try {
     const currentDir = path.dirname(fileURLToPath(import.meta.url));
     const pkgPath = path.resolve(currentDir, '..', 'package.json');

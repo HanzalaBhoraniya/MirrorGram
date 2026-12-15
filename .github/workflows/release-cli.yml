@@ -2,31 +2,36 @@ name: Release MirrorGram CLI Binaries
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+    paths-ignore:
+      - 'landing/**'
+      - 'README.md'
+      - '*.md'
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Optional release tag override (defaults to ref name)'
-        required: false
-        type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-cli-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  test-and-release:
-    name: Test, Compile & Publish Standalone Binaries
+  release:
+    name: Test, Tag, Compile & Publish Standalone Binaries
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          cache: 'npm'
+          node-version: '20'
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -34,24 +39,62 @@ jobs:
           bun-version: latest
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
 
-      - name: Type-check and run unit tests
+      - name: Run build and unit tests
         run: |
           npm run build
           npm test
 
+      - name: Auto-compute next semver tag and sync package.json
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node -p "require('./package.json').version.trim().replace(/^v/, '')")"
+          LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)"
+
+          if [ -z "$LATEST_TAG" ]; then
+            NEXT_TAG="v${PKG_VERSION}"
+          else
+            LATEST_VERSION="${LATEST_TAG#v}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$LATEST_VERSION"
+            NEXT_PATCH=$((PATCH + 1))
+            NEXT_TAG="v${MAJOR}.${MINOR}.${NEXT_PATCH}"
+          fi
+
+          NEXT_VERSION="${NEXT_TAG#v}"
+          echo "Resolved release tag: ${NEXT_TAG} (version ${NEXT_VERSION})"
+
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            pkg.version = process.argv[1];
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+          " "$NEXT_VERSION"
+
+          echo "NEXT_TAG=${NEXT_TAG}" >> "$GITHUB_ENV"
+          echo "NEXT_VERSION=${NEXT_VERSION}" >> "$GITHUB_ENV"
+
       - name: Compile standalone cross-platform binaries
         run: |
-          mkdir -p dist/release
-          bun build src/cli.ts --compile --target=bun-windows-x64 --outfile=dist/release/mirrorgram-windows-x64.exe
-          bun build src/cli.ts --compile --target=bun-linux-x64 --outfile=dist/release/mirrorgram-linux-x64
-          bun build src/cli.ts --compile --target=bun-darwin-arm64 --outfile=dist/release/mirrorgram-macos-arm64
-          bun build src/cli.ts --compile --target=bun-linux-arm64 --outfile=dist/release/mirrorgram-android-arm64
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+          bun build src/cli.ts --compile --minify --target=bun-windows-x64 --outfile=dist/mirrorgram-windows-x64.exe
+          bun build src/cli.ts --compile --minify --target=bun-linux-x64 --outfile=dist/mirrorgram-linux-x64
+          bun build src/cli.ts --compile --minify --target=bun-darwin-arm64 --outfile=dist/mirrorgram-macos-arm64
+          bun build src/cli.ts --compile --minify --target=bun-linux-arm64 --outfile=dist/mirrorgram-android-arm64
+          chmod +x dist/mirrorgram-linux-x64
+          ./dist/mirrorgram-linux-x64 --version
 
       - name: Generate SHA-256 checksums
-        working-directory: dist/release
+        working-directory: dist
         run: |
+          set -euo pipefail
           sha256sum \
             mirrorgram-windows-x64.exe \
             mirrorgram-linux-x64 \
@@ -60,21 +103,20 @@ jobs:
             > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: mirrorgram-cli-binaries
-          path: dist/release/*
+      - name: Create and push Git tag
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEXT_TAG" -m "Release MirrorGram CLI $NEXT_TAG"
+          git push origin "$NEXT_TAG"
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.tag != ''
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          tag_name: ${{ env.NEXT_TAG }}
+          name: "MirrorGram CLI ${{ env.NEXT_TAG }}"
           generate_release_notes: true
-          files: |
-            dist/release/mirrorgram-windows-x64.exe
-            dist/release/mirrorgram-linux-x64
-            dist/release/mirrorgram-macos-arm64
-            dist/release/mirrorgram-android-arm64
-            dist/release/SHA256SUMS.txt
+          make_latest: true
+          overwrite_files: true
+          files: dist/*

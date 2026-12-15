@@ -7,9 +7,10 @@ set -euo pipefail
 REPO_OWNER="HanzalaBhoraniya"
 REPO_NAME="MirrorGram"
 RELEASE_API_URL="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest"
+RELEASES_PAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases"
 
-# Colors (disabled if stdout is not a TTY or NO_COLOR is set)
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+# Colors (disabled if neither stdout nor stderr is a TTY, or if NO_COLOR is set)
+if { [ -t 1 ] || [ -t 2 ]; } && [ -z "${NO_COLOR:-}" ]; then
   C_RESET=$'\033[0m'
   C_CYAN=$'\033[36m'
   C_GREEN=$'\033[32m'
@@ -72,28 +73,77 @@ else
   err "Unsupported operating system: ${OS_RAW}/${ARCH_RAW}."
 fi
 
-# Choose HTTP downloader (curl preferred, wget fallback)
-download_to_stdout() {
+# Extract optional JSON "message" field from GitHub API error bodies
+extract_api_message() {
+  local body_file="$1"
+  if [ ! -s "$body_file" ]; then
+    return 0
+  fi
+  grep -oE '"message"[[:space:]]*:[[:space:]]*"[^"]+"' "$body_file" 2>/dev/null | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true
+}
+
+# HTTP helper capturing HTTP status code + body without silent exits under `set -e`
+HTTP_STATUS=""
+HTTP_ERR_DETAIL=""
+
+http_fetch_file() {
   local url="$1"
+  local dest="$2"
+  local accept_header="${3:-}"
+  local err_file="${TMP_DIR}/http_err.log"
+  : > "$err_file"
+  HTTP_STATUS=""
+  HTTP_ERR_DETAIL=""
+
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: MirrorGram-Installer-Unix/1.0" "$url"
+    local -a curl_args=(-sSL -w '%{http_code}' -o "$dest" -H "User-Agent: MirrorGram-Installer-Unix/1.0")
+    if [ -n "$accept_header" ]; then
+      curl_args+=(-H "Accept: ${accept_header}")
+    fi
+    HTTP_STATUS="$(curl "${curl_args[@]}" "$url" 2>"$err_file" || true)"
+    HTTP_ERR_DETAIL="$(tr '\n' ' ' < "$err_file" | sed -E 's/[[:space:]]+/ /g; s/^ | $//g')"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO- --header="Accept: application/vnd.github+json" --header="User-Agent: MirrorGram-Installer-Unix/1.0" "$url"
+    local -a wget_args=(--server-response -O "$dest" --header="User-Agent: MirrorGram-Installer-Unix/1.0")
+    if [ -n "$accept_header" ]; then
+      wget_args+=(--header="Accept: ${accept_header}")
+    fi
+    wget "${wget_args[@]}" "$url" 2>"$err_file" || true
+    HTTP_STATUS="$(awk '/^[[:space:]]*HTTP\/[0-9.]+[[:space:]]+[0-9]{3}/ { code = $2 } END { print code }' "$err_file")"
+    HTTP_ERR_DETAIL="$(grep -v '^[[:space:]]*$' "$err_file" | tail -n 1 | sed -E 's/^[[:space:]]+//')"
   else
     err "Neither curl nor wget is installed. Please install curl and retry."
   fi
 }
 
-download_to_file() {
-  local url="$1"
-  local dest="$2"
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL -H "User-Agent: MirrorGram-Installer-Unix/1.0" -o "$dest" "$url"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$dest" --header="User-Agent: MirrorGram-Installer-Unix/1.0" "$url"
-  else
-    err "Neither curl nor wget is installed. Please install curl and retry."
-  fi
+fail_on_http_error() {
+  local context="$1"
+  local url="$2"
+  local body_file="$3"
+  local status="${HTTP_STATUS:-000}"
+  local api_msg=""
+  api_msg="$(extract_api_message "$body_file")"
+
+  case "$status" in
+    200|201|202|206)
+      return 0
+      ;;
+    404)
+      err "${context} failed with HTTP 404 (Not Found) at ${url}. No published GitHub Release or matching file was found yet — check ${RELEASES_PAGE_URL}."
+      ;;
+    403|429)
+      if printf '%s' "$api_msg" | grep -qi 'rate limit' || [ "$status" = "429" ]; then
+        err "${context} failed with HTTP ${status} (GitHub API rate limit exceeded${api_msg:+: ${api_msg}}). Wait a few minutes and retry, or download manually from ${RELEASES_PAGE_URL}."
+      else
+        err "${context} failed with HTTP ${status} (Forbidden${api_msg:+: ${api_msg}}) at ${url}. Check ${RELEASES_PAGE_URL}."
+      fi
+      ;;
+    000|"")
+      err "${context} failed due to a network error while contacting ${url}${HTTP_ERR_DETAIL:+ (${HTTP_ERR_DETAIL})}. Check your internet connection and retry."
+      ;;
+    *)
+      err "${context} failed with HTTP ${status}${api_msg:+ (${api_msg})} at ${url}. Visit ${RELEASES_PAGE_URL} to verify available releases."
+      ;;
+  esac
 }
 
 compute_sha256() {
@@ -123,24 +173,30 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 info "MirrorGram CLI Installer (${OS_RAW}/${ARCH_NORM})"
 printf '%sFetching latest release metadata from GitHub (%s/%s)...%s\n' "$C_DIM" "$REPO_OWNER" "$REPO_NAME" "$C_RESET"
 
-RELEASE_JSON="$(download_to_stdout "$RELEASE_API_URL")"
-TAG_NAME="$(printf '%s' "$RELEASE_JSON" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')"
-[ -n "$TAG_NAME" ] || err "Could not parse latest release tag from GitHub Releases API."
+RELEASE_JSON_FILE="${TMP_DIR}/release.json"
+http_fetch_file "$RELEASE_API_URL" "$RELEASE_JSON_FILE" "application/vnd.github+json"
+fail_on_http_error "Fetching latest release metadata" "$RELEASE_API_URL" "$RELEASE_JSON_FILE"
 
-BINARY_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/${ASSET_NAME}\"" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')"
-[ -n "$BINARY_URL" ] || err "Release ${TAG_NAME} does not contain asset '${ASSET_NAME}'."
+RELEASE_JSON="$(cat "$RELEASE_JSON_FILE")"
+TAG_NAME="$(printf '%s' "$RELEASE_JSON" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
+[ -n "$TAG_NAME" ] || err "Could not parse latest release tag from GitHub Releases API response (HTTP ${HTTP_STATUS}). Check ${RELEASES_PAGE_URL}."
+
+BINARY_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/${ASSET_NAME}\"" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
+[ -n "$BINARY_URL" ] || err "Release ${TAG_NAME} does not contain a matching binary asset '${ASSET_NAME}' for ${OS_RAW}/${ARCH_NORM}. Check available files at ${RELEASES_PAGE_URL}/tag/${TAG_NAME}."
 
 SUMS_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*/SHA256SUMS\.txt"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
 
 TMP_BIN="${TMP_DIR}/${ASSET_NAME}"
 info "Downloading ${ASSET_NAME} (${TAG_NAME})..."
-download_to_file "$BINARY_URL" "$TMP_BIN"
+http_fetch_file "$BINARY_URL" "$TMP_BIN"
+fail_on_http_error "Downloading ${ASSET_NAME} (${TAG_NAME})" "$BINARY_URL" "$TMP_BIN"
 [ -s "$TMP_BIN" ] || err "Downloaded binary '${ASSET_NAME}' is empty."
 
 # Verify SHA-256 checksum against SHA256SUMS.txt
 if [ -n "$SUMS_URL" ]; then
   TMP_SUMS="${TMP_DIR}/SHA256SUMS.txt"
-  download_to_file "$SUMS_URL" "$TMP_SUMS"
+  http_fetch_file "$SUMS_URL" "$TMP_SUMS"
+  fail_on_http_error "Downloading SHA256SUMS.txt (${TAG_NAME})" "$SUMS_URL" "$TMP_SUMS"
   EXPECTED_SHA="$(awk -v target="$ASSET_NAME" '
     $0 ~ /^[a-fA-F0-9]{64}[[:space:]]+/ {
       fname = $2

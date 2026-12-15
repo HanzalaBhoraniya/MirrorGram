@@ -461,16 +461,25 @@ test('Watch filter/topic pipeline, Forum Topic backup, export dry-run, all 9 dom
   assert.equal(ALL_DOMAINS.length, 9);
   assert.equal(ALL_DOMAINS.every((d) => d.implemented), true);
 
-  // Release workflow contains all 4 targets + SHA256SUMS.txt
+  // Release workflow auto-releases on push to main with all 4 targets + SHA256SUMS.txt
   const workflowPath = path.join(REPO_ROOT, '.github', 'workflows', 'release-cli.yml');
   assert.equal(fs.existsSync(workflowPath), true);
   const workflow = fs.readFileSync(workflowPath, 'utf8');
+  assert.match(workflow, /branches:\s*\n\s*-\s*main/);
+  assert.match(workflow, /paths-ignore:/);
+  assert.match(workflow, /landing\/\*\*/);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /fetch-depth:\s*0/);
+  assert.match(workflow, /fetch-tags:\s*true/);
+  assert.match(workflow, /--compile\s+--minify/);
   assert.match(workflow, /bun-windows-x64/);
   assert.match(workflow, /bun-linux-x64/);
   assert.match(workflow, /bun-darwin-arm64/);
   assert.match(workflow, /bun-linux-arm64/);
   assert.match(workflow, /SHA256SUMS\.txt/);
-  assert.match(workflow, /softprops\/action-gh-release@v2/);
+  assert.match(workflow, /softprops\/action-gh-release@v3/);
+  assert.match(workflow, /make_latest:\s*true/);
+  assert.match(workflow, /overwrite_files:\s*true/);
 
   // CLI dry-run checks for watch, backup --topic, export, and export members
   const dataDir = createTempDir('mirrorgram-phase4-cli-');

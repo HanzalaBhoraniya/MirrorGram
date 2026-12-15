@@ -49,6 +49,11 @@ test('landing/install.sh passes bash syntax check and maps Linux, macOS, and Ter
   assert.match(script, /\.bashrc/);
   assert.match(script, /\.zshrc/);
   assert.match(script, /--version/);
+  // Clear HTTP error handling (no silent curl -f exits)
+  assert.match(script, /%\{http_code\}/);
+  assert.match(script, /HTTP 404/);
+  assert.match(script, /rate limit/i);
+  assert.match(script, /does not contain a matching binary asset/);
 });
 
 test('landing/install.ps1 has valid structure, verifies SHA-256, installs to LOCALAPPDATA without Admin UAC, and updates User PATH', () => {
@@ -71,6 +76,11 @@ test('landing/install.ps1 has valid structure, verifies SHA-256, installs to LOC
   assert.match(script, /\[Environment\]::SetEnvironmentVariable\('Path',\s*\$NewUserPath,\s*'User'\)/);
   assert.match(script, /\$env:Path\s*=/);
   assert.match(script, /--version/);
+  // Clear red HTTP error handling
+  assert.match(script, /HTTP 404/);
+  assert.match(script, /rate limit/i);
+  assert.match(script, /does not contain a matching binary asset/);
+  assert.match(script, /-ForegroundColor Red/);
   // Must NOT request Admin elevation / UAC
   assert.doesNotMatch(script, /#Requires\s+-RunAsAdministrator/i);
   assert.doesNotMatch(script, /'Machine'/);
