@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import PDFDocument from 'pdfkit';
+import type PDFKit from 'pdfkit';
 import { Api, TelegramClient } from 'telegram';
 import { CustomFile } from 'telegram/client/uploads.js';
 import type { PdfCatalogFile } from '../src/types.ts';
@@ -864,7 +864,14 @@ export async function runPdfCatalogJob(params: {
     }, true);
 
     const margin = style === 'photobook' ? 20 : 36;
-    const doc = new PDFDocument({ size: 'A4', margin, autoFirstPage: false });
+    // Load pdfkit's self-contained standalone bundle lazily so compiled Bun binaries
+    // have all unicode tries and standard AFM fonts embedded without external disk reads.
+    const pdfMod = (await import(
+      // @ts-expect-error pdfkit.standalone.js ships without a matching .d.ts declaration
+      '../node_modules/pdfkit/js/pdfkit.standalone.js'
+    )) as unknown as typeof PDFKit | { default: typeof PDFKit };
+    const PDFDocumentCtor = typeof pdfMod === 'function' ? pdfMod : pdfMod.default;
+    const doc = new PDFDocumentCtor({ size: 'A4', margin, autoFirstPage: false });
     const unicodeFont = findUnicodeFontPath();
     const regularFont = unicodeFont ? 'StudioUnicode' : 'Helvetica';
     const boldFont = unicodeFont ? 'StudioUnicode' : 'Helvetica-Bold';
