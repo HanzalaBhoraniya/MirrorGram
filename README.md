@@ -64,7 +64,7 @@ mirrorgram download -s "Source Channel" --types video,doc --min-size 10MB --thre
 
 ---
 
-## Complete 9-Domain Command Reference
+## Complete 11-Domain Command Reference
 
 | Domain | Key Subcommands | What It Does |
 | --- | --- | --- |
@@ -76,7 +76,36 @@ mirrorgram download -s "Source Channel" --types video,doc --min-size 10MB --thre
 | `rebrand` | `config`, `toggle`, `preview` | Entity-safe HTML caption rewriting (`rebrand_rules.json`), handle/link replacement, custom footers, and JPEG video cover overrides |
 | `export` | `export`, `export run`, `export members` | Export full chat history and member lists to `json`, `ndjson`, `md`, or a self-contained dark-mode `html` viewer with media & SHA-256 fingerprints |
 | `watch` | `watch`, `watch start` | Real-time live mirror daemon (`NewMessage` + reconnect resilience) with filters, caption rebranding, `--topic`, and clean `Ctrl+C` shutdown |
+| `group` | `create`, `add`, `list`, `show`, `remove` | Create reusable recipient contact groups from Telegram DM dialogs (`--from-dialogs`, `--mutual`) or `--users` lists |
+| `broadcast` | `broadcast`, `run`, `history` | Paced, spintax-enabled DM broadcaster with `{first_name}` personalization, multi-group deduplication, `--resume`, and `PEER_FLOOD` protection |
 | `audit` | `db`, `logs` | SQLite `PRAGMA integrity_check`, safety snapshots (`db_backups/`), `REINDEX + VACUUM` repair, and secret-redacted diagnostic logs |
+
+### Contact Groups & Safe DM Broadcast (`group` + `broadcast`)
+
+```bash
+# 1. Create a group and pick contacts interactively from your private Telegram DM dialogs
+mirrorgram group create "VIP Buyers" -d "Early access supporters"
+mirrorgram group add "VIP Buyers" --from-dialogs --mutual
+
+# 2. Preview deduplicated recipients, rendered spintax, and estimated pacing time (--dry-run)
+mirrorgram broadcast run -g "VIP Buyers,Beta Testers" \
+  -m "{Hi|Hello|Hey} {first_name}, {check out|take a look at} our v1.1 release!" \
+  --dry-run --json
+
+# 3. Run live paced campaign (35–75s random delay by default) & resume if paused
+mirrorgram broadcast run -g "VIP Buyers,Beta Testers" --message-file ./promo.txt --skip-replied
+mirrorgram broadcast run --resume 1
+mirrorgram broadcast history --id 1
+```
+
+**Spintax & Personalization Variables:**
+- `{Option A|Option B|Option C}` (supports nested `{Hi|Hey {there|friend}}`) randomizes phrasing per recipient.
+- `{first_name}` (falls back cleanly to `"there"`), `{last_name}`, `{full_name}`, and `{username}` personalize every message.
+
+**Built-In `PEER_FLOOD` Safety Guardrails:**
+- Automatically deduplicates overlapping recipients across multiple `--group` lists so no contact receives duplicate DMs.
+- Paces outgoing DMs with randomized delays (`--min-delay 35`, `--max-delay 75` seconds), optional `--limit <n>`, and `--skip-replied` filtering.
+- Skips `USER_PRIVACY_RESTRICTED` and `INPUT_USER_DEACTIVATED` recipients gracefully; waits out short `FloodWaitError` cooldowns (<= 120s + 5s buffer); and **immediately halts** on `PEER_FLOOD` or `FloodWait` > 120s (`paused_peer_flood`), advising you to check `@SpamBot` before running `--resume <campaign_id>`.
 
 ### Global Flags (Available on Every Command)
 - `--dry-run` — Simulate operations without mutating Telegram or SQLite.

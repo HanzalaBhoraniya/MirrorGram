@@ -10,10 +10,12 @@ import packageJson from '../package.json' with { type: 'json' };
 import { registerAuditCommands } from './commands/audit/index.ts';
 import { registerAuthCommands } from './commands/auth/index.ts';
 import { registerBackupCommands } from './commands/backup/index.ts';
+import { registerBroadcastCommands } from './commands/broadcast/index.ts';
 import { registerCatalogCommands } from './commands/catalog/index.ts';
 import { registerChannelCommands } from './commands/channel/index.ts';
 import { registerDownloadCommands } from './commands/download/index.ts';
 import { registerExportCommands } from './commands/export/index.ts';
+import { registerGroupCommands } from './commands/group/index.ts';
 import { registerRebrandCommands } from './commands/rebrand/index.ts';
 import { registerWatchCommands } from './commands/watch/index.ts';
 import { loadMirrorGramConfig } from './core/config.ts';
@@ -50,6 +52,8 @@ export const ALL_DOMAINS: readonly CommandDomain[] = [
   { name: 'rebrand', description: 'Configure entity-safe caption rebranding and video covers', implemented: true },
   { name: 'export', description: 'Export chat history (JSON/NDJSON/MD/HTML), media, and member lists', implemented: true },
   { name: 'watch', description: 'Watch source channels and mirror incoming posts live in real time', implemented: true },
+  { name: 'group', description: 'Manage reusable recipient contact groups from DM dialogs & usernames', implemented: true },
+  { name: 'broadcast', description: 'Send paced, spintax-personalized DM campaigns with PEER_FLOOD guardrails', implemented: true },
   { name: 'audit', description: 'Verify SQLite DB integrity, snapshots, and redacted logs', implemented: true },
 ];
 
@@ -204,13 +208,15 @@ function startCliPreviewServer(version: string, port: number, host: string): voi
 <body>
   <main>
     <h1>MirrorGram CLI v${escapeHtml(version)}</h1>
-    <p class="sub">All 9 CLI domains ready — auth vault, channels, adaptive backup + Forum Topics, parallel swarm downloader, catalogs, rebrand, universal exporter, live watch daemon, audit &amp; in-place self-updater.</p>
+    <p class="sub">All 11 CLI domains ready — auth vault, channels, adaptive backup + Forum Topics, parallel swarm downloader, catalogs, rebrand, universal exporter, live watch daemon, contact groups, DM broadcaster, audit &amp; self-updater.</p>
     <div class="box">
       <div><span class="prompt">$</span> mirrorgram auth login | status | logout | vault</div>
       <div><span class="prompt">$</span> mirrorgram channel list | import | create | permissions | repair</div>
       <div><span class="prompt">$</span> mirrorgram backup run [--topic &lt;id&gt;] | sync | audit</div>
       <div><span class="prompt">$</span> mirrorgram watch [-s &lt;src&gt; -d &lt;dest&gt;] [--topic &lt;id&gt;] [--rebrand]</div>
       <div><span class="prompt">$</span> mirrorgram download [-s &lt;channel&gt; | -u &lt;t.me_link&gt;] [--types video,doc] [--threads 4]</div>
+      <div><span class="prompt">$</span> mirrorgram group create | add [--from-dialogs] | list | show | remove</div>
+      <div><span class="prompt">$</span> mirrorgram broadcast run [-g &lt;groups&gt; | --all-chats] -m &quot;{Hi|Hey} {first_name}!&quot; | history</div>
       <div><span class="prompt">$</span> mirrorgram export [-s &lt;channel&gt;] [--format json|ndjson|md|html] [--with-media] [--members]</div>
       <div><span class="prompt">$</span> mirrorgram catalog pdf | list-channel</div>
       <div><span class="prompt">$</span> mirrorgram rebrand config | toggle | preview</div>
@@ -313,7 +319,7 @@ export function createCliProgram(argv: string[] = process.argv): Command {
       cmd.outputHelp();
     });
 
-  // All 9 core domains wired and ready
+  // All 11 core domains wired and ready
   registerAuthCommands(program);
   registerChannelCommands(program);
   registerBackupCommands(program);
@@ -322,6 +328,8 @@ export function createCliProgram(argv: string[] = process.argv): Command {
   registerRebrandCommands(program);
   registerExportCommands(program);
   registerWatchCommands(program);
+  registerGroupCommands(program);
+  registerBroadcastCommands(program);
   registerAuditCommands(program);
 
   // In-place self-updater command (`mirrorgram update [--check] [--force]`)
@@ -498,6 +506,31 @@ async function runInteractiveLauncher(version: string): Promise<void> {
       });
       if (p.isCancel(sub) || sub === '__back__') continue;
       subArgs = sub === 'dry-run' ? ['watch', 'start', '--dry-run'] : ['watch', 'start'];
+    } else if (selectedDomain === 'group') {
+      const sub = await p.select({
+        message: 'Choose a group command:',
+        options: [
+          { value: 'list', label: 'list', hint: 'List all saved contact groups' },
+          { value: 'show', label: 'show', hint: 'Inspect contacts inside a group' },
+          { value: 'create', label: 'create', hint: 'Create a new contact group' },
+          { value: 'add', label: 'add', hint: 'Add contacts from Telegram DM dialogs' },
+          { value: 'remove', label: 'remove', hint: 'Remove members or delete a group' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = ['group', String(sub)];
+    } else if (selectedDomain === 'broadcast') {
+      const sub = await p.select({
+        message: 'Choose a broadcast command:',
+        options: [
+          { value: 'run', label: 'run', hint: 'Launch interactive DM broadcast wizard' },
+          { value: 'history', label: 'history', hint: 'View past campaigns & delivery logs' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = ['broadcast', String(sub)];
     } else if (selectedDomain === 'audit') {
       const sub = await p.select({
         message: 'Choose an audit command:',

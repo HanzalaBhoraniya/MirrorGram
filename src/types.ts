@@ -211,3 +211,49 @@ export interface DashboardSnapshot {
   };
   job: ActiveJobState;
 }
+
+export interface ContactGroupDTO {
+  id: number;
+  name: string;
+  description: string;
+  created_at: string;
+  member_count: number;
+}
+
+export interface ContactGroupMemberDTO {
+  group_id: number;
+  user_id: string;
+  username: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  phone: string | null;
+  is_mutual: number;
+  added_at: string;
+}
+
+export interface BroadcastCampaignDTO {
+  id: number;
+  name: string | null;
+  target_summary: string;
+  message_template: string;
+  media_path: string | null;
+  status: string;
+  total_count: number;
+  sent_count: number;
+  skipped_count: number;
+  failed_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BroadcastRecipientDTO {
+  campaign_id: number;
+  user_id: string;
+  display_name: string | null;
+  username: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  status: 'pending' | 'sent' | 'skipped' | 'failed';
+  error_reason: string | null;
+  updated_at: string;
+}

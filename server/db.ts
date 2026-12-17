@@ -4,8 +4,12 @@ import path from 'path';
 import type {
   AccountDTO,
   BackupPairSummaryDTO,
+  BroadcastCampaignDTO,
+  BroadcastRecipientDTO,
   ChannelAccessRow,
   ChannelDTO,
+  ContactGroupDTO,
+  ContactGroupMemberDTO,
   DbBackupFile,
   UncertainRecordDTO,
 } from '../src/types.ts';
@@ -537,10 +541,54 @@ class TeleManagerDatabase {
         updated_at REAL NOT NULL,
         PRIMARY KEY(channel_id, msg_id)
       );
+      CREATE TABLE IF NOT EXISTS contact_groups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT UNIQUE NOT NULL,
+        description TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS contact_group_members (
+        group_id INTEGER NOT NULL,
+        user_id TEXT NOT NULL,
+        username TEXT,
+        first_name TEXT,
+        last_name TEXT,
+        phone TEXT,
+        is_mutual INTEGER DEFAULT 0,
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (group_id, user_id),
+        FOREIGN KEY (group_id) REFERENCES contact_groups(id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS broadcast_campaigns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT,
+        target_summary TEXT NOT NULL,
+        message_template TEXT NOT NULL,
+        media_path TEXT,
+        status TEXT NOT NULL,
+        total_count INTEGER DEFAULT 0,
+        sent_count INTEGER DEFAULT 0,
+        skipped_count INTEGER DEFAULT 0,
+        failed_count INTEGER DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS broadcast_recipients (
+        campaign_id INTEGER NOT NULL,
+        user_id TEXT NOT NULL,
+        display_name TEXT,
+        status TEXT NOT NULL,
+        error_reason TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (campaign_id, user_id),
+        FOREIGN KEY (campaign_id) REFERENCES broadcast_campaigns(id) ON DELETE CASCADE
+      );
       CREATE INDEX IF NOT EXISTS idx_transfer_lookup ON transfer_history (source_id, dest_id, status);
       CREATE INDEX IF NOT EXISTS idx_transfer_method ON transfer_history (source_id, dest_id, method);
       CREATE INDEX IF NOT EXISTS idx_channel_links_source ON channel_links (source_id, relation);
       CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads (channel_id, status);
+      CREATE INDEX IF NOT EXISTS idx_contact_group_members_group ON contact_group_members (group_id);
+      CREATE INDEX IF NOT EXISTS idx_broadcast_recipients_status ON broadcast_recipients (campaign_id, status);
     `);
 
     // Backwards-compatible column migrations matching Python Telethon suite
@@ -581,6 +629,11 @@ class TeleManagerDatabase {
     this.ensureColumn('cursors', 'last_verified_id', 'INTEGER');
     this.ensureColumn('cursors', 'verified_at', 'REAL');
     this.ensureColumn('cursors', 'completed', 'INTEGER NOT NULL DEFAULT 0');
+
+    // Additive metadata columns for lossless --resume personalization
+    this.ensureColumn('broadcast_recipients', 'username', 'TEXT');
+    this.ensureColumn('broadcast_recipients', 'first_name', 'TEXT');
+    this.ensureColumn('broadcast_recipients', 'last_name', 'TEXT');
   }
 
   public createSafetyBackup(label = 'manual'): DbBackupFile {
@@ -2020,6 +2073,519 @@ class TeleManagerDatabase {
     }
 
     return { decrypted: decoded.length, skipped };
+  }
+
+  // ---------------- CONTACT GROUPS & BROADCAST CAMPAIGNS ----------------
+
+  public createContactGroup(name: string, description = ''): ContactGroupDTO {
+    this.ensureOpen();
+    const cleanName = String(name || '').trim();
+    if (!cleanName) {
+      throw new Error('Group name cannot be empty.');
+    }
+    const existing = this.getContactGroup(cleanName);
+    if (existing) {
+      throw new Error(`Contact group "${existing.name}" already exists.`);
+    }
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare('INSERT INTO contact_groups (name, description, created_at) VALUES (?, ?, ?)')
+      .run(cleanName, String(description || '').trim(), now);
+    this.flush();
+    return {
+      id: Number(res.lastInsertRowid),
+      name: cleanName,
+      description: String(description || '').trim(),
+      created_at: now,
+      member_count: 0,
+    };
+  }
+
+  public getContactGroup(nameOrId: string | number): ContactGroupDTO | null {
+    this.ensureOpen();
+    let row: Record<string, unknown> | undefined;
+    if (typeof nameOrId === 'number' || /^\d+$/.test(String(nameOrId).trim())) {
+      row = this.db
+        .prepare(
+          `SELECT g.id, g.name, g.description, g.created_at, COUNT(m.user_id) AS member_count
+           FROM contact_groups g
+           LEFT JOIN contact_group_members m ON m.group_id = g.id
+           WHERE g.id = ?
+           GROUP BY g.id`
+        )
+        .get(Number(nameOrId));
+    }
+    if (!row) {
+      const cleanName = String(nameOrId || '').trim();
+      row = this.db
+        .prepare(
+          `SELECT g.id, g.name, g.description, g.created_at, COUNT(m.user_id) AS member_count
+           FROM contact_groups g
+           LEFT JOIN contact_group_members m ON m.group_id = g.id
+           WHERE g.name = ?
+           GROUP BY g.id`
+        )
+        .get(cleanName);
+      if (!row && cleanName) {
+        row = this.db
+          .prepare(
+            `SELECT g.id, g.name, g.description, g.created_at, COUNT(m.user_id) AS member_count
+             FROM contact_groups g
+             LEFT JOIN contact_group_members m ON m.group_id = g.id
+             WHERE LOWER(g.name) = LOWER(?)
+             GROUP BY g.id`
+          )
+          .get(cleanName);
+      }
+    }
+    if (!row) return null;
+    return {
+      id: Number(row.id),
+      name: String(row.name),
+      description: String(row.description || ''),
+      created_at: String(row.created_at),
+      member_count: Number(row.member_count || 0),
+    };
+  }
+
+  public getOrCreateContactGroup(
+    name: string,
+    description = ''
+  ): { group: ContactGroupDTO; created: boolean } {
+    const existing = this.getContactGroup(name);
+    if (existing) {
+      return { group: existing, created: false };
+    }
+    return { group: this.createContactGroup(name, description), created: true };
+  }
+
+  public listContactGroups(): ContactGroupDTO[] {
+    this.ensureOpen();
+    const rows = this.db
+      .prepare(
+        `SELECT g.id, g.name, g.description, g.created_at, COUNT(m.user_id) AS member_count
+         FROM contact_groups g
+         LEFT JOIN contact_group_members m ON m.group_id = g.id
+         GROUP BY g.id
+         ORDER BY g.name COLLATE NOCASE ASC`
+      )
+      .all();
+    return rows.map((row) => ({
+      id: Number(row.id),
+      name: String(row.name),
+      description: String(row.description || ''),
+      created_at: String(row.created_at),
+      member_count: Number(row.member_count || 0),
+    }));
+  }
+
+  public deleteContactGroup(nameOrId: string | number): boolean {
+    this.ensureOpen();
+    const group = this.getContactGroup(nameOrId);
+    if (!group) return false;
+    this.runInTransaction(() => {
+      this.db.prepare('DELETE FROM contact_group_members WHERE group_id = ?').run(group.id);
+      this.db.prepare('DELETE FROM contact_groups WHERE id = ?').run(group.id);
+    });
+    this.flush();
+    return true;
+  }
+
+  public upsertContactGroupMembers(
+    groupId: number,
+    members: Array<{
+      user_id: string | number | bigint;
+      username?: string | null;
+      first_name?: string | null;
+      last_name?: string | null;
+      phone?: string | null;
+      is_mutual?: boolean | number;
+    }>
+  ): { added: number; updated: number } {
+    this.ensureOpen();
+    const now = new Date().toISOString();
+    let added = 0;
+    let updated = 0;
+
+    this.runInTransaction(() => {
+      const checkStmt = this.db.prepare(
+        'SELECT user_id FROM contact_group_members WHERE group_id = ? AND user_id = ? LIMIT 1'
+      );
+      const upsertStmt = this.db.prepare(`
+        INSERT INTO contact_group_members (
+          group_id, user_id, username, first_name, last_name, phone, is_mutual, added_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(group_id, user_id) DO UPDATE SET
+          username = COALESCE(excluded.username, contact_group_members.username),
+          first_name = COALESCE(excluded.first_name, contact_group_members.first_name),
+          last_name = COALESCE(excluded.last_name, contact_group_members.last_name),
+          phone = COALESCE(excluded.phone, contact_group_members.phone),
+          is_mutual = excluded.is_mutual
+      `);
+
+      for (const m of members) {
+        const userId = String(m.user_id).trim();
+        if (!userId) continue;
+        const exists = checkStmt.get(groupId, userId);
+        const cleanUsername = m.username ? String(m.username).trim().replace(/^@+/, '') : null;
+        upsertStmt.run(
+          groupId,
+          userId,
+          cleanUsername || null,
+          m.first_name ? String(m.first_name).trim() : null,
+          m.last_name ? String(m.last_name).trim() : null,
+          m.phone ? normalizePhoneNumber(m.phone) : null,
+          m.is_mutual ? 1 : 0,
+          now
+        );
+        if (exists) {
+          updated++;
+        } else {
+          added++;
+        }
+      }
+    });
+
+    this.flush();
+    return { added, updated };
+  }
+
+  public listContactGroupMembers(groupId: number): ContactGroupMemberDTO[] {
+    this.ensureOpen();
+    const rows = this.db
+      .prepare(
+        `SELECT group_id, user_id, username, first_name, last_name, phone, is_mutual, added_at
+         FROM contact_group_members
+         WHERE group_id = ?
+         ORDER BY COALESCE(first_name, username, user_id) COLLATE NOCASE ASC`
+      )
+      .all(groupId);
+    return rows.map((row) => ({
+      group_id: Number(row.group_id),
+      user_id: String(row.user_id),
+      username: row.username ? String(row.username) : null,
+      first_name: row.first_name ? String(row.first_name) : null,
+      last_name: row.last_name ? String(row.last_name) : null,
+      phone: row.phone ? String(row.phone) : null,
+      is_mutual: Number(row.is_mutual || 0),
+      added_at: String(row.added_at),
+    }));
+  }
+
+  public removeContactGroupMembers(
+    groupId: number,
+    queries: string[]
+  ): { removed: number; remaining: number } {
+    this.ensureOpen();
+    const members = this.listContactGroupMembers(groupId);
+    const toDeleteIds = new Set<string>();
+
+    for (const q of queries) {
+      const trimmed = String(q || '').trim();
+      if (!trimmed) continue;
+      const lowerNoAt = trimmed.toLowerCase().replace(/^@+/, '');
+      const normalizedPhone = normalizePhoneNumber(trimmed);
+
+      for (const m of members) {
+        if (
+          m.user_id === trimmed ||
+          (m.username && m.username.toLowerCase() === lowerNoAt) ||
+          (m.phone && normalizedPhone && m.phone === normalizedPhone)
+        ) {
+          toDeleteIds.add(m.user_id);
+        }
+      }
+    }
+
+    if (toDeleteIds.size > 0) {
+      this.runInTransaction(() => {
+        const delStmt = this.db.prepare(
+          'DELETE FROM contact_group_members WHERE group_id = ? AND user_id = ?'
+        );
+        for (const uid of toDeleteIds) {
+          delStmt.run(groupId, uid);
+        }
+      });
+      this.flush();
+    }
+
+    const remainingRow = this.db
+      .prepare('SELECT COUNT(*) AS c FROM contact_group_members WHERE group_id = ?')
+      .get(groupId) as { c: number };
+    return {
+      removed: toDeleteIds.size,
+      remaining: Number(remainingRow?.c || 0),
+    };
+  }
+
+  public getDeduplicatedMembersForGroups(groupNames: string[]): {
+    groups: ContactGroupDTO[];
+    members: ContactGroupMemberDTO[];
+    missingGroups: string[];
+  } {
+    this.ensureOpen();
+    const groups: ContactGroupDTO[] = [];
+    const seenGroupIds = new Set<number>();
+    const missingGroups: string[] = [];
+    const byUserId = new Map<string, ContactGroupMemberDTO>();
+
+    for (const rawName of groupNames) {
+      const name = String(rawName || '').trim();
+      if (!name) continue;
+      const group = this.getContactGroup(name);
+      if (!group) {
+        missingGroups.push(name);
+        continue;
+      }
+      if (!seenGroupIds.has(group.id)) {
+        seenGroupIds.add(group.id);
+        groups.push(group);
+        for (const member of this.listContactGroupMembers(group.id)) {
+          const prev = byUserId.get(member.user_id);
+          if (!prev) {
+            byUserId.set(member.user_id, member);
+          } else {
+            byUserId.set(member.user_id, {
+              ...prev,
+              username: prev.username || member.username,
+              first_name: prev.first_name || member.first_name,
+              last_name: prev.last_name || member.last_name,
+              phone: prev.phone || member.phone,
+              is_mutual: prev.is_mutual || member.is_mutual,
+            });
+          }
+        }
+      }
+    }
+
+    return {
+      groups,
+      members: Array.from(byUserId.values()),
+      missingGroups,
+    };
+  }
+
+  public createBroadcastCampaign(params: {
+    name?: string | null;
+    target_summary: string;
+    message_template: string;
+    media_path?: string | null;
+    status?: string;
+    recipients: Array<{
+      user_id: string | number | bigint;
+      display_name?: string | null;
+      username?: string | null;
+      first_name?: string | null;
+      last_name?: string | null;
+    }>;
+  }): BroadcastCampaignDTO {
+    this.ensureOpen();
+    const now = new Date().toISOString();
+    const status = params.status || 'running';
+
+    // Deduplicate recipients before persisting
+    const dedup = new Map<
+      string,
+      {
+        user_id: string;
+        display_name: string | null;
+        username: string | null;
+        first_name: string | null;
+        last_name: string | null;
+      }
+    >();
+    for (const r of params.recipients) {
+      const uid = String(r.user_id).trim();
+      if (!uid || dedup.has(uid)) continue;
+      dedup.set(uid, {
+        user_id: uid,
+        display_name: r.display_name ? String(r.display_name).trim() : null,
+        username: r.username ? String(r.username).trim().replace(/^@+/, '') : null,
+        first_name: r.first_name ? String(r.first_name).trim() : null,
+        last_name: r.last_name ? String(r.last_name).trim() : null,
+      });
+    }
+
+    let campaignId = 0;
+    this.runInTransaction(() => {
+      const insertCampaign = this.db.prepare(`
+        INSERT INTO broadcast_campaigns (
+          name, target_summary, message_template, media_path, status,
+          total_count, sent_count, skipped_count, failed_count, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)
+      `);
+      const res = insertCampaign.run(
+        params.name ? String(params.name).trim() : null,
+        params.target_summary,
+        params.message_template,
+        params.media_path || null,
+        status,
+        dedup.size,
+        now,
+        now
+      );
+      campaignId = Number(res.lastInsertRowid);
+
+      const insertRecipient = this.db.prepare(`
+        INSERT INTO broadcast_recipients (
+          campaign_id, user_id, display_name, username, first_name, last_name, status, error_reason, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?)
+      `);
+      for (const r of dedup.values()) {
+        insertRecipient.run(
+          campaignId,
+          r.user_id,
+          r.display_name,
+          r.username,
+          r.first_name,
+          r.last_name,
+          now
+        );
+      }
+    });
+
+    this.flush();
+    return this.getBroadcastCampaign(campaignId)!;
+  }
+
+  public getBroadcastCampaign(id: number): BroadcastCampaignDTO | null {
+    this.ensureOpen();
+    const row = this.db
+      .prepare('SELECT * FROM broadcast_campaigns WHERE id = ? LIMIT 1')
+      .get(Number(id));
+    if (!row) return null;
+    return {
+      id: Number(row.id),
+      name: row.name ? String(row.name) : null,
+      target_summary: String(row.target_summary),
+      message_template: String(row.message_template),
+      media_path: row.media_path ? String(row.media_path) : null,
+      status: String(row.status),
+      total_count: Number(row.total_count || 0),
+      sent_count: Number(row.sent_count || 0),
+      skipped_count: Number(row.skipped_count || 0),
+      failed_count: Number(row.failed_count || 0),
+      created_at: String(row.created_at),
+      updated_at: String(row.updated_at),
+    };
+  }
+
+  public listBroadcastCampaigns(limit = 50): BroadcastCampaignDTO[] {
+    this.ensureOpen();
+    const rows = this.db
+      .prepare('SELECT * FROM broadcast_campaigns ORDER BY id DESC LIMIT ?')
+      .all(Math.max(1, Math.min(500, Math.floor(limit))));
+    return rows.map((row) => ({
+      id: Number(row.id),
+      name: row.name ? String(row.name) : null,
+      target_summary: String(row.target_summary),
+      message_template: String(row.message_template),
+      media_path: row.media_path ? String(row.media_path) : null,
+      status: String(row.status),
+      total_count: Number(row.total_count || 0),
+      sent_count: Number(row.sent_count || 0),
+      skipped_count: Number(row.skipped_count || 0),
+      failed_count: Number(row.failed_count || 0),
+      created_at: String(row.created_at),
+      updated_at: String(row.updated_at),
+    }));
+  }
+
+  public listBroadcastRecipients(
+    campaignId: number,
+    statusFilter?: BroadcastRecipientDTO['status']
+  ): BroadcastRecipientDTO[] {
+    this.ensureOpen();
+    const rows = statusFilter
+      ? this.db
+          .prepare(
+            `SELECT campaign_id, user_id, display_name, username, first_name, last_name, status, error_reason, updated_at
+             FROM broadcast_recipients
+             WHERE campaign_id = ? AND status = ?
+             ORDER BY rowid ASC`
+          )
+          .all(Number(campaignId), statusFilter)
+      : this.db
+          .prepare(
+            `SELECT campaign_id, user_id, display_name, username, first_name, last_name, status, error_reason, updated_at
+             FROM broadcast_recipients
+             WHERE campaign_id = ?
+             ORDER BY rowid ASC`
+          )
+          .all(Number(campaignId));
+
+    return rows.map((row) => ({
+      campaign_id: Number(row.campaign_id),
+      user_id: String(row.user_id),
+      display_name: row.display_name ? String(row.display_name) : null,
+      username: row.username ? String(row.username) : null,
+      first_name: row.first_name ? String(row.first_name) : null,
+      last_name: row.last_name ? String(row.last_name) : null,
+      status: String(row.status) as BroadcastRecipientDTO['status'],
+      error_reason: row.error_reason ? String(row.error_reason) : null,
+      updated_at: String(row.updated_at),
+    }));
+  }
+
+  public updateBroadcastRecipientStatus(
+    campaignId: number,
+    userId: string,
+    status: BroadcastRecipientDTO['status'],
+    errorReason: string | null = null
+  ): void {
+    this.ensureOpen();
+    const now = new Date().toISOString();
+    this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `UPDATE broadcast_recipients
+           SET status = ?, error_reason = ?, updated_at = ?
+           WHERE campaign_id = ? AND user_id = ?`
+        )
+        .run(status, errorReason, now, Number(campaignId), String(userId));
+
+      const counts = this.db
+        .prepare(
+          `SELECT
+             SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent_c,
+             SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END) AS skipped_c,
+             SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_c,
+             COUNT(*) AS total_c
+           FROM broadcast_recipients
+           WHERE campaign_id = ?`
+        )
+        .get(Number(campaignId)) as {
+        sent_c: number | null;
+        skipped_c: number | null;
+        failed_c: number | null;
+        total_c: number | null;
+      };
+
+      this.db
+        .prepare(
+          `UPDATE broadcast_campaigns
+           SET total_count = ?, sent_count = ?, skipped_count = ?, failed_count = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          Number(counts?.total_c || 0),
+          Number(counts?.sent_c || 0),
+          Number(counts?.skipped_c || 0),
+          Number(counts?.failed_c || 0),
+          now,
+          Number(campaignId)
+        );
+    });
+    this.flush();
+  }
+
+  public updateBroadcastCampaignStatus(campaignId: number, status: string): void {
+    this.ensureOpen();
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE broadcast_campaigns SET status = ?, updated_at = ? WHERE id = ?')
+      .run(status, now, Number(campaignId));
+    this.flush();
   }
 }
 
