@@ -64,7 +64,7 @@ mirrorgram download -s "Source Channel" --types video,doc --min-size 10MB --thre
 
 ---
 
-## Complete 11-Domain Command Reference
+## Complete 18-Domain Command Reference
 
 | Domain | Key Subcommands | What It Does |
 | --- | --- | --- |
@@ -75,9 +75,16 @@ mirrorgram download -s "Source Channel" --types video,doc --min-size 10MB --thre
 | `catalog` | `pdf`, `list-channel` | Generate A4 Pure Photo Books, Annotated Catalog PDFs, and synced visual Image List Channels |
 | `rebrand` | `config`, `toggle`, `preview` | Entity-safe HTML caption rewriting (`rebrand_rules.json`), handle/link replacement, custom footers, and JPEG video cover overrides |
 | `export` | `export`, `export run`, `export members` | Export full chat history and member lists to `json`, `ndjson`, `md`, or a self-contained dark-mode `html` viewer with media & SHA-256 fingerprints |
-| `watch` | `watch`, `watch start` | Real-time live mirror daemon (`NewMessage` + reconnect resilience) with filters, caption rebranding, `--topic`, and clean `Ctrl+C` shutdown |
+| `watch` | `watch`, `watch start` | Real-time live mirror daemon (`NewMessage` + reconnect resilience) with filters, `--ai-filter`, `--translate`, `--ai-rename`, caption rebranding, and `--topic` |
 | `group` | `create`, `add`, `list`, `show`, `remove` | Create reusable recipient contact groups from Telegram DM dialogs (`--from-dialogs`, `--mutual`) or `--users` lists |
 | `broadcast` | `broadcast`, `run`, `history` | Paced, spintax-enabled DM broadcaster with `{first_name}` personalization, multi-group deduplication, `--resume`, and `PEER_FLOOD` protection |
+| `inbox` | `unread`, `read`, `mute` | Triage unread chats (`--interactive`), bulk mark read (`channels.readHistory` / `messages.readHistory`), and mute/unmute inactive dialogs |
+| `clean` | `my-messages`, `service`, `deleted-accounts` | Safely delete self-authored messages (`--before`, `--match`), remove join/pin service notices, and purge dead-account DMs |
+| `schedule` | `add`, `list`, `remove`, `note` (+ `mirrorgram note`) | Queue native server-side scheduled messages (`--at +2h`, `YYYY-MM-DD HH:mm`) and push quick notes/files straight to Saved Messages (`me`) |
+| `away` | `away`, `away start` | Cooldown-protected incoming DM auto-responder with `{first_name}`/spintax, `--until`, `--contacts-only`, and bot/`777000` guards |
+| `ai` | `setup`, `transcribe`, `digest`, `index`, `ask` | Optional BYOK AI workflows: Gemini/Groq/OpenRouter/Ollama setup, Whisper/local STT transcription, unread digests, and FTS5 cited Q&A |
+| `mcp` | `mcp`, `mcp serve` | Stdio JSON-RPC 2.0 MCP server for Claude Desktop, Cursor, and Codex (read/draft tools default; `--allow-send` opt-in) |
+| `launch` | `check` | Pre-post group readiness check inspecting slowmode, hidden members, default member permissions, rule keywords, and moderation bots |
 | `audit` | `db`, `logs` | SQLite `PRAGMA integrity_check`, safety snapshots (`db_backups/`), `REINDEX + VACUUM` repair, and secret-redacted diagnostic logs |
 
 ### Contact Groups & Safe DM Broadcast (`group` + `broadcast`)
@@ -107,12 +114,82 @@ mirrorgram broadcast history --id 1
 - Paces outgoing DMs with randomized delays (`--min-delay 35`, `--max-delay 75` seconds), optional `--limit <n>`, and `--skip-replied` filtering.
 - Skips `USER_PRIVACY_RESTRICTED` and `INPUT_USER_DEACTIVATED` recipients gracefully; waits out short `FloodWaitError` cooldowns (<= 120s + 5s buffer); and **immediately halts** on `PEER_FLOOD` or `FloodWait` > 120s (`paused_peer_flood`), advising you to check `@SpamBot` before running `--resume <campaign_id>`.
 
+### Daily Quality-of-Life Tools (`inbox`, `clean`, `schedule`, `note`, `away`)
+
+```bash
+# Triage unread DMs interactively, bulk mark channels/bots read, or mute inactive chats
+mirrorgram inbox unread --type dm --interactive
+mirrorgram inbox read --channels --bots --dry-run
+mirrorgram inbox mute --inactive 30d -y
+
+# Preview and safely clean self-authored messages, service notices, or dead DMs
+mirrorgram clean my-messages -c @alice --before 2026-06-01 --match "temp|draft" --dry-run
+mirrorgram clean service -c "My Group" --limit 500
+mirrorgram clean deleted-accounts --remove-from-groups
+
+# Server-side scheduled messages (delivers even when PC is off) + quick Saved Messages notes
+mirrorgram schedule add -t @alice --at "+2h" -m "Checking back in!"
+mirrorgram schedule add -t "VIP Buyers" --at "2026-12-20 09:00" -m "Hey {first_name}, launch is live!"
+mirrorgram schedule list -t me --json
+mirrorgram schedule remove -t me --id 42,43
+mirrorgram note "Server backup verified"
+echo "Quick stdin note" | mirrorgram note --file ./report.pdf
+
+# Cooldown-protected Away Auto-Responder (private DMs only; skips bots, 777000, groups)
+mirrorgram away -m "{Hi|Hello} {first_name}, OOO right now — back soon!" --cooldown 12 --until 4h --contacts-only
+```
+
+### Optional BYOK AI Workflows, Stdio MCP & Group Preflight (`ai`, `watch`, `mcp`, `launch`)
+
+Everything AI-related in MirrorGram is strictly **Bring-Your-Own-Key (BYOK)** and completely dormant until you configure a provider:
+- **Free-tier cloud & offline providers supported:** Google Gemini (`gemini-2.5-flash`), Groq (`llama-3.3-70b-versatile` + `whisper-large-v3-turbo` STT), OpenRouter (`:free` & paid models), Ollama (`http://127.0.0.1:11434/v1`, no key required), or any custom OpenAI-compatible endpoint.
+- **Privacy overview:** Google Gemini's free tier may be used by Google to improve its products under Google's API terms; use **Ollama + `--stt-provider local`** (`whisper {file}`) to run 100% locally with zero third-party requests. Keys stored via `mirrorgram ai setup` are protected at rest (`mgenc:v1:` or `enc:v1:` when vault is active) and redacted from logs.
+
+```bash
+# 1. Configure BYOK Chat + Whisper / Local STT (or check status)
+mirrorgram ai setup --provider gemini --api-key "AIza..." --stt-provider groq --stt-key "gsk_..."
+mirrorgram ai setup --status
+
+# 2. Voice & video-note transcription (cached in tele_manager.db; 25 MB cloud cap, unlimited via --local-stt-cmd)
+mirrorgram ai transcribe -s "Team Chat" --limit 5 --format srt --save-to-notes
+
+# 3. Unread / channel digest (--since 24h) + token estimate dry-run
+mirrorgram ai digest --since 24h --dry-run
+mirrorgram ai digest -s "AI Research" --since 7d --to-saved
+
+# 4. Local FTS5 archive indexing & cited Q&A
+mirrorgram ai index -s "Engineering Feed" --limit 500
+mirrorgram ai ask -s "Engineering Feed" "What did we decide on database migrations?"
+
+# 5. Smart AI Watch upgrades (criteria filter, URL-safe translation & readable filenames)
+mirrorgram watch -s "News Feed" -d "Spanish Digest" \
+  --ai-filter "Only release announcements or security advisories" \
+  --ai-fail-mode skip --translate Spanish --ai-rename
+
+# 6. Pre-post group rule, slowmode & moderation-bot check
+mirrorgram launch check -c @some_community_group --json
+```
+
+**Connect Claude Desktop / Cursor / Codex via Stdio MCP (`mirrorgram mcp`):**
+Read-only and local draft tools (`list_channels`, `list_unread`, `search_messages`, `get_recent_messages`, `get_transcript`, `draft_reply`, `ai_digest`) are exposed by default; `send_message` is only enabled if you add `"--allow-send"` to `args`.
+
+```json
+{
+  "mcpServers": {
+    "mirrorgram": {
+      "command": "mirrorgram",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
 ### Global Flags (Available on Every Command)
 - `--dry-run` — Simulate operations without mutating Telegram or SQLite.
 - `--json` — Emit clean structured JSON to `stdout` and route logs/progress to `stderr`.
 - `-y, --yes` — Skip interactive confirmation prompts for scripts and cron jobs.
 - `--no-color` — Disable ANSI colors (also auto-disabled when not a TTY or `NO_COLOR` is set).
-- `-c, --config <path>` / `--ignore-config` — Load or bypass `mirrorgram.conf`.
+- `--config <path>` / `--ignore-config` — Load or bypass `mirrorgram.conf`.
 - `-U, --update` — Check GitHub Releases and self-update the standalone binary in-place.
 
 ---

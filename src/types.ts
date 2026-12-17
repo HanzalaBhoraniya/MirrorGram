@@ -257,3 +257,56 @@ export interface BroadcastRecipientDTO {
   error_reason: string | null;
   updated_at: string;
 }
+
+export interface AwayCooldownDTO {
+  user_id: string;
+  display_name: string | null;
+  last_replied_at: string;
+  reply_count: number;
+}
+
+export interface AwayLogDTO {
+  id: number;
+  user_id: string;
+  display_name: string | null;
+  incoming_preview: string | null;
+  replied_at: string;
+}
+
+export type AiProviderName = 'gemini' | 'groq' | 'openrouter' | 'ollama' | 'custom';
+export type SttProviderName = 'groq' | 'custom' | 'local';
+
+export interface AiTranscriptDTO {
+  chat_id: string;
+  msg_id: number;
+  source_type: string;
+  language: string | null;
+  model: string | null;
+  transcript: string;
+  duration_sec: number | null;
+  created_at: string;
+}
+
+export interface AiArchiveMessageDTO {
+  chat_id: string;
+  chat_title: string | null;
+  msg_id: number;
+  date_iso: string;
+  sender_name: string | null;
+  text_content: string;
+  media_type: string | null;
+  link: string | null;
+}
+
+export interface AiSearchHitDTO {
+  source: 'archive' | 'transcript';
+  chat_id: string;
+  chat_title: string | null;
+  msg_id: number;
+  date_iso: string;
+  sender_name: string | null;
+  text_content: string;
+  media_type: string | null;
+  link: string | null;
+  score: number;
+}

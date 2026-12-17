@@ -1,27 +1,33 @@
-<!-- MirrorGram CLI v1.0.0 — Official Marketing Landing Page -->
 <!DOCTYPE html>
-<html lang="en" class="dark scroll-smooth">
+<html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MirrorGram CLI — Multi-Account Telegram Backup, Protected Relay &amp; Media Downloader</title>
+  <title>MirrorGram CLI — Mirror, archive, and master Telegram from one binary</title>
   <meta
     name="description"
-    content="Copy full Telegram channel history, bridge copy-protected (noforwards) posts across accounts, rebrand captions safely, and download media with parallel DC workers—all in one standalone binary for Windows, Linux, macOS, and Termux."
+    content="Relay copy-protected Telegram channels across accounts, rebrand captions without breaking formatting, download media with parallel DC workers, and build clickable PDF catalogs from one standalone binary."
   />
-  <meta property="og:title" content="MirrorGram CLI — Multi-Account Telegram Backup, Relay &amp; Media Downloader" />
+  <meta property="og:title" content="MirrorGram CLI — Mirror, archive, and master Telegram from one binary" />
   <meta
     property="og:description"
-    content="Zero-dependency standalone CLI for Telegram channel backups, noforwards protected relays, parallel DC downloads, rebranding, catalogs, and live mirroring."
+    content="Zero-dependency standalone CLI for Telegram channel backups, noforwards protected relays, parallel DC downloads, rebranding, visual PDF catalogs, and live mirroring."
   />
   <meta property="og:url" content="https://mirrorgram.vercel.app" />
   <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="MirrorGram CLI — Mirror, archive, and master Telegram from one binary" />
+  <meta
+    name="twitter:description"
+    content="Relay copy-protected channels across accounts, rebrand captions safely, download media with parallel DC workers, and build clickable PDF catalogs."
+  />
   <link rel="canonical" href="https://mirrorgram.vercel.app" />
-  <meta name="theme-color" content="#10131A" />
-  <link rel="icon" type="image/svg+xml" href="./assets/mirrorgram-icon.svg" />
-  <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png" />
-  <link rel="icon" type="image/png" sizes="16x16" href="./assets/favicon-16x16.png" />
-  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png" />
+  <meta name="theme-color" content="#09090B" />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='5' fill='%2309090B'/%3E%3Cpath d='M12 3L20.5 7.9V16.1L12 21L3.5 16.1V7.9L12 3Z' stroke='%23F4F4F5' stroke-width='1.5'/%3E%3Cpath d='M12 3V21' stroke='%232AABEE' stroke-width='1.5'/%3E%3Cpath d='M12 12L20.5 7.9' stroke='rgba(255,255,255,0.4)' stroke-width='1.2'/%3E%3Cpath d='M12 12L3.5 7.9' stroke='rgba(255,255,255,0.4)' stroke-width='1.2'/%3E%3C/svg%3E"
+  />
 
   <script>
     window.MIRRORGRAM_DOWNLOADS = {
@@ -35,43 +41,53 @@
 
   <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
   <script id="tailwind-config">
+    /** @type {import('tailwindcss').Config} */
     globalThis.tailwind = globalThis.tailwind || {};
     globalThis.tailwind.config = {
       darkMode: 'class',
       theme: {
         extend: {
           colors: {
-            'primary': '#8ED5FF',
-            'on-primary': '#00354A',
-            'primary-container': '#38BDF8',
-            'on-primary-container': '#002B3D',
-            'secondary': '#FFB95F',
-            'on-secondary': '#472A00',
-            'secondary-container': '#3B280E',
-            'on-secondary-container': '#FFDDB8',
-            'success': '#6EE7B7',
-            'on-success': '#022C22',
-            'success-container': '#123128',
-            'on-success-container': '#A7F3D0',
-            'background': '#10131A',
-            'on-background': '#E0E2EC',
-            'surface': '#10131A',
-            'surface-container-lowest': '#0B0E15',
-            'surface-container-low': '#171B24',
-            'surface-container': '#1D222D',
-            'surface-container-high': '#252B38',
-            'surface-container-highest': '#313847',
-            'on-surface': '#E6EAF2',
-            'on-surface-variant': '#B2BECC',
-            'outline': '#8290A0',
-            'outline-variant': '#2A3242',
-            'scrim': '#000000',
+            'canvas': '#09090B',
+            'band': '#0E0E11',
+            'surface': '#131317',
+            'surface-high': '#1A1A20',
+            'ink': '#F4F4F5',
+            'ink-muted': '#A1A1AA',
+            'ink-subtle': '#8E8E98',
+            'sky': '#2AABEE',
+            'sky-hover': '#40B7F5',
+            'on-sky': '#09090B',
+            'core': '#22C55E',
+            'beta': '#F59E0B',
+            'hairline': 'rgba(255, 255, 255, 0.08)',
+            'hairline-strong': 'rgba(255, 255, 255, 0.14)',
+            'pure-white': '#FFFFFF',
+          },
+          borderRadius: {
+            'none': '0px',
+            'sm': '4px',
+            'md': '8px',
+            'lg': '12px',
+            'xl': '16px',
+            'full': '9999px',
           },
           fontFamily: {
-            'display': ['"Plus Jakarta Sans"', 'sans-serif'],
-            'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
-            'body': ['"DM Sans"', 'sans-serif'],
-            'mono': ['"IBM Plex Mono"', 'monospace'],
+            'sans': ['"IBM Plex Sans"', 'sans-serif'],
+            'display': ['"IBM Plex Sans"', 'sans-serif'],
+            'body': ['"IBM Plex Sans"', 'sans-serif'],
+            'mono': ['"JetBrains Mono"', 'monospace'],
+          },
+          fontSize: {
+            'display-hero': ['46px', { lineHeight: '1.1', letterSpacing: '-0.03em', fontWeight: '600' }],
+            'section-title': ['30px', { lineHeight: '1.2', letterSpacing: '-0.02em', fontWeight: '600' }],
+            'sub-title': ['18px', { lineHeight: '1.35', letterSpacing: '-0.01em', fontWeight: '600' }],
+            'body-lead': ['16px', { lineHeight: '1.6', letterSpacing: '0em', fontWeight: '400' }],
+            'body-md': ['14px', { lineHeight: '1.55', letterSpacing: '0em', fontWeight: '400' }],
+            'body-sm': ['13px', { lineHeight: '1.5', letterSpacing: '0em', fontWeight: '400' }],
+            'mono-md': ['13px', { lineHeight: '1.5', letterSpacing: '0em', fontWeight: '500' }],
+            'mono-sm': ['12px', { lineHeight: '1.45', letterSpacing: '0em', fontWeight: '500' }],
+            'mono-xs': ['11px', { lineHeight: '1.35', letterSpacing: '0.02em', fontWeight: '500' }],
           },
         },
       },
@@ -79,24 +95,18 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;family=Plus+Jakarta+Sans:wght@600;700;800&amp;display=swap" rel="stylesheet" />
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap"
+    rel="stylesheet"
+  />
   <style>
-    .material-symbols-outlined {
-      display: inline-block;
-      width: 1em;
-      height: 1em;
-      line-height: 1 !important;
-      box-sizing: content-box;
-      overflow: hidden;
-      white-space: nowrap;
-      direction: ltr;
-      vertical-align: middle;
-    }
-    .headline-balance { text-wrap: balance; }
-    .copy-pretty { text-wrap: pretty; }
-    .terminal-panel {
-      transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    .font-mono { font-variant-numeric: tabular-nums; }
+    [hidden] { display: none !important; }
+    html { scroll-behavior: smooth; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @media (max-width: 639px) {
+      .hero-heading-mobile { font-size: 34px; line-height: 1.12; letter-spacing: -0.025em; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
@@ -107,776 +117,959 @@
     }
   </style>
 </head>
-<body class="bg-surface text-on-surface font-body antialiased min-h-screen selection:bg-primary-container/30 selection:text-primary">
-  <div class="min-h-screen flex flex-col">
+<body class="bg-canvas text-ink font-sans antialiased min-h-screen selection:bg-sky selection:text-on-sky">
 
-    <!-- Top Site Navigation (Clean 3-Zone Single-Row Bar) -->
-    <header class="sticky top-0 z-30 w-full border-b border-outline-variant bg-surface/95 backdrop-blur-md">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-        <!-- Zone 1: Brand Wordmark -->
-        <a href="#top" class="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-lg">
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none" class="w-8 h-8 rounded-lg shrink-0" aria-hidden="true">
-            <defs>
-              <linearGradient id="mg-bg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#1D222D" />
-                <stop offset="100%" stop-color="#0B0E15" />
-              </linearGradient>
-              <linearGradient id="mg-sky" x1="120" y1="140" x2="400" y2="380" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#8ED5FF" />
-                <stop offset="100%" stop-color="#38BDF8" />
-              </linearGradient>
-              <linearGradient id="mg-shadow" x1="160" y1="220" x2="340" y2="380" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#00668A" />
-                <stop offset="100%" stop-color="#00354A" />
-              </linearGradient>
-            </defs>
-            <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#mg-bg)" />
-            <rect x="18" y="18" width="476" height="476" rx="110" stroke="#2A3242" stroke-width="4" />
-            <path d="M112 224 L372 124 C382 120 392 129 389 139 L337 335 C334 345 322 349 314 342 L236 278 L112 224 Z" fill="#192836" stroke="#2E4A62" stroke-width="3" stroke-linejoin="round" />
-            <path d="M126 266 L396 154 C406 150 416 159 413 169 L355 379 C352 389 340 393 331 386 L252 321 L126 266 Z" fill="url(#mg-sky)" />
-            <path d="M214 304 L406 161 L252 321 L234 374 C230 374 226 371 224 366 L214 304 Z" fill="url(#mg-shadow)" />
-            <path d="M252 321 L286 349 L234 374 L252 321 Z" fill="#38BDF8" opacity="0.7" />
-            <circle cx="388" cy="388" r="24" fill="#0B0E15" />
-            <circle cx="388" cy="388" r="14" fill="#6EE7B7" />
+  <!-- 1. Minimal Sticky Glass Navbar (60px height, bottom 1px hairline) -->
+  <header class="sticky top-0 z-40 h-[60px] w-full bg-canvas/85 backdrop-blur-md border-b border-hairline">
+    <div class="max-w-[1320px] mx-auto h-full px-5 sm:px-8 flex items-center justify-between gap-4 sm:gap-8">
+      <!-- Left: Minimal geometric prism/mirror SVG + MirrorGram wordmark + CLI tag -->
+      <a href="#top" class="flex items-center gap-3 shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky rounded-sm">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true" class="shrink-0">
+          <path d="M12 2.5L21 7.75V16.25L12 21.5L3 16.25V7.75L12 2.5Z" stroke="#F4F4F5" stroke-width="1.5"></path>
+          <path d="M12 2.5V21.5" stroke="#2AABEE" stroke-width="1.5"></path>
+          <path d="M12 12L21 7.75" stroke="rgba(255,255,255,0.35)" stroke-width="1.25"></path>
+          <path d="M12 12L3 7.75" stroke="rgba(255,255,255,0.35)" stroke-width="1.25"></path>
+        </svg>
+        <span class="font-display text-sub-title tracking-tight text-ink">MirrorGram</span>
+        <span class="font-mono text-mono-xs text-ink-subtle border border-hairline px-1.5 py-0.5 rounded-sm">CLI</span>
+      </a>
+
+      <!-- Center: Single-line nav links -->
+      <nav aria-label="Primary" class="hidden md:flex items-center gap-7">
+        <a href="#features" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Features</a>
+        <a href="#get-started" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Get Started</a>
+        <a href="/docs" data-track="docs_opened" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">How to Use</a>
+        <a href="#platforms" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Downloads</a>
+        <a href="#faq" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">FAQ</a>
+      </nav>
+
+      <!-- Right: Subtle hairline Support button + solid #2AABEE Install button + Mobile drawer toggle -->
+      <div class="flex items-center gap-2.5 sm:gap-3 shrink-0">
+        <button
+          type="button"
+          data-open-support
+          data-track="support_qr_opened"
+          class="inline-flex items-center gap-2 px-3 sm:px-3.5 py-1.5 rounded-md border border-hairline text-body-sm font-medium text-ink-muted hover:text-ink hover:border-hairline-strong transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path>
           </svg>
-          <span class="font-headline text-lg font-bold tracking-tight text-on-surface">MirrorGram</span>
+          <span>Support</span>
+        </button>
+
+        <a
+          href="#install"
+          class="inline-flex items-center justify-center px-3.5 sm:px-4 py-1.5 rounded-md bg-sky text-on-sky text-body-sm font-semibold hover:bg-sky-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky"
+        >
+          <span>Install</span>
         </a>
 
-        <!-- Zone 2: Primary Navigation Links -->
-        <nav aria-label="Primary" class="hidden md:flex items-center gap-6 text-sm font-medium">
-          <a href="#features" class="text-on-surface-variant hover:text-on-surface transition-colors whitespace-nowrap shrink-0">Features</a>
-          <a href="#how-it-works" class="text-on-surface-variant hover:text-on-surface transition-colors whitespace-nowrap shrink-0">How It Works</a>
-          <a href="/docs" class="text-primary hover:text-primary-container transition-colors whitespace-nowrap shrink-0">How to Use Guide</a>
-          <a href="#platforms" class="text-on-surface-variant hover:text-on-surface transition-colors whitespace-nowrap shrink-0">Platforms</a>
-          <a href="#faq" class="text-on-surface-variant hover:text-on-surface transition-colors whitespace-nowrap shrink-0">FAQ</a>
-        </nav>
-
-        <!-- Zone 3: Support & Primary CTA -->
-        <div class="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            data-open-support
-            class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          >
-            <span class="text-secondary" aria-hidden="true">&#9825;</span>
-            <span>Support</span>
-          </button>
-          <a
-            href="#install-box"
-            class="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-primary-container text-on-primary-container text-sm font-semibold hover:bg-primary transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          >
-            <span>Install CLI</span>
-          </a>
-        </div>
+        <button
+          type="button"
+          id="mobile-menu-toggle"
+          aria-expanded="false"
+          aria-controls="mobile-nav-drawer"
+          aria-label="Toggle navigation menu"
+          class="md:hidden inline-flex items-center justify-center w-8 h-8 rounded-md border border-hairline text-ink-muted hover:text-ink hover:border-hairline-strong transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky"
+        >
+          <svg id="mobile-menu-icon-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"></path>
+          </svg>
+          <svg id="mobile-menu-icon-close" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"></path>
+          </svg>
+        </button>
       </div>
-    </header>
+    </div>
 
-    <main id="top" class="flex-1">
+    <!-- Lightweight Mobile Nav Drawer (< 768px) -->
+    <div id="mobile-nav-drawer" class="hidden md:hidden border-b border-hairline bg-canvas/95 backdrop-blur-md">
+      <nav aria-label="Mobile navigation" class="px-5 py-4 flex flex-col gap-1">
+        <a href="#features" data-mobile-nav-link class="py-2 text-body-md text-ink-muted hover:text-ink transition-colors">Features</a>
+        <a href="#get-started" data-mobile-nav-link class="py-2 text-body-md text-ink-muted hover:text-ink transition-colors">Get Started</a>
+        <a href="/docs" data-mobile-nav-link data-track="docs_opened" class="py-2 text-body-md text-sky hover:text-sky-hover transition-colors">How to Use Guide</a>
+        <a href="#platforms" data-mobile-nav-link class="py-2 text-body-md text-ink-muted hover:text-ink transition-colors">Downloads</a>
+        <a href="#faq" data-mobile-nav-link class="py-2 text-body-md text-ink-muted hover:text-ink transition-colors">FAQ</a>
+      </nav>
+    </div>
+  </header>
 
-      <!-- HERO SECTION: Split Layout (1-Line Install + Interactive Terminal Preview) -->
-      <section class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 pb-16 lg:pt-20 lg:pb-24">
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
+  <main id="top">
 
-          <!-- Left Column: Copy + Tabbed 1-Line Install Box -->
-          <div class="lg:col-span-6 flex flex-col justify-center gap-6">
-            <div class="inline-flex items-center self-start px-3.5 py-1.5 rounded-full bg-surface-container border border-outline-variant text-xs font-medium text-primary tracking-wide">
-              Zero-Dependency CLI &middot; Windows &middot; Linux &middot; macOS &middot; Termux
+    <!-- 2. Split Architectural Hero (46% Left Copy + 54% Right Interactive Terminal) -->
+    <section id="install" class="border-b border-hairline">
+      <div class="max-w-[1320px] mx-auto px-5 sm:px-8 py-12 sm:py-16 lg:py-20 grid grid-cols-1 lg:grid-cols-[46fr_54fr] gap-10 lg:gap-12 items-center">
+
+        <!-- Left Column (~46%) -->
+        <div class="flex flex-col gap-6 min-w-0">
+          <!-- Quiet inline mono meta line -->
+          <p class="font-mono text-mono-xs text-ink-muted tracking-wide">
+            Open source · Single binary · Windows, Linux, macOS &amp; Termux
+          </p>
+
+          <!-- Crisp H1 -->
+          <h1 class="font-display hero-heading-mobile text-display-hero text-ink text-balance">
+            Mirror, archive, and master Telegram from one binary.
+          </h1>
+
+          <!-- Short 2-line lead -->
+          <p class="text-body-lead text-ink-muted text-pretty max-w-[54ch]">
+            Relay copy-protected channels across accounts, rebrand captions without breaking formatting, download media with parallel DC workers, and build clickable PDF catalogs. Zero Python, Node, or FFmpeg setup.
+          </p>
+
+          <!-- Clean Tabbed 1-Line Install Widget -->
+          <div class="rounded-md bg-surface border border-hairline overflow-hidden">
+            <div role="tablist" aria-label="Operating system installer" class="flex items-center border-b border-hairline px-4 gap-5 sm:gap-6 bg-band overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                role="tab"
+                aria-selected="true"
+                data-install-tab="win"
+                class="py-2.5 text-mono-xs font-mono border-b-2 border-sky text-ink transition-colors whitespace-nowrap shrink-0"
+              >
+                Windows (PowerShell)
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                data-install-tab="unix"
+                class="py-2.5 text-mono-xs font-mono border-b-2 border-transparent text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0"
+              >
+                Linux / macOS / Termux
+              </button>
             </div>
-
-            <div class="flex flex-col gap-4">
-              <h1 class="font-display font-extrabold tracking-tight text-on-surface headline-balance" style="font-size: clamp(2.15rem, 3.8vw, 3.35rem); line-height: 1.1;">
-                The fastest multi-account CLI for Telegram backup, relay &amp; media downloads.
-              </h1>
-              <p class="text-base sm:text-[17px] leading-relaxed text-on-surface-variant copy-pretty max-w-xl">
-                Copy full channel history, bridge copy-protected (<code class="font-mono text-sm text-primary">noforwards</code>) posts across accounts, rebrand captions safely, and download media with parallel DC workers&mdash;all in one standalone binary.
-              </p>
-            </div>
-
-            <!-- Tabbed 1-Line Install Box -->
-            <div id="install-box" class="rounded-xl bg-surface-container-low border border-outline-variant p-4 sm:p-5 flex flex-col gap-3 scroll-mt-24">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div role="tablist" aria-label="Operating system installer" class="inline-flex items-center gap-1 p-1 rounded-lg bg-surface-container-lowest border border-outline-variant">
-                  <button
-                    type="button"
-                    role="tab"
-                    id="install-tab-win"
-                    aria-selected="true"
-                    data-install-tab="win"
-                    class="px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 bg-surface-container-high text-primary"
-                  >
-                    Windows (PowerShell)
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    id="install-tab-unix"
-                    aria-selected="false"
-                    data-install-tab="unix"
-                    class="px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 text-on-surface-variant hover:text-on-surface"
-                  >
-                    Linux / macOS / Termux
-                  </button>
-                </div>
-                <span id="install-note" class="text-xs text-on-surface-variant">No Admin UAC required &middot; SHA-256 verified</span>
+            <div class="px-4 py-3 flex items-center justify-between gap-3">
+              <div class="min-w-0 flex-1 overflow-x-auto no-scrollbar">
+                <code id="install-cmd" class="font-mono text-mono-md text-ink whitespace-nowrap select-all">irm mirrorgram.vercel.app/w | iex</code>
               </div>
-
-              <div class="flex items-center justify-between gap-3 rounded-lg bg-surface-container-lowest border border-outline-variant px-3.5 py-3">
-                <div class="min-w-0 flex-1 overflow-x-auto">
-                  <code id="install-cmd-text" class="font-mono text-xs sm:text-[13px] text-on-surface whitespace-nowrap select-all">irm mirrorgram.vercel.app/w | iex</code>
-                </div>
-                <button
-                  type="button"
-                  id="copy-install-btn"
-                  data-copy-target="install-cmd-text"
-                  class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary-container text-on-primary-container text-xs font-semibold hover:bg-primary transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                >
-                  <span class="material-symbols-outlined text-[16px]" aria-hidden="true">content_copy</span>
-                  <span data-copy-label>Copy</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Secondary Action Row -->
-            <div class="flex flex-wrap items-center gap-x-6 gap-y-3 pt-1 text-sm font-semibold">
-              <a href="/docs" class="inline-flex items-center gap-1.5 text-primary hover:text-primary-container transition-colors whitespace-nowrap">
-                <span>How to Use Guide</span>
-                <span aria-hidden="true">&rarr;</span>
-              </a>
-              <a href="#platforms" class="inline-flex items-center gap-1.5 text-on-surface-variant hover:text-on-surface transition-colors whitespace-nowrap">
-                <span>Direct Binaries (.exe / Linux / macOS / ARM64)</span>
-                <span aria-hidden="true">&darr;</span>
-              </a>
+              <button
+                type="button"
+                id="copy-install-btn"
+                class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1 rounded-sm border border-hairline bg-surface-high text-mono-xs font-mono text-ink hover:border-hairline-strong transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span data-copy-label>Copy</span>
+              </button>
             </div>
           </div>
 
-          <!-- Right Column: Interactive Terminal Preview Card -->
-          <div class="lg:col-span-6 flex flex-col">
-            <div class="h-full rounded-xl bg-surface-container-lowest border border-outline-variant flex flex-col overflow-hidden">
-              <!-- Terminal Window Chrome -->
-              <div class="px-4 py-3 bg-surface-container-low border-b border-outline-variant flex items-center justify-between gap-3">
-                <div class="flex items-center gap-2 shrink-0" aria-hidden="true">
-                  <span class="w-2.5 h-2.5 rounded-full bg-outline-variant"></span>
-                  <span class="w-2.5 h-2.5 rounded-full bg-outline-variant"></span>
-                  <span class="w-2.5 h-2.5 rounded-full bg-outline-variant"></span>
-                </div>
-                <span class="font-mono text-xs text-on-surface-variant truncate">mirrorgram &mdash; pwsh / zsh</span>
-                <span class="font-mono text-xs text-primary shrink-0">v1.0.0</span>
-              </div>
-
-              <!-- Interactive Terminal Mode Switcher -->
-              <div role="tablist" aria-label="CLI demo modes" class="px-3 py-2.5 bg-surface-container-low/60 border-b border-outline-variant flex items-center gap-1.5 overflow-x-auto">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected="true"
-                  data-term-tab="menu"
-                  class="px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 bg-surface-container-high text-primary"
-                >
-                  Interactive Menu
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected="false"
-                  data-term-tab="relay"
-                  class="px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 text-on-surface-variant hover:text-on-surface"
-                >
-                  Protected Relay + Rebrand
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected="false"
-                  data-term-tab="swarm"
-                  class="px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 text-on-surface-variant hover:text-on-surface"
-                >
-                  Parallel Swarm Download
-                </button>
-              </div>
-
-              <!-- Terminal Output Panels -->
-              <div class="flex-1 p-5 sm:p-6 font-mono text-xs sm:text-[13px] leading-relaxed overflow-x-auto tabular-nums flex flex-col justify-between gap-4">
-                <!-- Panel A: Interactive Menu -->
-                <div data-term-panel="menu" class="terminal-panel space-y-2">
-                  <div><span class="text-primary">$</span> <span class="text-on-surface font-semibold">mirrorgram</span></div>
-                  <div class="pt-1 text-primary font-semibold">&#9484;  MirrorGram CLI v1.0.0</div>
-                  <div class="text-on-surface-variant">&#9474;</div>
-                  <div class="text-on-surface">&#9670;  Select a command domain:</div>
-                  <div class="pl-1 space-y-0.5">
-                    <div class="text-on-surface-variant">&#9474;  &#9675; auth       <span class="text-outline">Manage accounts, encrypted vault &amp; health</span></div>
-                    <div class="text-on-surface-variant">&#9474;  &#9675; channel    <span class="text-outline">Import dialogs, permissions &amp; backup channels</span></div>
-                    <div class="text-primary font-semibold">&#9474;  &#9679; backup     <span class="text-on-surface font-normal">Adaptive forward, noforwards relay &amp; sync</span></div>
-                    <div class="text-on-surface-variant">&#9474;  &#9675; download   <span class="text-outline">Parallel 1 MiB DC workers &amp; smart filters</span></div>
-                    <div class="text-on-surface-variant">&#9474;  &#9675; catalog    <span class="text-outline">Clickable A4 PDF catalogs &amp; image lists</span></div>
-                    <div class="text-on-surface-variant">&#9474;  &#9675; rebrand    <span class="text-outline">Entity-safe HTML captions &amp; video covers</span></div>
-                    <div class="text-on-surface-variant">&#9474;  &#9675; export     <span class="text-outline">Offline JSON, NDJSON, MD &amp; HTML archives</span></div>
-                    <div class="text-on-surface-variant">&#9474;  &#9675; watch      <span class="text-outline">Real-time live channel mirror daemon</span></div>
-                    <div class="text-on-surface-variant">&#9474;  &#9675; audit      <span class="text-outline">SQLite integrity check &amp; redacted logs</span></div>
-                  </div>
-                  <div class="text-on-surface-variant pt-1">&#9492;  Use arrow keys to pick &middot; zero flags required</div>
-                </div>
-
-                <!-- Panel B: Protected Relay + Rebrand -->
-                <div data-term-panel="relay" class="terminal-panel hidden space-y-2">
-                  <div>
-                    <span class="text-primary">$</span>
-                    <span class="text-on-surface font-semibold">mirrorgram backup run -s "Course Vault" -d "Mirror 1" --relay --rebrand --sync-list</span>
-                  </div>
-                  <div class="text-on-surface-variant pt-1">Resolved source <span class="text-on-surface">"Course Vault"</span> &rarr; dest <span class="text-on-surface">"Mirror 1"</span> (3 active accounts)</div>
-                  <div class="text-secondary">[Protected Wall] Source has noforwards enabled &mdash; engaging multi-account relay bridge</div>
-                  <div class="space-y-1 pt-1">
-                    <div class="text-on-surface">&#9656; #1248  Module_08_System_Design.mp4 <span class="text-on-surface-variant">(412.6 MB)</span></div>
-                    <div class="text-primary">  [&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9608;&#9617;&#9617;]  91.4%  |  18.6 MB/s  |  Reader #1 &rarr; Uploader #2</div>
-                    <div class="text-success">&#10003; Caption rebranded safely: @old_vault &rarr; @my_mirror (HTML entities preserved)</div>
-                    <div class="text-success">&#10003; Attached custom JPEG cover (84 KB) &amp; synced &lt;Mirror 1 list&gt;</div>
-                  </div>
-                  <div class="text-on-surface-variant pt-1">Cursor committed to tele_manager.db &middot; 1,248 / 1,500 verified &middot; 0 duplicates</div>
-                </div>
-
-                <!-- Panel C: Parallel Swarm Download -->
-                <div data-term-panel="swarm" class="terminal-panel hidden space-y-2">
-                  <div>
-                    <span class="text-primary">$</span>
-                    <span class="text-on-surface font-semibold">mirrorgram download -u https://t.me/channel/420 --threads 4</span>
-                  </div>
-                  <div class="text-on-surface-variant pt-1">Matched 1 file (842.0 MB) &middot; Template: ./Downloads/%(channel)s/%(date)s_%(id)s.%(ext)s</div>
-                  <div class="space-y-1 pt-1">
-                    <div class="text-on-surface">Workers: 4 &times; 1 MiB MTProto DC streams &middot; Atomic .part resume active</div>
-                    <div class="text-primary">  W1 [000..210 MiB] 100%  |  W2 [211..421 MiB] 100%</div>
-                    <div class="text-primary">  W3 [422..632 MiB]  88%  |  W4 [633..842 MiB]  84%</div>
-                    <div class="text-success pt-1">[1/1]  93.2%  |  24.8 MB/s  |  4w/1a  |  ETA 00:03  |  2026-01-18_420.mkv</div>
-                  </div>
-                  <div class="text-success pt-1">&#10003; Verified &amp; renamed .part &rarr; ./Downloads/Dev_Talks/2026-01-18_420.mkv</div>
-                </div>
-
-                <!-- Subtle Footer Strip Inside Terminal -->
-                <div class="pt-3 border-t border-outline-variant flex items-center justify-between text-[11px] text-outline">
-                  <span>100% local SQLite state (tele_manager.db)</span>
-                  <span id="term-hint" class="text-on-surface-variant">Click tabs above to inspect modes</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-        </div>
-      </section>
-
-      <!-- SECTION 1: HYBRID BY DESIGN (Beginner-Friendly + Automation-Ready) -->
-      <section id="how-it-works" class="border-t border-outline-variant bg-surface-container-lowest/40 scroll-mt-20">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 flex flex-col gap-10">
-          <div class="flex flex-wrap items-end justify-between gap-4">
-            <div class="max-w-2xl space-y-2.5">
-              <p class="text-xs font-semibold text-primary tracking-wide">Hybrid by design</p>
-              <h2 class="font-display text-2xl sm:text-3xl font-bold tracking-tight text-on-surface headline-balance">
-                Friendly on day one. Scriptable at scale.
-              </h2>
-              <p class="text-base text-on-surface-variant copy-pretty">
-                Use guided arrow-key menus when you want simplicity, or pass composable flags when automating daily cron jobs and multi-channel mirrors.
-              </p>
-            </div>
-            <a href="/docs" class="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline whitespace-nowrap">
-              <span>Read the 5-minute setup guide</span>
-              <span aria-hidden="true">&rarr;</span>
+          <!-- Two subtle inline links below -->
+          <div class="flex flex-wrap items-center gap-6 pt-1">
+            <a href="/docs" data-track="docs_opened" class="text-body-sm font-medium text-sky hover:text-sky-hover transition-colors">
+              Read the How-to-Use guide →
+            </a>
+            <a href="#platforms" class="text-body-sm font-medium text-ink-muted hover:text-ink transition-colors">
+              Direct binary downloads ↓
             </a>
           </div>
+        </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
-            <article class="md:col-span-5 rounded-xl bg-surface-container-low border border-outline-variant p-6 flex flex-col justify-between gap-5">
-              <div class="space-y-3">
-                <div class="text-xs font-mono text-primary">01. Guided Interactive Launcher</div>
-                <h3 class="font-headline text-lg font-bold text-on-surface">Zero-Arg Arrow-Key Launcher</h3>
-                <p class="text-sm leading-relaxed text-on-surface-variant copy-pretty">
-                  Double-click <code class="font-mono text-on-surface">mirrorgram.exe</code> or type <code class="font-mono text-on-surface">mirrorgram</code> with no arguments to open guided prompts with fuzzy channel title search&mdash;no memorizing <code class="font-mono text-on-surface">-100...</code> IDs or complex flags.
-                </p>
-              </div>
-              <div class="text-xs font-mono text-on-surface-variant pt-3 border-t border-outline-variant">
-                $ mirrorgram
-              </div>
-            </article>
+        <!-- Right Column (~54%): Interactive Terminal Window -->
+        <div class="min-w-0 rounded-lg bg-surface border border-hairline overflow-hidden shadow-2xl">
+          <!-- Terminal Top Bar (scrolls cleanly on 390px mobile without clipping) -->
+          <div class="px-4 py-2.5 bg-band border-b border-hairline flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span class="w-2.5 h-2.5 rounded-full bg-hairline-strong" aria-hidden="true"></span>
+              <span class="w-2.5 h-2.5 rounded-full bg-hairline-strong" aria-hidden="true"></span>
+              <span class="w-2.5 h-2.5 rounded-full bg-hairline-strong" aria-hidden="true"></span>
+              <span class="ml-1.5 font-mono text-mono-xs text-ink-subtle whitespace-nowrap">mirrorgram — pwsh</span>
+            </div>
 
-            <article class="md:col-span-4 rounded-xl bg-surface-container-low border border-outline-variant p-6 flex flex-col justify-between gap-5">
-              <div class="space-y-3">
-                <div class="text-xs font-mono text-primary">02. Unattended Workflows</div>
-                <h3 class="font-headline text-lg font-bold text-on-surface">Script &amp; Cron Automation</h3>
-                <p class="text-sm leading-relaxed text-on-surface-variant copy-pretty">
-                  Run headless with direct <code class="font-mono text-on-surface">t.me/</code> URLs, portable <code class="font-mono text-on-surface">mirrorgram.conf</code> config files, <code class="font-mono text-on-surface">--dry-run</code> previews, <code class="font-mono text-on-surface">--yes</code>, and clean <code class="font-mono text-on-surface">--json</code> stdout output.
-                </p>
-              </div>
-              <div class="text-xs font-mono text-on-surface-variant pt-3 border-t border-outline-variant">
-                --dry-run &middot; --json &middot; mirrorgram.conf
-              </div>
-            </article>
+            <!-- Scenario Tabs -->
+            <div role="tablist" aria-label="CLI workflow preview" class="flex items-center gap-1 shrink-0">
+              <button type="button" role="tab" aria-selected="true" data-term-tab="relay" class="px-2 py-1 rounded-sm font-mono text-mono-xs bg-surface-high text-ink border-b-2 border-sky whitespace-nowrap">Protected Relay</button>
+              <button type="button" role="tab" aria-selected="false" data-term-tab="menu" class="px-2 py-1 rounded-sm font-mono text-mono-xs text-ink-muted hover:text-ink whitespace-nowrap">Interactive Menu</button>
+              <button type="button" role="tab" aria-selected="false" data-term-tab="swarm" class="px-2 py-1 rounded-sm font-mono text-mono-xs text-ink-muted hover:text-ink whitespace-nowrap">Swarm Download</button>
+              <button type="button" role="tab" aria-selected="false" data-term-tab="digest" class="px-2 py-1 rounded-sm font-mono text-mono-xs text-ink-muted hover:text-ink whitespace-nowrap">AI Digest</button>
+            </div>
+          </div>
 
-            <article class="md:col-span-3 rounded-xl bg-surface-container-low border border-outline-variant p-6 flex flex-col justify-between gap-5">
-              <div class="space-y-3">
-                <div class="text-xs font-mono text-success">03. Zero Maintenance</div>
-                <h3 class="font-headline text-lg font-bold text-on-surface">1-Command Self-Updates</h3>
-                <p class="text-sm leading-relaxed text-on-surface-variant copy-pretty">
-                  Non-blocking 24-hour release checks and SHA-256-verified in-place updates via <code class="font-mono text-on-surface">mirrorgram -U</code>. No Python, Node.js, or FFmpeg setup required.
-                </p>
+          <!-- Terminal Body -->
+          <div class="p-5 sm:p-6 font-mono text-mono-sm leading-relaxed text-ink overflow-x-auto">
+            <!-- Tab 1: Protected Relay -->
+            <div data-term-panel="relay" class="flex flex-col gap-3 min-w-0">
+              <div class="text-ink break-words">
+                <span class="text-sky">$</span> mirrorgram backup run -s <span class="text-core">"Course Vault"</span> -d <span class="text-core">"Mirror 1"</span> --relay-only --rebrand --sync-list
               </div>
-              <div class="text-xs font-mono text-success pt-3 border-t border-outline-variant">
-                $ mirrorgram -U
+              <div class="h-px bg-hairline my-1"></div>
+              <div class="flex flex-col gap-2 text-ink-muted">
+                <div><span class="text-sky">[wall]</span>    18 protected posts detected (<span class="text-ink">noforwards=true</span>)</div>
+                <div><span class="text-ink-subtle">[relay]</span>   Acct A (dl) ──► .part queue ──► Acct B (ul)  <span class="text-ink">14.2 MB/s</span></div>
+                <div><span class="text-ink-subtle">[rebrand]</span> @oldhandle -&gt; <span class="text-sky">@mychannel</span> (entities preserved · <span class="text-ink">safe split</span>)</div>
+                <div><span class="text-beta">[flood]</span>   Acct B cooldown <span class="text-beta">28s</span> -&gt; switched to standby <span class="text-ink">Acct C</span></div>
+                <div><span class="text-core">[list]</span>    Posted index <span class="text-core">#418</span> to <span class="text-ink">"Mirror 1 list"</span></div>
               </div>
-            </article>
+              <div class="mt-2 pt-3 border-t border-hairline flex items-center justify-between gap-4 text-mono-xs text-ink-subtle">
+                <span>18/18 mirrored · 0 failed · 1.42 GB transferred</span>
+                <span class="text-core shrink-0">exit 0</span>
+              </div>
+            </div>
+
+            <!-- Tab 2: Interactive Menu -->
+            <div data-term-panel="menu" class="hidden flex flex-col gap-3 min-w-0">
+              <div class="text-ink">
+                <span class="text-sky">$</span> mirrorgram
+              </div>
+              <div class="h-px bg-hairline my-1"></div>
+              <div class="flex flex-col gap-1.5 text-ink-muted">
+                <div class="text-ink font-semibold">MirrorGram CLI v1.0.0 · 3 accounts active</div>
+                <div class="text-sky">❯ Backup &amp; Relay       Mirror protected channels, rebrand, sync list</div>
+                <div>  Swarm Download       Parallel DC workers + yt-dlp path templates</div>
+                <div>  Visual Catalog       Build clickable A4 PDF &amp; offline HTML archive</div>
+                <div>  Live Mirror (watch)  Stream new posts into forum topics</div>
+                <div>  Accounts &amp; Vault     Manage sessions, FloodWait pool &amp; encryption</div>
+              </div>
+              <div class="mt-2 pt-3 border-t border-hairline flex items-center justify-between gap-4 text-mono-xs text-ink-subtle">
+                <span>↑/↓ navigate · Enter select · ? help</span>
+                <span class="shrink-0">Zero flags required</span>
+              </div>
+            </div>
+
+            <!-- Tab 3: Swarm Download -->
+            <div data-term-panel="swarm" class="hidden flex flex-col gap-3 min-w-0">
+              <div class="text-ink break-words">
+                <span class="text-sky">$</span> mirrorgram download -s <span class="text-core">"Design Archive"</span> --threads 4 --accounts all -o <span class="text-core">"%(channel)s/%(date)s_%(id)s.%(ext)s"</span>
+              </div>
+              <div class="h-px bg-hairline my-1"></div>
+              <div class="flex flex-col gap-2 text-ink-muted">
+                <div><span class="text-sky">[swarm]</span>   Striping DC-5 over 4 threads (Acct A + Acct B)</div>
+                <div><span class="text-ink-subtle">[chunk 1]</span> 0.0–128.0 MB   [████████████████████] 100%</div>
+                <div><span class="text-ink-subtle">[chunk 2]</span> 128.0–256.0 MB [████████████████████] 100%</div>
+                <div><span class="text-ink-subtle">[chunk 3]</span> 256.0–384.0 MB [██████████████░░░░░░]  72% · 18.4 MB/s</div>
+                <div><span class="text-core">[saved]</span>   Design Archive/2026-12-14_9821.mp4</div>
+              </div>
+              <div class="mt-2 pt-3 border-t border-hairline flex items-center justify-between gap-4 text-mono-xs text-ink-subtle">
+                <span>Resume-safe .part queue · 1 MiB chunks</span>
+                <span class="text-sky shrink-0">4 threads</span>
+              </div>
+            </div>
+
+            <!-- Tab 4: AI Digest -->
+            <div data-term-panel="digest" class="hidden flex flex-col gap-3 min-w-0">
+              <div class="text-ink break-words">
+                <span class="text-sky">$</span> mirrorgram ai digest --since <span class="text-core">24h</span> --to-saved
+              </div>
+              <div class="h-px bg-hairline my-1"></div>
+              <div class="flex flex-col gap-2 text-ink-muted">
+                <div><span class="text-beta">[beta]</span>    Scanning 142 unread posts across 6 archived channels...</div>
+                <div><span class="text-ink-subtle">[brief]</span>   • Released v2.4 schema migration script in #backend</div>
+                <div><span class="text-ink-subtle">[brief]</span>   • New PDF catalog exported for "Lectures 2026"</div>
+                <div><span class="text-ink-subtle">[brief]</span>   • Updated relay rules posted in @my_vault</div>
+                <div><span class="text-core">[done]</span>    Sent digest to Saved Messages</div>
+              </div>
+              <div class="mt-2 pt-3 border-t border-hairline flex items-center justify-between gap-4 text-mono-xs text-ink-subtle">
+                <span>BYOK · Uses your configured Groq/OpenAI/Gemini key</span>
+                <span class="text-core shrink-0">exit 0</span>
+              </div>
+            </div>
           </div>
         </div>
-      </section>
 
-      <!-- SECTION 2: ALL 9 CLI COMMAND DOMAINS GRID -->
-      <section id="features" class="border-t border-outline-variant scroll-mt-20">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 flex flex-col gap-10">
-          <div class="max-w-2xl space-y-2.5">
-            <p class="text-xs font-semibold text-primary tracking-wide">Complete command suite</p>
-            <h2 class="font-display text-2xl sm:text-3xl font-bold tracking-tight text-on-surface headline-balance">
-              All 9 CLI command domains, built in and ready.
-            </h2>
-            <p class="text-base text-on-surface-variant copy-pretty">
-              Every domain shares the same fuzzy channel resolver, smart media filters, SQLite resume cursors, and <code class="font-mono text-sm text-on-surface">--json</code> / <code class="font-mono text-sm text-on-surface">--dry-run</code> flags.
+      </div>
+    </section>
+
+    <!-- 3. Comparison Strip — Clean Hairline Table -->
+    <section class="border-b border-hairline bg-band">
+      <div class="max-w-[1320px] mx-auto px-5 sm:px-8 py-16">
+        <div class="flex flex-col gap-2 mb-8">
+          <span class="font-mono text-mono-xs text-ink-subtle uppercase tracking-wider">Comparison</span>
+          <h2 class="font-display text-section-title text-ink">Why switch from manual scripts or <code class="font-mono text-sky">tdl</code>?</h2>
+        </div>
+
+        <div class="w-full overflow-x-auto border-t border-hairline">
+          <table class="w-full text-left border-collapse min-w-[600px]">
+            <thead>
+              <tr class="border-b border-hairline text-mono-xs font-mono text-ink-subtle uppercase tracking-wider">
+                <th class="py-3.5 pr-6 font-medium">Capability</th>
+                <th class="py-3.5 px-6 font-medium">Standard CLIs (e.g. <code class="text-ink-muted">tdl</code>)</th>
+                <th class="py-3.5 pl-6 font-medium text-sky">MirrorGram</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-hairline text-body-md">
+              <tr>
+                <td class="py-4 pr-6 font-medium text-ink">Protected (<code class="font-mono text-mono-sm text-ink-muted">noforwards</code>) relay</td>
+                <td class="py-4 px-6 text-ink-muted">Manual download + re-upload</td>
+                <td class="py-4 pl-6 text-ink">Automated multi-account bridge + FloodWait failover</td>
+              </tr>
+              <tr>
+                <td class="py-4 pr-6 font-medium text-ink">Caption &amp; cover rebranding</td>
+                <td class="py-4 px-6 text-ink-muted">Not built in</td>
+                <td class="py-4 pl-6 text-ink">Entity-safe HTML swap + custom video covers</td>
+              </tr>
+              <tr>
+                <td class="py-4 pr-6 font-medium text-ink">Visual browsing &amp; indexing</td>
+                <td class="py-4 px-6 text-ink-muted">Raw JSON dumps</td>
+                <td class="py-4 pl-6 text-ink">Clickable A4 PDF catalogs + <code class="font-mono text-mono-sm text-ink-muted">&lt;Channel&gt; list</code> index</td>
+              </tr>
+              <tr>
+                <td class="py-4 pr-6 font-medium text-ink">Beginner accessibility</td>
+                <td class="py-4 px-6 text-ink-muted">Flags &amp; filter expressions required</td>
+                <td class="py-4 pl-6 text-ink">Arrow-key launcher on zero args + instant flags</td>
+              </tr>
+              <tr>
+                <td class="py-4 pr-6 font-medium text-ink">Optional AI &amp; daily QoL</td>
+                <td class="py-4 px-6 text-ink-muted">Separate tools needed</td>
+                <td class="py-4 pl-6 text-ink">Built-in BYOK transcribe/digest, MCP &amp; inbox tools</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Asymmetrical Feature Showcase — Visual Bento Grid with 1px Hairline Borders -->
+    <section id="features" class="border-b border-hairline">
+      <div class="max-w-[1320px] mx-auto px-5 sm:px-8 py-16 lg:py-20">
+        <div class="flex flex-col gap-2 mb-10">
+          <span class="font-mono text-mono-xs text-ink-subtle uppercase tracking-wider">Core Engine</span>
+          <h2 class="font-display text-section-title text-ink">Built for real Telegram workflows</h2>
+        </div>
+
+        <!-- 6-column architectural hairline grid (gap-px + bg-hairline) -->
+        <div class="grid grid-cols-1 lg:grid-cols-6 gap-px bg-hairline border border-hairline">
+
+          <!-- Span 4 (2/3): Multi-Account noforwards Relay Bridge -->
+          <article class="lg:col-span-4 bg-canvas p-6 sm:p-8 flex flex-col justify-between gap-6 min-w-0">
+            <div class="flex items-start justify-between gap-4">
+              <div class="flex flex-col gap-2 max-w-[56ch]">
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <h3 class="font-display text-sub-title text-ink">Multi-Account <code class="font-mono text-mono-md text-sky">noforwards</code> Relay Bridge</h3>
+                  <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+                </div>
+                <p class="text-body-md text-ink-muted text-pretty">
+                  Bypass forwarding restrictions cleanly. One account streams to a resumable <code class="font-mono text-mono-sm text-ink">.part</code> queue while another uploads—automatically failing over to standby accounts on FloodWait.
+                </p>
+              </div>
+            </div>
+
+            <!-- Horizontal Vector Flow Diagram -->
+            <div class="rounded-md bg-surface border border-hairline p-5 overflow-x-auto">
+              <svg viewBox="0 0 740 124" class="w-full min-w-[580px] h-auto" fill="none" aria-label="Multi-account relay bridge flow diagram">
+                <!-- Node 1: Restricted Source -->
+                <rect x="4" y="18" width="146" height="46" rx="6" fill="#0E0E11" stroke="rgba(255,255,255,0.14)"></rect>
+                <text x="77" y="38" text-anchor="middle" fill="#A1A1AA" font-family="JetBrains Mono" font-size="10">RESTRICTED</text>
+                <text x="77" y="53" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans" font-size="12" font-weight="600">Source Channel</text>
+
+                <!-- Arrow 1->2 -->
+                <line x1="150" y1="41" x2="188" y2="41" stroke="#2AABEE" stroke-width="1.5"></line>
+                <polygon points="188,37 195,41 188,45" fill="#2AABEE"></polygon>
+
+                <!-- Node 2: Account A Download -->
+                <rect x="196" y="18" width="154" height="46" rx="6" fill="#0E0E11" stroke="#2AABEE" stroke-opacity="0.5"></rect>
+                <text x="273" y="38" text-anchor="middle" fill="#2AABEE" font-family="JetBrains Mono" font-size="10">ACCOUNT A</text>
+                <text x="273" y="53" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans" font-size="12" font-weight="600">Download Stream</text>
+
+                <!-- Arrow 2->3 -->
+                <line x1="350" y1="41" x2="388" y2="41" stroke="rgba(255,255,255,0.35)" stroke-width="1.5"></line>
+                <polygon points="388,37 395,41 388,45" fill="rgba(255,255,255,0.45)"></polygon>
+
+                <!-- Node 3: Resumable .part Queue -->
+                <rect x="396" y="18" width="154" height="46" rx="6" fill="#0E0E11" stroke="rgba(255,255,255,0.14)"></rect>
+                <text x="473" y="38" text-anchor="middle" fill="#A1A1AA" font-family="JetBrains Mono" font-size="10">LOCAL DISK</text>
+                <text x="473" y="53" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans" font-size="12" font-weight="600">Resumable .part</text>
+
+                <!-- Arrow 3->4 -->
+                <line x1="550" y1="41" x2="588" y2="41" stroke="#22C55E" stroke-width="1.5"></line>
+                <polygon points="588,37 595,41 588,45" fill="#22C55E"></polygon>
+
+                <!-- Node 4: Account B Upload -->
+                <rect x="596" y="18" width="140" height="46" rx="6" fill="#0E0E11" stroke="#22C55E" stroke-opacity="0.5"></rect>
+                <text x="666" y="38" text-anchor="middle" fill="#22C55E" font-family="JetBrains Mono" font-size="10">ACCOUNT B</text>
+                <text x="666" y="53" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans" font-size="12" font-weight="600">Mirror Upload</text>
+
+                <!-- Dashed Fallback Loop to Standby Account C -->
+                <path d="M473 64 V98 H590" stroke="#F59E0B" stroke-width="1.25" stroke-dasharray="4 4"></path>
+                <polygon points="590,94 596,98 590,102" fill="#F59E0B"></polygon>
+                <rect x="596" y="78" width="140" height="38" rx="6" fill="#0E0E11" stroke="#F59E0B" stroke-opacity="0.5" stroke-dasharray="4 3"></rect>
+                <text x="666" y="95" text-anchor="middle" fill="#F59E0B" font-family="JetBrains Mono" font-size="10">ON FLOODWAIT</text>
+                <text x="666" y="109" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans" font-size="11" font-weight="500">Standby Account C</text>
+              </svg>
+            </div>
+
+            <!-- Mono command bar -->
+            <div class="px-3.5 py-2.5 rounded-sm bg-band border border-hairline font-mono text-mono-xs text-ink-muted flex items-center justify-between gap-4">
+              <code class="truncate"><span class="text-sky">$</span> mirrorgram backup run -s "Source" -d "Backup" --relay-only</code>
+              <span class="text-core shrink-0">auto-failover</span>
+            </div>
+          </article>
+
+          <!-- Span 2 (1/3): Entity-Safe Rebranding -->
+          <article class="lg:col-span-2 bg-canvas p-6 sm:p-8 flex flex-col justify-between gap-6 min-w-0">
+            <div class="flex flex-col gap-2">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <h3 class="font-display text-sub-title text-ink">Entity-Safe Rebranding</h3>
+                <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+              </div>
+              <p class="text-body-md text-ink-muted text-pretty">
+                Swap handles, strip promo links, and attach custom video covers without breaking bold, italic, or code entities.
+              </p>
+            </div>
+
+            <!-- Mini BEFORE -> AFTER diff -->
+            <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-3 font-mono text-mono-xs">
+              <div class="flex flex-col gap-1 pb-3 border-b border-hairline">
+                <span class="text-ink-subtle uppercase">Before</span>
+                <p class="text-ink-muted leading-relaxed">
+                  <strong class="text-ink font-semibold">Module 04</strong> · Join <span class="line-through text-ink-subtle">@source_deals</span> <span class="line-through text-ink-subtle">t.me/promo</span>
+                </p>
+              </div>
+              <div class="flex flex-col gap-1">
+                <div class="flex items-center justify-between">
+                  <span class="text-core uppercase">After</span>
+                  <span class="px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-sky">cover.jpg</span>
+                </div>
+                <p class="text-ink leading-relaxed">
+                  <strong class="text-ink font-semibold">Module 04</strong> · Archived by <span class="text-sky">@my_vault</span>
+                </p>
+              </div>
+              <div class="pt-2 border-t border-hairline flex items-center justify-between text-ink-subtle">
+                <span>Entities intact</span>
+                <span class="text-ink">36 / 1,024 chars</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Span 2 (1/3): Parallel Swarm Downloader -->
+          <article class="lg:col-span-2 bg-canvas p-6 sm:p-8 flex flex-col justify-between gap-6 min-w-0">
+            <div class="flex flex-col gap-2">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <h3 class="font-display text-sub-title text-ink">Parallel Swarm Downloader</h3>
+                <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+              </div>
+              <p class="text-body-md text-ink-muted text-pretty">
+                Stripe byte ranges across multiple accounts and DC connections with <code class="font-mono text-mono-sm text-ink">yt-dlp</code> output templates.
+              </p>
+            </div>
+
+            <!-- 4-Worker Byte-Range Visual Bar -->
+            <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-3 font-mono text-mono-xs">
+              <div class="grid grid-cols-4 gap-1.5">
+                <div class="flex flex-col gap-1">
+                  <div class="h-2 rounded-sm bg-sky"></div>
+                  <span class="text-ink-subtle">W1: 0–1M</span>
+                </div>
+                <div class="flex flex-col gap-1">
+                  <div class="h-2 rounded-sm bg-sky"></div>
+                  <span class="text-ink-subtle">W2: 1–2M</span>
+                </div>
+                <div class="flex flex-col gap-1">
+                  <div class="h-2 rounded-sm bg-sky/70"></div>
+                  <span class="text-ink-subtle">W3: 2–3M</span>
+                </div>
+                <div class="flex flex-col gap-1">
+                  <div class="h-2 rounded-sm bg-sky/40"></div>
+                  <span class="text-ink-subtle">W4: 3–4M</span>
+                </div>
+              </div>
+              <div class="flex items-center justify-between text-ink-muted pt-2 border-t border-hairline">
+                <span>Account A + B striped</span>
+                <span class="text-core">resume-safe .part</span>
+              </div>
+              <div class="px-2.5 py-1.5 rounded-sm bg-band border border-hairline text-ink-muted truncate">
+                %(channel)s/%(date)s_%(id)s.%(ext)s
+              </div>
+            </div>
+          </article>
+
+          <!-- Span 4 (2/3): Visual PDF & <Title> list Catalogs -->
+          <article class="lg:col-span-4 bg-canvas p-6 sm:p-8 flex flex-col justify-between gap-6 min-w-0">
+            <div class="flex flex-col gap-2 max-w-[58ch]">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <h3 class="font-display text-sub-title text-ink">Visual PDF &amp; <code class="font-mono text-mono-md text-sky">&lt;Title&gt; list</code> Catalogs</h3>
+                <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+              </div>
+              <p class="text-body-md text-ink-muted text-pretty">
+                Generate A4 Pure Photo Book or clickable Visual Catalog PDFs alongside an auto-updated Telegram <code class="font-mono text-mono-sm text-ink">&lt;Channel&gt; list</code> index post so anyone can jump to a post in one click.
+              </p>
+            </div>
+
+            <!-- 2-Page Miniature Visual Preview -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <!-- Left Mini Frame: A4 Photo Book PDF -->
+              <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-3">
+                <div class="flex items-center justify-between font-mono text-mono-xs text-ink-subtle border-b border-hairline pb-2">
+                  <span>A4 Visual Catalog.pdf</span>
+                  <span class="text-sky">142 pages</span>
+                </div>
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div class="rounded-sm bg-band border border-hairline p-2 flex flex-col gap-1.5">
+                    <div class="h-10 rounded-sm bg-surface-high border border-hairline"></div>
+                    <div class="flex items-center justify-between font-mono text-mono-xs">
+                      <span class="text-ink-muted">#417</span>
+                      <span class="text-sky">Open post ↗</span>
+                    </div>
+                  </div>
+                  <div class="rounded-sm bg-band border border-hairline p-2 flex flex-col gap-1.5">
+                    <div class="h-10 rounded-sm bg-surface-high border border-hairline"></div>
+                    <div class="flex items-center justify-between font-mono text-mono-xs">
+                      <span class="text-ink-muted">#418</span>
+                      <span class="text-sky">Open post ↗</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right Mini Frame: Telegram <Channel> list index post -->
+              <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-2.5">
+                <div class="flex items-center justify-between font-mono text-mono-xs text-ink-subtle border-b border-hairline pb-2">
+                  <span>Mirror 1 list</span>
+                  <span class="text-core">Pinned Index</span>
+                </div>
+                <div class="flex flex-col gap-1.5 font-mono text-mono-xs">
+                  <div class="flex items-center justify-between text-ink-muted">
+                    <span>01. Intro &amp; Setup</span>
+                    <span class="text-sky">t.me/c/…/104</span>
+                  </div>
+                  <div class="flex items-center justify-between text-ink-muted">
+                    <span>02. Core Architecture</span>
+                    <span class="text-sky">t.me/c/…/219</span>
+                  </div>
+                  <div class="flex items-center justify-between text-ink">
+                    <span>03. Final Release</span>
+                    <span class="text-sky">t.me/c/…/418</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Span 3 (1/2): Real-Time Live Mirror (watch) & Forum Topics -->
+          <article class="lg:col-span-3 bg-canvas p-6 sm:p-8 flex flex-col justify-between gap-6 min-w-0">
+            <div class="flex flex-col gap-2">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <h3 class="font-display text-sub-title text-ink">Real-Time Live Mirror (<code class="font-mono text-mono-md text-sky">watch</code>) &amp; Forum Topics</h3>
+                <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+              </div>
+              <p class="text-body-md text-ink-muted text-pretty">
+                Stream incoming posts live into specific forum threads (<code class="font-mono text-mono-sm text-ink">--topic 42</code>), with optional BYOK AI flags (<code class="font-mono text-mono-sm text-ink">--ai-filter</code>, <code class="font-mono text-mono-sm text-ink">--translate</code>) when configured.
+              </p>
+            </div>
+
+            <div class="rounded-md bg-surface border border-hairline p-4 font-mono text-mono-xs flex flex-col gap-2 text-ink-muted overflow-x-auto">
+              <div class="text-ink whitespace-nowrap"><span class="text-sky">$</span> mirrorgram watch -s "Alpha Feed" -d "Mirror" --topic 42 --translate en</div>
+              <div class="h-px bg-hairline"></div>
+              <div><span class="text-core">[live]</span> msg #8912 -&gt; matched filter -&gt; routed to Topic #42</div>
+              <div><span class="text-ink-subtle">[lang]</span> ru -&gt; en translated (optional AI) · caption entities preserved</div>
+            </div>
+          </article>
+
+          <!-- Span 3 (1/2): Offline HTML Archive (export) -->
+          <article class="lg:col-span-3 bg-canvas p-6 sm:p-8 flex flex-col justify-between gap-6 min-w-0">
+            <div class="flex flex-col gap-2">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <h3 class="font-display text-sub-title text-ink">Offline HTML Archive (<code class="font-mono text-mono-md text-sky">export</code>)</h3>
+                <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+              </div>
+              <p class="text-body-md text-ink-muted text-pretty">
+                Export a self-contained dark-mode searchable web archive or structured data dumps with zero external dependencies.
+              </p>
+            </div>
+
+            <!-- Miniature Browser Preview -->
+            <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-3">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex-1 min-w-0 truncate px-3 py-1.5 rounded-sm bg-band border border-hairline font-mono text-mono-xs text-ink-subtle">
+                  search messages...
+                </div>
+                <div class="flex items-center gap-1 font-mono text-mono-xs shrink-0">
+                  <span class="px-2 py-1 rounded-sm bg-sky text-on-sky font-semibold">All</span>
+                  <span class="px-2 py-1 rounded-sm bg-band border border-hairline text-ink-muted">Video</span>
+                  <span class="px-2 py-1 rounded-sm bg-band border border-hairline text-ink-muted">PDF</span>
+                </div>
+              </div>
+              <div class="flex items-center justify-between gap-2 pt-2 border-t border-hairline font-mono text-mono-xs text-ink-subtle">
+                <span>1,840 messages indexed offline</span>
+                <span class="text-ink-muted shrink-0">JSON · NDJSON · MD · HTML</span>
+              </div>
+            </div>
+          </article>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Compact Honest Tier Row — Everyday QoL & optional AI extras (Beta / Optional) -->
+    <section class="border-b border-hairline bg-band">
+      <div class="max-w-[1320px] mx-auto px-5 sm:px-8 py-16">
+        <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+          <div class="flex flex-col gap-2">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <h2 class="font-display text-section-title text-ink">Everyday QoL &amp; optional AI extras</h2>
+              <span class="font-mono text-mono-xs text-beta border border-beta/30 bg-beta/10 px-2 py-0.5 rounded-sm">Beta / Optional</span>
+            </div>
+            <p class="text-body-md text-ink-muted max-w-[74ch] text-pretty">
+              Core engines cover channel backups, relays, swarm downloads, PDF catalogs, and offline exports. These newer QoL and BYOK AI commands ship as optional beta extras—preview any action with <code class="font-mono text-mono-sm text-beta">--dry-run</code> on a spare chat or test account first.
+            </p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-px bg-hairline border border-hairline">
+          <!-- Left Column: Everyday QoL -->
+          <div class="bg-surface p-6 sm:p-8 flex flex-col gap-5">
+            <div class="flex items-center justify-between border-b border-hairline pb-3">
+              <h3 class="font-display text-sub-title text-ink">Everyday QoL</h3>
+              <span class="font-mono text-mono-xs text-beta">Experimental</span>
+            </div>
+            <dl class="flex flex-col gap-4 text-body-sm">
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">group</span> &amp; <span class="text-sky">broadcast</span></dt>
+                <dd class="text-ink-muted">Saved recipient lists, spintax variations, and automatic <code class="font-mono text-mono-xs text-beta">PEER_FLOOD</code> stop guard.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">inbox</span></dt>
+                <dd class="text-ink-muted">Bulk mark-as-read and mute inactive noisy chats in one pass.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">clean</span></dt>
+                <dd class="text-ink-muted">Prune your own messages, service notifications, or deleted accounts.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">schedule</span> &amp; <span class="text-sky">note</span></dt>
+                <dd class="text-ink-muted">Server-side scheduled send queue and quick CLI pipe to Saved Messages.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">away</span> &amp; <span class="text-sky">launch check</span></dt>
+                <dd class="text-ink-muted">Cooldown-safe auto-responder plus pre-flight group rules &amp; anti-spam bot check.</dd>
+              </div>
+            </dl>
+          </div>
+
+          <!-- Right Column: Optional BYOK AI & MCP -->
+          <div class="bg-surface p-6 sm:p-8 flex flex-col gap-5">
+            <div class="flex items-center justify-between border-b border-hairline pb-3">
+              <h3 class="font-display text-sub-title text-ink">Optional BYOK AI &amp; MCP</h3>
+              <span class="font-mono text-mono-xs text-ink-muted">Plug in your own free key</span>
+            </div>
+            <dl class="flex flex-col gap-4 text-body-sm">
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">ai transcribe</span></dt>
+                <dd class="text-ink-muted">Convert voice notes and video messages to text via Groq Whisper or OpenAI Whisper.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">ai digest</span></dt>
+                <dd class="text-ink-muted">Generate a concise catch-up brief across your selected channels and send it to Saved Messages.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">ai ask</span></dt>
+                <dd class="text-ink-muted">Run question-answering over your local exported archive.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">mcp</span></dt>
+                <dd class="text-ink-muted">Read/draft-only stdio Model Context Protocol bridge for Claude, Cursor, and Codex.</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. How to Get Started — Clean 4-Step Horizontal Timeline -->
+    <section id="get-started" class="border-b border-hairline">
+      <div class="max-w-[1320px] mx-auto px-5 sm:px-8 py-16 lg:py-20">
+        <div class="flex flex-col gap-2 mb-12">
+          <span class="font-mono text-mono-xs text-ink-subtle uppercase tracking-wider">Quickstart</span>
+          <h2 class="font-display text-section-title text-ink">Up and running in about 3 minutes.</h2>
+        </div>
+
+        <!-- Connected 4-step horizontal strip -->
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-8 relative">
+          <div class="flex flex-col gap-3 pt-4 border-t border-sky">
+            <span class="font-mono text-mono-sm text-sky">01</span>
+            <h3 class="font-display text-sub-title text-ink">Install the binary</h3>
+            <p class="text-body-sm text-ink-muted text-pretty">
+              Paste the 1-line command above. No Admin needed on Windows, and no Python or FFmpeg required.
             </p>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 items-stretch">
+          <div class="flex flex-col gap-3 pt-4 border-t border-hairline">
+            <span class="font-mono text-mono-sm text-ink-subtle">02</span>
+            <h3 class="font-display text-sub-title text-ink">Get your Telegram keys</h3>
+            <p class="text-body-sm text-ink-muted text-pretty">
+              Open <code class="font-mono text-mono-xs text-ink">my.telegram.org</code> → <em>API development tools</em> and copy your <code class="font-mono text-mono-xs text-ink">api_id</code> &amp; <code class="font-mono text-mono-xs text-ink">api_hash</code>.
+            </p>
+          </div>
 
-            <!-- 1. auth -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
-              <div class="space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-mono text-base font-semibold text-primary">auth</h3>
-                  <span class="text-xs text-success font-medium">ready</span>
-                </div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Multi-account Telegram OTP/2FA login, live session health probes, and an AES-256-GCM password-encrypted <code class="font-mono text-on-surface">auth vault</code>.
-                </p>
-              </div>
-              <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2">
-                <code class="font-mono text-xs text-on-surface truncate">mirrorgram auth vault --encrypt</code>
-                <button type="button" data-copy-cmd="mirrorgram auth vault --encrypt" aria-label="Copy auth command" class="text-xs font-medium text-primary hover:text-primary-container whitespace-nowrap shrink-0 px-1.5 py-1">Copy</button>
-              </div>
-            </article>
+          <div class="flex flex-col gap-3 pt-4 border-t border-hairline">
+            <span class="font-mono text-mono-sm text-ink-subtle">03</span>
+            <h3 class="font-display text-sub-title text-ink">Sign in &amp; import channels</h3>
+            <p class="text-body-sm text-ink-muted text-pretty">
+              Run <code class="font-mono text-mono-xs text-ink">mirrorgram auth login</code>, encrypt with <code class="font-mono text-mono-xs text-ink">auth vault --encrypt</code>, and run <code class="font-mono text-mono-xs text-ink">channel import</code>.
+            </p>
+          </div>
 
-            <!-- 2. channel -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
-              <div class="space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-mono text-base font-semibold text-primary">channel</h3>
-                  <span class="text-xs text-success font-medium">ready</span>
-                </div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Import joined dialogs in one step, audit the full Account &times; Channel permission matrix, and auto-create backup + list channels with Co-Admin promotion.
-                </p>
-              </div>
-              <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2">
-                <code class="font-mono text-xs text-on-surface truncate">mirrorgram channel permissions</code>
-                <button type="button" data-copy-cmd="mirrorgram channel permissions" aria-label="Copy channel command" class="text-xs font-medium text-primary hover:text-primary-container whitespace-nowrap shrink-0 px-1.5 py-1">Copy</button>
-              </div>
-            </article>
-
-            <!-- 3. backup -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
-              <div class="space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-mono text-base font-semibold text-primary">backup</h3>
-                  <span class="text-xs text-success font-medium">ready</span>
-                </div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Adaptive native forwarding, automatic <code class="font-mono text-on-surface">noforwards</code> multi-account relay bridge, Forum <code class="font-mono text-on-surface">--topic</code> routing, and catch-up <code class="font-mono text-on-surface">sync</code>.
-                </p>
-              </div>
-              <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2">
-                <code class="font-mono text-xs text-on-surface truncate">mirrorgram backup run -s "Vault" -d "Mirror" --topic 42</code>
-                <button type="button" data-copy-cmd='mirrorgram backup run -s "Vault" -d "Mirror" --topic 42' aria-label="Copy backup command" class="text-xs font-medium text-primary hover:text-primary-container whitespace-nowrap shrink-0 px-1.5 py-1">Copy</button>
-              </div>
-            </article>
-
-            <!-- 4. download -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
-              <div class="space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-mono text-base font-semibold text-primary">download</h3>
-                  <span class="text-xs text-success font-medium">ready</span>
-                </div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Parallel 1 MiB DC workers (<code class="font-mono text-on-surface">--threads 1..8</code>), opt-in <code class="font-mono text-on-surface">--accounts all</code> striped swarming, smart media filters, and <code class="font-mono text-on-surface">yt-dlp</code>-style output templates.
-                </p>
-              </div>
-              <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2">
-                <code class="font-mono text-xs text-on-surface truncate">mirrorgram download -s "Vault" --types video --threads 6</code>
-                <button type="button" data-copy-cmd='mirrorgram download -s "Vault" --types video --threads 6' aria-label="Copy download command" class="text-xs font-medium text-primary hover:text-primary-container whitespace-nowrap shrink-0 px-1.5 py-1">Copy</button>
-              </div>
-            </article>
-
-            <!-- 5. catalog -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
-              <div class="space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-mono text-base font-semibold text-primary">catalog</h3>
-                  <span class="text-xs text-success font-medium">ready</span>
-                </div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Build clickable A4 PDF catalogs and Pure Photo Books with thumbnails, or publish synced <code class="font-mono text-on-surface">&lt;Title&gt; list</code> image directory channels.
-                </p>
-              </div>
-              <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2">
-                <code class="font-mono text-xs text-on-surface truncate">mirrorgram catalog pdf -s "Mirror 1" --mode annotated</code>
-                <button type="button" data-copy-cmd='mirrorgram catalog pdf -s "Mirror 1" --mode annotated' aria-label="Copy catalog command" class="text-xs font-medium text-primary hover:text-primary-container whitespace-nowrap shrink-0 px-1.5 py-1">Copy</button>
-              </div>
-            </article>
-
-            <!-- 6. rebrand -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
-              <div class="space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-mono text-base font-semibold text-primary">rebrand</h3>
-                  <span class="text-xs text-success font-medium">ready</span>
-                </div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Entity-safe HTML caption rewriting (preserves bold, links, and spoilers), @username/link swaps, custom footers, and JPEG video covers.
-                </p>
-              </div>
-              <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2">
-                <code class="font-mono text-xs text-on-surface truncate">mirrorgram rebrand preview "Join @old_channel"</code>
-                <button type="button" data-copy-cmd='mirrorgram rebrand preview "Join @old_channel"' aria-label="Copy rebrand command" class="text-xs font-medium text-primary hover:text-primary-container whitespace-nowrap shrink-0 px-1.5 py-1">Copy</button>
-              </div>
-            </article>
-
-            <!-- 7. export -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
-              <div class="space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-mono text-base font-semibold text-primary">export</h3>
-                  <span class="text-xs text-success font-medium">ready</span>
-                </div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Archive full chat histories with SHA-256 fingerprints to JSON, NDJSON, Markdown, or a searchable offline dark-mode HTML viewer&mdash;plus member lists.
-                </p>
-              </div>
-              <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2">
-                <code class="font-mono text-xs text-on-surface truncate">mirrorgram export -s "Vault" --format html --with-media</code>
-                <button type="button" data-copy-cmd='mirrorgram export -s "Vault" --format html --with-media' aria-label="Copy export command" class="text-xs font-medium text-primary hover:text-primary-container whitespace-nowrap shrink-0 px-1.5 py-1">Copy</button>
-              </div>
-            </article>
-
-            <!-- 8. watch -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
-              <div class="space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-mono text-base font-semibold text-primary">watch</h3>
-                  <span class="text-xs text-success font-medium">ready</span>
-                </div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Real-time live channel mirroring daemon with automatic reconnects, grouped album batching, smart filters, rebranding, and clean Ctrl+C shutdown.
-                </p>
-              </div>
-              <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2">
-                <code class="font-mono text-xs text-on-surface truncate">mirrorgram watch -s "Vault" -d "Mirror" --rebrand</code>
-                <button type="button" data-copy-cmd='mirrorgram watch -s "Vault" -d "Mirror" --rebrand' aria-label="Copy watch command" class="text-xs font-medium text-primary hover:text-primary-container whitespace-nowrap shrink-0 px-1.5 py-1">Copy</button>
-              </div>
-            </article>
-
-            <!-- 9. audit -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-5 flex flex-col justify-between gap-4">
-              <div class="space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-mono text-base font-semibold text-primary">audit</h3>
-                  <span class="text-xs text-success font-medium">ready</span>
-                </div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Run SQLite <code class="font-mono text-on-surface">PRAGMA integrity_check</code>, create timestamped database safety snapshots, recover indexes, and inspect secret-redacted logs.
-                </p>
-              </div>
-              <div class="flex items-center justify-between gap-2 rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-2">
-                <code class="font-mono text-xs text-on-surface truncate">mirrorgram audit db --verify</code>
-                <button type="button" data-copy-cmd="mirrorgram audit db --verify" aria-label="Copy audit command" class="text-xs font-medium text-primary hover:text-primary-container whitespace-nowrap shrink-0 px-1.5 py-1">Copy</button>
-              </div>
-            </article>
-
+          <div class="flex flex-col gap-3 pt-4 border-t border-hairline">
+            <span class="font-mono text-mono-sm text-ink-subtle">04</span>
+            <h3 class="font-display text-sub-title text-ink">Run your first job</h3>
+            <p class="text-body-sm text-ink-muted text-pretty">
+              Type <code class="font-mono text-mono-xs text-ink">mirrorgram</code> (no flags) for the arrow-key menu, or run <code class="font-mono text-mono-xs text-ink">backup run --dry-run</code> / <code class="font-mono text-mono-xs text-ink">download</code>.
+            </p>
           </div>
         </div>
-      </section>
 
-      <!-- SECTION 3: #platforms DIRECT BINARY DOWNLOADS -->
-      <section id="platforms" class="border-t border-outline-variant bg-surface-container-lowest/40 scroll-mt-20">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 flex flex-col gap-10">
-          <div class="flex flex-wrap items-end justify-between gap-4">
-            <div class="max-w-2xl space-y-2.5">
-              <p class="text-xs font-semibold text-primary tracking-wide">Direct standalone binaries</p>
-              <h2 class="font-display text-2xl sm:text-3xl font-bold tracking-tight text-on-surface headline-balance">
-                Download directly for any platform.
-              </h2>
-              <p class="text-base text-on-surface-variant copy-pretty">
-                Prefer downloading a single file manually? Every GitHub Release publishes prebuilt standalone binaries verified with <code class="font-mono text-sm text-on-surface">SHA256SUMS.txt</code>.
-              </p>
+        <!-- Bottom Action Bar -->
+        <div class="mt-12 pt-6 border-t border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <a href="/docs" data-track="docs_opened" class="text-body-md font-medium text-sky hover:text-sky-hover transition-colors">
+            Open the full plain-English How-to-Use manual →
+          </a>
+          <span class="font-mono text-mono-xs text-ink-muted">
+            Update anytime with <code class="text-ink bg-surface px-2 py-1 rounded-sm border border-hairline">mirrorgram -U</code>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. Direct Binary Downloads — Clean Structural Row List -->
+    <section id="platforms" class="border-b border-hairline bg-band">
+      <div class="max-w-[1320px] mx-auto px-5 sm:px-8 py-16">
+        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+          <div class="flex flex-col gap-2">
+            <span class="font-mono text-mono-xs text-ink-subtle uppercase tracking-wider">Binaries</span>
+            <h2 class="font-display text-section-title text-ink">Direct binary downloads</h2>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-6 font-mono text-mono-xs">
+            <a
+              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/SHA256SUMS.txt"
+              data-dl="checksums"
+              data-track="download_clicked"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-ink-muted hover:text-ink transition-colors"
+            >
+              Verify checksums (SHA256SUMS.txt) ↗
+            </a>
+            <a
+              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases"
+              data-track="github_repo_clicked"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-sky hover:text-sky-hover transition-colors"
+            >
+              All GitHub Releases ↗
+            </a>
+          </div>
+        </div>
+
+        <div class="border-t border-hairline divide-y divide-hairline">
+          <!-- Row 1: Windows -->
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-6">
+              <span class="font-medium text-body-md text-ink sm:w-52">Windows (x64)</span>
+              <code class="font-mono text-mono-sm text-sky">mirrorgram-windows-x64.exe</code>
+              <span class="text-body-sm text-ink-muted">Double-click auto-adds to User PATH</span>
             </div>
             <a
-              data-dl="checksums"
-              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/SHA256SUMS.txt"
-              class="inline-flex items-center gap-1.5 text-sm font-mono text-on-surface-variant hover:text-primary transition-colors whitespace-nowrap"
+              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-windows-x64.exe"
+              data-dl="windows"
+              data-track="download_clicked"
+              class="shrink-0 inline-flex items-center justify-center px-4 py-1.5 rounded-md border border-hairline bg-surface text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors"
             >
-              <span>SHA256SUMS.txt</span>
-              <span aria-hidden="true">&nearr;</span>
+              Download
             </a>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 items-stretch">
-            <!-- Windows x64 -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-6 flex flex-col justify-between gap-6">
-              <div class="space-y-2.5">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-headline text-base font-bold text-on-surface">Windows (x64)</h3>
-                  <span class="text-xs text-primary font-mono">x86_64</span>
-                </div>
-                <div class="font-mono text-xs text-on-surface-variant break-all">mirrorgram-windows-x64.exe</div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Double-clicking the downloaded <code class="font-mono text-on-surface">.exe</code> offers one-click User <code class="font-mono text-on-surface">PATH</code> auto-installation with no Admin prompt.
-                </p>
-              </div>
-              <a
-                data-dl="windows"
-                href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-windows-x64.exe"
-                download="mirrorgram-windows-x64.exe"
-                class="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-primary-container text-on-primary-container text-sm font-semibold hover:bg-primary transition-colors whitespace-nowrap"
-              >
-                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
-                <span>Download .exe</span>
-              </a>
-            </article>
-
-            <!-- Linux x64 -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-6 flex flex-col justify-between gap-6">
-              <div class="space-y-2.5">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-headline text-base font-bold text-on-surface">Linux (x64)</h3>
-                  <span class="text-xs text-primary font-mono">x86_64</span>
-                </div>
-                <div class="font-mono text-xs text-on-surface-variant break-all">mirrorgram-linux-x64</div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Single static binary for Ubuntu, Debian, Arch, Fedora, WSL2, and headless VPS servers. Just <code class="font-mono text-on-surface">chmod +x</code> and run.
-                </p>
-              </div>
-              <a
-                data-dl="linux"
-                href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-linux-x64"
-                download="mirrorgram-linux-x64"
-                class="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-surface-container-high text-on-surface text-sm font-semibold hover:bg-surface-container-highest transition-colors whitespace-nowrap"
-              >
-                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
-                <span>Download Linux</span>
-              </a>
-            </article>
-
-            <!-- macOS Apple Silicon -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-6 flex flex-col justify-between gap-6">
-              <div class="space-y-2.5">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-headline text-base font-bold text-on-surface">macOS (Apple Silicon)</h3>
-                  <span class="text-xs text-primary font-mono">arm64</span>
-                </div>
-                <div class="font-mono text-xs text-on-surface-variant break-all">mirrorgram-macos-arm64</div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Native Apple Silicon build for M1, M2, M3, and M4 Macs. Drop into <code class="font-mono text-on-surface">~/.mirrorgram/bin</code> or use the 1-line installer.
-                </p>
-              </div>
-              <a
-                data-dl="macos"
-                href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-macos-arm64"
-                download="mirrorgram-macos-arm64"
-                class="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-surface-container-high text-on-surface text-sm font-semibold hover:bg-surface-container-highest transition-colors whitespace-nowrap"
-              >
-                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
-                <span>Download macOS</span>
-              </a>
-            </article>
-
-            <!-- Android Termux ARM64 -->
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-6 flex flex-col justify-between gap-6">
-              <div class="space-y-2.5">
-                <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-headline text-base font-bold text-on-surface">Android (Termux ARM64)</h3>
-                  <span class="text-xs text-success font-mono">arm64</span>
-                </div>
-                <div class="font-mono text-xs text-on-surface-variant break-all">mirrorgram-android-arm64</div>
-                <p class="text-sm text-on-surface-variant leading-relaxed">
-                  Built for Android Termux and ARM64 Linux boards. Installs directly into <code class="font-mono text-on-surface">$PREFIX/bin</code> with the Bash 1-liner.
-                </p>
-              </div>
-              <a
-                data-dl="android"
-                href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-android-arm64"
-                download="mirrorgram-android-arm64"
-                class="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-surface-container-high text-on-surface text-sm font-semibold hover:bg-surface-container-highest transition-colors whitespace-nowrap"
-              >
-                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
-                <span>Download ARM64</span>
-              </a>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <!-- SECTION 4: PLAIN-ENGLISH FAQ -->
-      <section id="faq" class="border-t border-outline-variant scroll-mt-20">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 flex flex-col gap-10">
-          <div class="max-w-2xl space-y-2.5">
-            <p class="text-xs font-semibold text-primary tracking-wide">Plain-English answers</p>
-            <h2 class="font-display text-2xl sm:text-3xl font-bold tracking-tight text-on-surface headline-balance">
-              Frequently Asked Questions
-            </h2>
+          <!-- Row 2: Linux -->
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-6">
+              <span class="font-medium text-body-md text-ink sm:w-52">Linux (x64)</span>
+              <code class="font-mono text-mono-sm text-sky">mirrorgram-linux-x64</code>
+              <span class="text-body-sm text-ink-muted">Standalone x64 binary · Ubuntu, Debian, Arch</span>
+            </div>
+            <a
+              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-linux-x64"
+              data-dl="linux"
+              data-track="download_clicked"
+              class="shrink-0 inline-flex items-center justify-center px-4 py-1.5 rounded-md border border-hairline bg-surface text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors"
+            >
+              Download
+            </a>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-6 space-y-2.5">
-              <h3 class="font-headline text-base font-bold text-on-surface">Do I need Python, Node.js, or FFmpeg installed?</h3>
-              <p class="text-sm leading-relaxed text-on-surface-variant copy-pretty">
-                No. Every prebuilt MirrorGram CLI binary bundles its runtime and SQLite engine into one self-contained executable. You can run it on a fresh Windows PC, Mac, Linux server, or Termux phone with zero extra dependencies.
-              </p>
-            </article>
-
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-6 space-y-2.5">
-              <h3 class="font-headline text-base font-bold text-on-surface">How do my.telegram.org API keys work?</h3>
-              <p class="text-sm leading-relaxed text-on-surface-variant copy-pretty">
-                Telegram gives every user a free <code class="font-mono text-on-surface">api_id</code> and <code class="font-mono text-on-surface">api_hash</code> at <a href="https://my.telegram.org" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">my.telegram.org</a> so MirrorGram connects directly from your machine to Telegram&mdash;never through a third-party server. Lock them at rest with <code class="font-mono text-on-surface">mirrorgram auth vault --encrypt</code>.
-              </p>
-            </article>
-
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-6 space-y-2.5">
-              <h3 class="font-headline text-base font-bold text-on-surface">How does noforwards multi-account relay work?</h3>
-              <p class="text-sm leading-relaxed text-on-surface-variant copy-pretty">
-                When a source channel enables Telegram&apos;s &ldquo;Restrict saving content&rdquo; wall, MirrorGram automatically switches from native forwarding to its resumable Protected Relay bridge: Account #1 downloads each post locally while Co-Admin accounts upload to your backup channel, failing over cleanly on FloodWaits.
-              </p>
-            </article>
-
-            <article class="rounded-xl bg-surface-container-low border border-outline-variant p-6 space-y-2.5">
-              <h3 class="font-headline text-base font-bold text-on-surface">How does mirrorgram -U update in place?</h3>
-              <p class="text-sm leading-relaxed text-on-surface-variant copy-pretty">
-                Running <code class="font-mono text-on-surface">mirrorgram -U</code> checks GitHub Releases, downloads the matching binary for your OS, verifies its SHA-256 checksum against <code class="font-mono text-on-surface">SHA256SUMS.txt</code>, and atomically replaces the executable (safely rotating <code class="font-mono text-on-surface">.exe.old</code> on Windows).
-              </p>
-            </article>
+          <!-- Row 3: macOS -->
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-6">
+              <span class="font-medium text-body-md text-ink sm:w-52">macOS (Apple Silicon)</span>
+              <code class="font-mono text-mono-sm text-sky">mirrorgram-macos-arm64</code>
+              <span class="text-body-sm text-ink-muted">Apple Silicon (arm64) · M1/M2/M3/M4</span>
+            </div>
+            <a
+              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-macos-arm64"
+              data-dl="macos"
+              data-track="download_clicked"
+              class="shrink-0 inline-flex items-center justify-center px-4 py-1.5 rounded-md border border-hairline bg-surface text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors"
+            >
+              Download
+            </a>
           </div>
-        </div>
-      </section>
 
-    </main>
-
-    <!-- Quiet Footer -->
-    <footer class="w-full border-t border-outline-variant bg-surface-container-lowest">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm">
-        <div class="flex items-center gap-2.5">
-          <span class="font-headline font-bold text-on-surface">MirrorGram CLI</span>
-          <span class="text-outline" aria-hidden="true">&middot;</span>
-          <span class="text-xs text-on-surface-variant">Independent open-source tool, not affiliated with Telegram.</span>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-5">
-          <a href="/docs" class="text-on-surface-variant hover:text-on-surface transition-colors">How to Use Guide</a>
-          <a href="https://github.com/HanzalaBhoraniya/MirrorGram" target="_blank" rel="noopener noreferrer" class="text-on-surface-variant hover:text-on-surface transition-colors">GitHub</a>
-          <a href="https://t.me/latens0x" target="_blank" rel="noopener noreferrer" class="text-on-surface-variant hover:text-on-surface transition-colors">Crafted by @latens0x</a>
-          <a href="https://t.me/timepass37" target="_blank" rel="noopener noreferrer" class="text-primary font-semibold hover:text-primary-container transition-colors">Join @timepass37</a>
-          <button
-            type="button"
-            data-open-support
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-variant text-on-surface text-xs font-semibold hover:bg-surface-container-high transition-colors"
-          >
-            <span class="text-secondary" aria-hidden="true">&#9825;</span>
-            <span>Support</span>
-          </button>
+          <!-- Row 4: Android Termux -->
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-6">
+              <span class="font-medium text-body-md text-ink sm:w-52">Android (Termux ARM64)</span>
+              <code class="font-mono text-mono-sm text-sky">mirrorgram-android-arm64</code>
+              <span class="text-body-sm text-ink-muted">ARM64 binary for Termux · No root required</span>
+            </div>
+            <a
+              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-android-arm64"
+              data-dl="android"
+              data-track="download_clicked"
+              class="shrink-0 inline-flex items-center justify-center px-4 py-1.5 rounded-md border border-hairline bg-surface text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors"
+            >
+              Download
+            </a>
+          </div>
         </div>
       </div>
-    </footer>
+    </section>
 
-  </div>
+    <!-- 8. Clean FAQ Accordion (Single-Column Hairline Rows, max-width: 780px centered) -->
+    <section id="faq" class="border-b border-hairline">
+      <div class="max-w-[780px] mx-auto px-5 sm:px-8 py-16 lg:py-20">
+        <div class="flex flex-col gap-2 mb-10">
+          <span class="font-mono text-mono-xs text-ink-subtle uppercase tracking-wider">FAQ</span>
+          <h2 class="font-display text-section-title text-ink">Frequently asked questions</h2>
+        </div>
 
-  <!-- Preserved Support / Donate Modal Popup (@latens0x — UPI QR + Copy UPI ID + @timepass37) -->
-  <div id="support-modal" role="dialog" aria-modal="true" aria-labelledby="support-modal-title" class="hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-scrim/75 backdrop-blur-[2px]">
-    <div class="w-full sm:max-w-[400px] rounded-t-2xl sm:rounded-2xl bg-surface-container-low border-t sm:border border-outline-variant p-6 flex flex-col items-center text-center gap-4 relative shadow-2xl">
-      <div class="w-10 h-1 rounded-full bg-outline/40 sm:hidden" aria-hidden="true"></div>
+        <div class="border-t border-hairline divide-y divide-hairline">
+          <!-- FAQ 1 (Open by default) -->
+          <div class="py-5" data-faq-item>
+            <button type="button" data-faq-toggle aria-expanded="true" class="w-full flex items-center justify-between gap-6 text-left">
+              <span class="font-medium text-body-lead text-ink">Do I need Python, Node.js, or FFmpeg?</span>
+              <span class="font-mono text-sub-title text-sky shrink-0" data-faq-icon>−</span>
+            </button>
+            <div data-faq-body class="pt-3 text-body-md text-ink-muted text-pretty">
+              No. MirrorGram ships as a single self-contained binary with zero runtime dependencies. Just run the one-line installer or download the executable for your platform.
+            </div>
+          </div>
 
-      <button
-        type="button"
-        id="close-support-modal"
-        aria-label="Close support dialog"
-        class="absolute top-4 right-4 inline-flex items-center justify-center w-9 h-9 rounded-full bg-surface-container text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors"
-      >
-        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+          <!-- FAQ 2 -->
+          <div class="py-5" data-faq-item>
+            <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left">
+              <span class="font-medium text-body-lead text-ink">Is it safe to log in with my Telegram account?</span>
+              <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
+            </button>
+            <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted text-pretty">
+              Yes. All sessions and API keys stay strictly on your local disk, and you can encrypt your local session vault with <code class="font-mono text-mono-sm text-ink">mirrorgram auth vault --encrypt</code>. Nothing is ever sent to a third-party server.
+            </div>
+          </div>
+
+          <!-- FAQ 3 -->
+          <div class="py-5" data-faq-item>
+            <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left">
+              <span class="font-medium text-body-lead text-ink">How does the protected (noforwards) relay work?</span>
+              <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
+            </button>
+            <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted text-pretty">
+              Account A reads the restricted source channel into a resumable local <code class="font-mono text-mono-sm text-ink">.part</code> queue while Account B uploads the rebranded post to your backup channel. If Telegram triggers a FloodWait cooldown, MirrorGram automatically switches to standby Account C.
+            </div>
+          </div>
+
+          <!-- FAQ 4 -->
+          <div class="py-5" data-faq-item>
+            <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left">
+              <span class="font-medium text-body-lead text-ink">Which features are tested Core vs. Beta?</span>
+              <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
+            </button>
+            <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted text-pretty">
+              Core covers multi-account relay backups, caption/cover rebranding, parallel swarm downloads, A4 PDF catalogs, live <code class="font-mono text-mono-sm text-ink">watch</code> mirroring, and offline HTML exports. Beta covers bulk QoL tools (<code class="font-mono text-mono-sm text-ink">broadcast</code>, <code class="font-mono text-mono-sm text-ink">clean</code>, <code class="font-mono text-mono-sm text-ink">away</code>) and optional BYOK AI/MCP commands.
+            </div>
+          </div>
+
+          <!-- FAQ 5 -->
+          <div class="py-5" data-faq-item>
+            <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left">
+              <span class="font-medium text-body-lead text-ink">How do updates work after installing?</span>
+              <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
+            </button>
+            <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted text-pretty">
+              Run <code class="font-mono text-mono-sm text-ink">mirrorgram -U</code> from any terminal. It checks the latest GitHub release, verifies the SHA-256 checksum, and swaps the binary in place.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- 9. Minimal Footer (1px top hairline) -->
+  <footer class="bg-canvas">
+    <div class="max-w-[1320px] mx-auto px-5 sm:px-8 py-8 flex flex-col md:flex-row items-center justify-between gap-4 text-body-sm text-ink-muted">
+      <div class="flex flex-wrap items-center justify-center md:justify-start gap-3">
+        <span class="font-mono text-ink font-medium">MirrorGram CLI</span>
+        <span class="text-ink-subtle" aria-hidden="true">·</span>
+        <span>Independent open-source tool, not affiliated with Telegram.</span>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-center gap-6">
+        <a href="/docs" data-track="docs_opened" class="hover:text-ink transition-colors">How to Use</a>
+        <a href="https://github.com/HanzalaBhoraniya/MirrorGram" data-track="github_repo_clicked" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors">GitHub</a>
+        <a href="https://t.me/timepass37" data-track="telegram_community_clicked" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors">Telegram (@timepass37)</a>
+        <a href="https://t.me/latens0x" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors">Built by @latens0x</a>
+        <button type="button" data-open-support data-track="support_qr_opened" class="inline-flex items-center gap-1.5 text-ink hover:text-sky transition-colors">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path>
+          </svg>
+          <span>Support</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Support Modal (@latens0x — No personal name or raw UPI ID text displayed on screen) -->
+  <div id="support-modal" role="dialog" aria-modal="true" aria-labelledby="support-modal-title" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-canvas/80 backdrop-blur-sm">
+    <div class="w-full max-w-[380px] rounded-xl bg-surface border border-hairline-strong p-7 flex flex-col items-center text-center gap-5 relative shadow-2xl">
+      <button type="button" id="close-support-modal" aria-label="Close support dialog" class="absolute top-4 right-4 w-8 h-8 rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-high transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"></path>
+        </svg>
       </button>
 
-      <div class="w-11 h-11 rounded-full bg-secondary-container text-secondary flex items-center justify-center">
-        <span class="material-symbols-outlined text-[22px]" aria-hidden="true">favorite</span>
+      <div class="w-10 h-10 rounded-full bg-sky/15 text-sky flex items-center justify-center shrink-0">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path>
+        </svg>
       </div>
 
-      <div class="space-y-1">
-        <h2 id="support-modal-title" class="font-headline text-lg font-bold text-on-surface">Support @latens0x</h2>
-        <p class="text-sm text-on-surface-variant copy-pretty">
-          MirrorGram is 100% free, local-first, and has zero ads. If it saves you time, consider buying me a coffee via UPI.
+      <div class="flex flex-col gap-1.5">
+        <h2 id="support-modal-title" class="font-display text-sub-title text-ink">Support @latens0x</h2>
+        <p class="text-body-sm text-ink-muted text-pretty">
+          If MirrorGram saved you hours of manual Telegram work, you can support ongoing development via UPI.
         </p>
       </div>
 
-      <!-- Bit-Perfect Scannable SVG UPI QR Code -->
-      <div class="p-2.5 bg-on-surface rounded-xl shadow-md border border-outline/30">
-        <div id="upi-qr-container" class="w-48 h-48 rounded-lg overflow-hidden"></div>
-      </div>
-      <span class="text-xs text-on-surface-variant">
-        Scan with GPay, PhonePe, Paytm, BHIM, or any UPI app
-      </span>
-
-      <!-- Visible UPI ID + One-Click Copy UPI ID Button -->
-      <div class="w-full rounded-lg bg-surface-container px-3.5 py-2.5 flex items-center justify-between gap-2 border border-outline-variant">
-        <div class="text-left min-w-0">
-          <div class="text-[11px] text-on-surface-variant font-medium">UPI ID</div>
-          <div id="upi-id-value" class="font-mono text-xs sm:text-[13px] text-on-surface truncate select-all">sohailbhoraniya98-3@okicici</div>
-        </div>
-        <button
-          type="button"
-          id="copy-upi-btn"
-          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-high text-primary text-xs font-semibold hover:bg-surface-container-highest transition-colors shrink-0"
-        >
-          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">content_copy</span>
-          <span id="copy-upi-label">Copy UPI ID</span>
-        </button>
+      <!-- Crisp 210x210px White Rounded Container with Scannable QR Code -->
+      <div class="flex flex-col items-center gap-2.5">
+        <div id="upi-qr-container" class="w-[210px] h-[210px] rounded-lg bg-pure-white p-2.5 flex items-center justify-center overflow-hidden"></div>
+        <span class="font-mono text-mono-xs text-ink-subtle">Scan with GPay, PhonePe, Paytm, or BHIM</span>
       </div>
 
-      <!-- Mobile Open UPI App + Save QR Code -->
-      <div class="w-full flex flex-col gap-2">
-        <a
-          href="upi://pay?pa=sohailbhoraniya98-3@okicici&pn=latens0x&cu=INR"
-          class="sm:hidden w-full py-2.5 px-4 rounded-lg bg-primary-container hover:bg-primary text-on-primary-container text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2"
-        >
-          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">smartphone</span>
-          <span>Open UPI App</span>
-        </a>
-        <button
-          type="button"
-          id="download-qr-btn"
-          class="w-full py-2.5 px-4 rounded-lg bg-surface-container-high hover:bg-surface-container-highest text-on-surface text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5"
-        >
-          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>
-          <span>Save QR Code</span>
-        </button>
-      </div>
+      <!-- Full-width Copy UPI ID Button (No raw UPI ID text displayed on screen) -->
+      <button type="button" id="copy-upi-modal-btn" data-track="upi_id_copied" class="w-full py-2.5 px-4 rounded-md bg-sky text-on-sky text-body-sm font-semibold hover:bg-sky-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky">
+        Copy UPI ID
+      </button>
 
-      <div class="w-full pt-3 border-t border-outline-variant flex items-center justify-between text-xs text-on-surface-variant">
-        <span>Zero ads &middot; Free forever</span>
-        <div class="flex items-center gap-2">
-          <a href="https://t.me/latens0x" target="_blank" rel="noopener noreferrer" class="text-on-surface hover:text-primary">@latens0x</a>
-          <span aria-hidden="true">&middot;</span>
-          <a href="https://t.me/timepass37" target="_blank" rel="noopener noreferrer" class="text-primary font-semibold hover:underline">Join @timepass37</a>
-        </div>
-      </div>
+      <a href="https://t.me/timepass37" data-track="telegram_community_clicked" target="_blank" rel="noopener noreferrer" class="font-mono text-mono-xs text-ink-muted hover:text-sky transition-colors">
+        Join t.me/timepass37
+      </a>
     </div>
   </div>
 
   <script>
     // Bit-perfect 37x37 Reed-Solomon QR Version 5-M generator for upi://pay?pa=sohailbhoraniya98-3@okicici&pn=latens0x&cu=INR
     function buildBitPerfectUpiQrSvg() {
-      const payload = 'upi://pay?pa=sohailbhoraniya98-3@okicici&pn=latens0x&cu=INR';
-      const N = 37;
-      const grid = Array.from({ length: N }, () => Array(N).fill(0));
-      const reserved = Array.from({ length: N }, () => Array(N).fill(false));
+      var payload = 'upi://pay?pa=sohailbhoraniya98-3@okicici&pn=latens0x&cu=INR';
+      var N = 37;
+      var grid = Array.from({ length: N }, function () { return Array(N).fill(0); });
+      var reserved = Array.from({ length: N }, function () { return Array(N).fill(false); });
 
       function markFinder(r0, c0) {
-        for (let dr = -1; dr <= 7; dr++) {
-          for (let dc = -1; dc <= 7; dc++) {
-            const r = r0 + dr, c = c0 + dc;
+        for (var dr = -1; dr <= 7; dr++) {
+          for (var dc = -1; dc <= 7; dc++) {
+            var r = r0 + dr, c = c0 + dc;
             if (r >= 0 && r < N && c >= 0 && c < N) {
               reserved[r][c] = true;
               if (dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6) {
@@ -892,108 +1085,143 @@
       markFinder(0, N - 7);
       markFinder(N - 7, 0);
 
-      for (let dr = -2; dr <= 2; dr++) {
-        for (let dc = -2; dc <= 2; dc++) {
-          const r = 30 + dr, c = 30 + dc;
+      for (var dr = -2; dr <= 2; dr++) {
+        for (var dc = -2; dc <= 2; dc++) {
+          var r = 30 + dr, c = 30 + dc;
           reserved[r][c] = true;
           if (Math.abs(dr) === 2 || Math.abs(dc) === 2 || (dr === 0 && dc === 0)) grid[r][c] = 1;
         }
       }
 
-      for (let i = 8; i < N - 8; i++) {
+      for (var i = 8; i < N - 8; i++) {
         reserved[6][i] = true; reserved[i][6] = true;
         grid[6][i] = i % 2 === 0 ? 1 : 0;
         grid[i][6] = i % 2 === 0 ? 1 : 0;
       }
 
       reserved[N - 8][8] = true; grid[N - 8][8] = 1;
-      for (let i = 0; i < 9; i++) { reserved[8][i] = true; reserved[i][8] = true; }
-      for (let i = N - 8; i < N; i++) { reserved[8][i] = true; reserved[i][8] = true; }
+      for (var k = 0; k < 9; k++) { reserved[8][k] = true; reserved[k][8] = true; }
+      for (var m = N - 8; m < N; m++) { reserved[8][m] = true; reserved[m][8] = true; }
 
-      const formatBits = 0b101111001111100;
-      const f1 = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
-      const f2 = [[N-1,8],[N-2,8],[N-3,8],[N-4,8],[N-5,8],[N-6,8],[N-7,8],[8,N-8],[8,N-7],[8,N-6],[8,N-5],[8,N-4],[8,N-3],[8,N-2],[8,N-1]];
-      for (let i = 0; i < 15; i++) {
-        const bit = (formatBits >> (14 - i)) & 1;
-        grid[f1[i][0]][f1[i][1]] = bit;
-        grid[f2[i][0]][f2[i][1]] = bit;
+      var formatBits = 0b101111001111100;
+      var f1 = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
+      var f2 = [[N-1,8],[N-2,8],[N-3,8],[N-4,8],[N-5,8],[N-6,8],[N-7,8],[8,N-8],[8,N-7],[8,N-6],[8,N-5],[8,N-4],[8,N-3],[8,N-2],[8,N-1]];
+      for (var fi = 0; fi < 15; fi++) {
+        var bit = (formatBits >> (14 - fi)) & 1;
+        grid[f1[fi][0]][f1[fi][1]] = bit;
+        grid[f2[fi][0]][f2[fi][1]] = bit;
       }
 
-      const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
-      let x = 1;
-      for (let i = 0; i < 255; i++) { EXP[i] = x; LOG[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; }
-      for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
-      const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : EXP[LOG[a] + LOG[b]]);
+      var EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+      var x = 1;
+      for (var ei = 0; ei < 255; ei++) { EXP[ei] = x; LOG[x] = ei; x <<= 1; if (x & 0x100) x ^= 0x11d; }
+      for (var ej = 255; ej < 512; ej++) EXP[ej] = EXP[ej - 255];
+      var gfMul = function (a, b) { return (a === 0 || b === 0 ? 0 : EXP[LOG[a] + LOG[b]]); };
 
-      let gen = [1];
-      for (let i = 0; i < 24; i++) {
-        const next = new Array(gen.length + 1).fill(0);
-        for (let j = 0; j < gen.length; j++) { next[j] ^= gen[j]; next[j + 1] ^= gfMul(gen[j], EXP[i]); }
+      var gen = [1];
+      for (var gi = 0; gi < 24; gi++) {
+        var next = new Array(gen.length + 1).fill(0);
+        for (var gj = 0; gj < gen.length; gj++) { next[gj] ^= gen[gj]; next[gj + 1] ^= gfMul(gen[gj], EXP[gi]); }
         gen = next;
       }
       function rsEncode(data) {
-        const rem = new Array(24).fill(0);
-        for (const b of data) {
-          const factor = b ^ rem[0]; rem.shift(); rem.push(0);
-          for (let j = 0; j < 24; j++) rem[j] ^= gfMul(gen[j + 1], factor);
+        var rem = new Array(24).fill(0);
+        for (var di = 0; di < data.length; di++) {
+          var factor = data[di] ^ rem[0]; rem.shift(); rem.push(0);
+          for (var rj = 0; rj < 24; rj++) rem[rj] ^= gfMul(gen[rj + 1], factor);
         }
         return rem;
       }
 
-      const bits = [0, 1, 0, 0];
-      for (let i = 7; i >= 0; i--) bits.push((payload.length >> i) & 1);
-      for (let idx = 0; idx < payload.length; idx++) {
-        const c = payload.charCodeAt(idx);
-        for (let i = 7; i >= 0; i--) bits.push((c >> i) & 1);
+      var bits = [0, 1, 0, 0];
+      for (var li = 7; li >= 0; li--) bits.push((payload.length >> li) & 1);
+      for (var idx = 0; idx < payload.length; idx++) {
+        var ch = payload.charCodeAt(idx);
+        for (var bi = 7; bi >= 0; bi--) bits.push((ch >> bi) & 1);
       }
       bits.push(0, 0, 0, 0);
-      const cw = [];
-      for (let i = 0; i < bits.length; i += 8) {
-        let b = 0;
-        for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
-        cw.push(b);
+      var cw = [];
+      for (var ci = 0; ci < bits.length; ci += 8) {
+        var bv = 0;
+        for (var bj = 0; bj < 8; bj++) bv = (bv << 1) | bits[ci + bj];
+        cw.push(bv);
       }
-      const pads = [0xec, 0x11];
+      var pads = [0xec, 0x11];
       while (cw.length < 86) cw.push(pads[cw.length % 2]);
 
-      const b1 = cw.slice(0, 43), b2 = cw.slice(43, 86);
-      const e1 = rsEncode(b1), e2 = rsEncode(b2);
-      const inter = [];
-      for (let i = 0; i < 43; i++) inter.push(b1[i], b2[i]);
-      for (let i = 0; i < 24; i++) inter.push(e1[i], e2[i]);
+      var b1 = cw.slice(0, 43), b2 = cw.slice(43, 86);
+      var e1 = rsEncode(b1), e2 = rsEncode(b2);
+      var inter = [];
+      for (var ii = 0; ii < 43; ii++) inter.push(b1[ii], b2[ii]);
+      for (var ij = 0; ij < 24; ij++) inter.push(e1[ij], e2[ij]);
 
-      const allBits = [];
-      for (const byte of inter) for (let i = 7; i >= 0; i--) allBits.push((byte >> i) & 1);
+      var allBits = [];
+      for (var ib = 0; ib < inter.length; ib++) {
+        for (var kb = 7; kb >= 0; kb--) allBits.push((inter[ib] >> kb) & 1);
+      }
 
-      let bitIdx = 0, upward = true;
-      for (let rightCol = N - 1; rightCol > 0; rightCol -= 2) {
+      var bitIdx = 0, upward = true;
+      for (var rightCol = N - 1; rightCol > 0; rightCol -= 2) {
         if (rightCol === 6) rightCol = 5;
-        for (let step = 0; step < N; step++) {
-          const r = upward ? N - 1 - step : step;
-          for (let dc = 0; dc < 2; dc++) {
-            const c = rightCol - dc;
-            if (!reserved[r][c]) {
-              const dataBit = bitIdx < allBits.length ? allBits[bitIdx++] : 0;
-              grid[r][c] = c % 3 === 0 ? dataBit ^ 1 : dataBit;
+        for (var step = 0; step < N; step++) {
+          var row = upward ? N - 1 - step : step;
+          for (var dc2 = 0; dc2 < 2; dc2++) {
+            var col = rightCol - dc2;
+            if (!reserved[row][col]) {
+              var dataBit = bitIdx < allBits.length ? allBits[bitIdx++] : 0;
+              grid[row][col] = col % 3 === 0 ? dataBit ^ 1 : dataBit;
             }
           }
         }
         upward = !upward;
       }
 
-      const rects = [];
-      for (let r = 0; r < N; r++) {
-        for (let c = 0; c < N; c++) {
-          if (grid[r][c] === 1) {
-            const isFinder = (r <= 6 && c <= 6) || (r <= 6 && c >= N - 7) || (r >= N - 7 && c <= 6);
-            rects.push(`<rect x="${40 + c * 10}" y="${40 + r * 10}" width="10" height="10" rx="2" fill="${isFinder ? '#00354A' : '#10131A'}" />`);
+      var rects = [];
+      for (var rr = 0; rr < N; rr++) {
+        for (var cc = 0; cc < N; cc++) {
+          if (grid[rr][cc] === 1) {
+            rects.push('<rect x="' + (40 + cc * 10) + '" y="' + (40 + rr * 10) + '" width="10" height="10" rx="2" fill="#09090B" />');
           }
         }
       }
-      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 450 450" shape-rendering="geometricPrecision" class="w-full h-full"><rect width="450" height="450" rx="32" fill="#E6EAF2" />${rects.join('')}</svg>`;
+      return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 450 450" shape-rendering="geometricPrecision" role="img" aria-label="UPI QR code for @latens0x" class="w-full h-full"><rect width="450" height="450" rx="28" fill="#FFFFFF" />' + rects.join('') + '</svg>';
     }
 
     (function () {
+      function trackEvent(name, props) {
+        try {
+          if (typeof window.clarity === 'function') {
+            window.clarity('event', name);
+          }
+          if (window.posthog && typeof window.posthog.capture === 'function') {
+            window.posthog.capture(name, props || {});
+          }
+        } catch (_) {}
+      }
+
+      document.querySelectorAll('[data-track]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          var ev = el.getAttribute('data-track');
+          if (!ev) return;
+          var dl = el.getAttribute('data-dl');
+          trackEvent(ev, dl ? { platform: dl } : undefined);
+        });
+      });
+
+      function fallbackCopy(text, onDone) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch (_) {}
+        document.body.removeChild(ta);
+        if (onDone) onDone();
+      }
+
       function copyText(text, onDone) {
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(text).then(onDone).catch(function () {
@@ -1004,186 +1232,166 @@
         }
       }
 
-      function fallbackCopy(text, onDone) {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        try { document.execCommand('copy'); } catch (_) {}
-        document.body.removeChild(ta);
-        if (onDone) onDone();
+      // 1. Mobile Navigation Drawer
+      var mobileToggle = document.getElementById('mobile-menu-toggle');
+      var mobileDrawer = document.getElementById('mobile-nav-drawer');
+      var iconOpen = document.getElementById('mobile-menu-icon-open');
+      var iconClose = document.getElementById('mobile-menu-icon-close');
+
+      function setMobileMenu(open) {
+        if (!mobileToggle || !mobileDrawer) return;
+        mobileToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        mobileDrawer.classList.toggle('hidden', !open);
+        if (iconOpen) iconOpen.classList.toggle('hidden', open);
+        if (iconClose) iconClose.classList.toggle('hidden', !open);
       }
 
-      // 1. Hero 1-Line Installer Tabs
-      const INSTALL_COMMANDS = {
-        win: {
-          cmd: 'irm mirrorgram.vercel.app/w | iex',
-          note: 'No Admin UAC required · SHA-256 verified',
-        },
-        unix: {
-          cmd: 'curl -sL mirrorgram.vercel.app/i | bash',
-          note: 'Linux, macOS & Android Termux · SHA-256 verified',
-        },
-      };
-
-      const installTabs = document.querySelectorAll('[data-install-tab]');
-      const installCmdEl = document.getElementById('install-cmd-text');
-      const installNoteEl = document.getElementById('install-note');
-
-      function selectInstallTab(key) {
-        const entry = INSTALL_COMMANDS[key] || INSTALL_COMMANDS.win;
-        if (installCmdEl) installCmdEl.textContent = entry.cmd;
-        if (installNoteEl) installNoteEl.textContent = entry.note;
-        installTabs.forEach(function (btn) {
-          const active = btn.getAttribute('data-install-tab') === key;
-          btn.setAttribute('aria-selected', active ? 'true' : 'false');
-          btn.classList.toggle('bg-surface-container-high', active);
-          btn.classList.toggle('text-primary', active);
-          btn.classList.toggle('text-on-surface-variant', !active);
+      if (mobileToggle && mobileDrawer) {
+        mobileToggle.addEventListener('click', function () {
+          var isOpen = mobileToggle.getAttribute('aria-expanded') === 'true';
+          setMobileMenu(!isOpen);
+        });
+        document.querySelectorAll('[data-mobile-nav-link]').forEach(function (link) {
+          link.addEventListener('click', function () { setMobileMenu(false); });
         });
       }
 
-      installTabs.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          selectInstallTab(btn.getAttribute('data-install-tab'));
+      // 2. Install Command Tabs + Auto-Detect Visitor OS
+      var installCmd = document.getElementById('install-cmd');
+      var installTabs = document.querySelectorAll('[data-install-tab]');
+      var INSTALL_CMDS = {
+        win: 'irm mirrorgram.vercel.app/w | iex',
+        unix: 'curl -sL mirrorgram.vercel.app/i | bash',
+      };
+
+      function selectInstallTab(key) {
+        installTabs.forEach(function (t) {
+          var active = t.getAttribute('data-install-tab') === key;
+          t.setAttribute('aria-selected', active ? 'true' : 'false');
+          t.classList.toggle('border-sky', active);
+          t.classList.toggle('text-ink', active);
+          t.classList.toggle('border-transparent', !active);
+          t.classList.toggle('text-ink-muted', !active);
+        });
+        if (installCmd && INSTALL_CMDS[key]) installCmd.textContent = INSTALL_CMDS[key];
+      }
+
+      installTabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          selectInstallTab(tab.getAttribute('data-install-tab'));
         });
       });
 
-      // Default tab based on visitor OS
-      const ua = (navigator.userAgent || '').toLowerCase();
-      if (ua.includes('mac') || ua.includes('linux') || ua.includes('android')) {
-        if (!ua.includes('windows')) selectInstallTab('unix');
+      var ua = (navigator.userAgent || '').toLowerCase();
+      if ((ua.includes('mac') || ua.includes('linux') || ua.includes('android')) && !ua.includes('windows')) {
+        selectInstallTab('unix');
       }
 
-      // Copy button for Hero 1-Line Install
-      const copyInstallBtn = document.getElementById('copy-install-btn');
-      if (copyInstallBtn && installCmdEl) {
-        const label = copyInstallBtn.querySelector('[data-copy-label]');
+      // Copy Install Command (with execCommand fallback)
+      var copyInstallBtn = document.getElementById('copy-install-btn');
+      if (copyInstallBtn && installCmd) {
+        var copyInstallLabel = copyInstallBtn.querySelector('[data-copy-label]');
         copyInstallBtn.addEventListener('click', function () {
-          copyText(installCmdEl.textContent.trim(), function () {
-            if (label) {
-              label.textContent = 'Copied!';
-              setTimeout(function () { label.textContent = 'Copy'; }, 2000);
+          copyText(installCmd.textContent.trim(), function () {
+            if (copyInstallLabel) {
+              copyInstallLabel.textContent = 'Copied!';
+              setTimeout(function () { copyInstallLabel.textContent = 'Copy'; }, 1600);
             }
           });
         });
       }
 
-      // Copy buttons for 9 Command Domain Cards
-      document.querySelectorAll('[data-copy-cmd]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          const cmd = btn.getAttribute('data-copy-cmd') || '';
-          copyText(cmd, function () {
-            btn.textContent = 'Copied!';
-            setTimeout(function () { btn.textContent = 'Copy'; }, 1800);
+      // 3. Terminal Scenario Tabs
+      var termTabs = document.querySelectorAll('[data-term-tab]');
+      var termPanels = document.querySelectorAll('[data-term-panel]');
+      termTabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          var target = tab.getAttribute('data-term-tab');
+          termTabs.forEach(function (t) {
+            var active = t.getAttribute('data-term-tab') === target;
+            t.setAttribute('aria-selected', active ? 'true' : 'false');
+            t.classList.toggle('bg-surface-high', active);
+            t.classList.toggle('text-ink', active);
+            t.classList.toggle('border-b-2', active);
+            t.classList.toggle('border-sky', active);
+            t.classList.toggle('text-ink-muted', !active);
+          });
+          termPanels.forEach(function (panel) {
+            panel.classList.toggle('hidden', panel.getAttribute('data-term-panel') !== target);
           });
         });
       });
 
-      // 2. Interactive Terminal Mode Tabs + Gentle Auto-Cycle
-      const termTabs = Array.from(document.querySelectorAll('[data-term-tab]'));
-      const termPanels = Array.from(document.querySelectorAll('[data-term-panel]'));
-      const termKeys = ['menu', 'relay', 'swarm'];
-      let currentTermIdx = 0;
-      let autoCycleTimer = null;
-
-      function selectTermTab(key) {
-        currentTermIdx = Math.max(0, termKeys.indexOf(key));
-        termTabs.forEach(function (btn) {
-          const active = btn.getAttribute('data-term-tab') === key;
-          btn.setAttribute('aria-selected', active ? 'true' : 'false');
-          btn.classList.toggle('bg-surface-container-high', active);
-          btn.classList.toggle('text-primary', active);
-          btn.classList.toggle('text-on-surface-variant', !active);
-        });
-        termPanels.forEach(function (panel) {
-          const active = panel.getAttribute('data-term-panel') === key;
-          panel.classList.toggle('hidden', !active);
-        });
-      }
-
-      function stopAutoCycle() {
-        if (autoCycleTimer) {
-          clearInterval(autoCycleTimer);
-          autoCycleTimer = null;
-        }
-      }
-
-      termTabs.forEach(function (btn) {
+      // 4. FAQ Accordion
+      document.querySelectorAll('[data-faq-toggle]').forEach(function (btn) {
         btn.addEventListener('click', function () {
-          stopAutoCycle();
-          selectTermTab(btn.getAttribute('data-term-tab'));
+          var item = btn.closest('[data-faq-item]');
+          var body = item && item.querySelector('[data-faq-body]');
+          var icon = item && item.querySelector('[data-faq-icon]');
+          var expanded = btn.getAttribute('aria-expanded') === 'true';
+          btn.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+          if (body) body.classList.toggle('hidden', expanded);
+          if (icon) {
+            icon.textContent = expanded ? '+' : '−';
+            icon.classList.toggle('text-sky', !expanded);
+            icon.classList.toggle('text-ink-muted', expanded);
+          }
         });
       });
 
-      const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (!prefersReducedMotion) {
-        autoCycleTimer = setInterval(function () {
-          currentTermIdx = (currentTermIdx + 1) % termKeys.length;
-          selectTermTab(termKeys[currentTermIdx]);
-        }, 5500);
+      // 5. Support @latens0x Modal (Bit-perfect UPI QR, Escape + Scroll Lock + Fallback Copy)
+      var qrContainer = document.getElementById('upi-qr-container');
+      if (qrContainer) qrContainer.innerHTML = buildBitPerfectUpiQrSvg();
+
+      var modal = document.getElementById('support-modal');
+      var closeModalBtn = document.getElementById('close-support-modal');
+      var copyUpiBtn = document.getElementById('copy-upi-modal-btn');
+
+      function openSupportModal() {
+        if (!modal) return;
+        modal.classList.remove('hidden');
+        document.body.style.overflow = 'hidden';
       }
 
-      // 3. Support @latens0x Modal + Bit-Perfect UPI QR Code
-      const qrMarkup = buildBitPerfectUpiQrSvg();
-      const qrContainer = document.getElementById('upi-qr-container');
-      if (qrContainer) qrContainer.innerHTML = qrMarkup;
-
-      const modal = document.getElementById('support-modal');
-      const openButtons = document.querySelectorAll('[data-open-support]');
-      const closeBtn = document.getElementById('close-support-modal');
-      const copyUpiBtn = document.getElementById('copy-upi-btn');
-      const copyUpiLabel = document.getElementById('copy-upi-label');
-      const downloadQrBtn = document.getElementById('download-qr-btn');
-      const upiValue = document.getElementById('upi-id-value');
-
-      function closeModal() {
-        if (modal) modal.classList.add('hidden');
+      function closeSupportModal() {
+        if (!modal) return;
+        modal.classList.add('hidden');
+        document.body.style.overflow = '';
       }
 
-      openButtons.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          if (modal) modal.classList.remove('hidden');
+      document.querySelectorAll('[data-open-support]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          setMobileMenu(false);
+          openSupportModal();
         });
       });
 
-      if (closeBtn) closeBtn.addEventListener('click', closeModal);
+      if (closeModalBtn) {
+        closeModalBtn.addEventListener('click', closeSupportModal);
+      }
       if (modal) {
         modal.addEventListener('click', function (e) {
-          if (e.target === modal) closeModal();
+          if (e.target === modal) closeSupportModal();
         });
       }
       document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') closeModal();
+        if (e.key === 'Escape') {
+          if (modal && !modal.classList.contains('hidden')) closeSupportModal();
+          setMobileMenu(false);
+        }
       });
 
-      if (copyUpiBtn && upiValue && copyUpiLabel) {
+      if (copyUpiBtn) {
         copyUpiBtn.addEventListener('click', function () {
-          copyText(upiValue.textContent.trim(), function () {
-            copyUpiLabel.textContent = 'Copied!';
-            setTimeout(function () { copyUpiLabel.textContent = 'Copy UPI ID'; }, 2000);
+          copyText('sohailbhoraniya98-3@okicici', function () {
+            copyUpiBtn.textContent = 'Copied!';
+            setTimeout(function () { copyUpiBtn.textContent = 'Copy UPI ID'; }, 1600);
           });
         });
       }
 
-      if (downloadQrBtn) {
-        downloadQrBtn.addEventListener('click', function () {
-          const blob = new Blob([qrMarkup], { type: 'image/svg+xml;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = 'latens0x-upi-qr.svg';
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          URL.revokeObjectURL(url);
-        });
-      }
-
-      // 4. Direct GitHub Releases CLI Binary Resolver
-      const ASSET_MAP = {
+      // 6. Direct GitHub Releases CLI Binary Resolver
+      var ASSET_MAP = {
         windows: 'mirrorgram-windows-x64.exe',
         linux: 'mirrorgram-linux-x64',
         macos: 'mirrorgram-macos-arm64',
@@ -1196,7 +1404,7 @@
         .then(function (release) {
           if (!release || !Array.isArray(release.assets)) return;
           Object.keys(ASSET_MAP).forEach(function (key) {
-            const asset = release.assets.find(function (a) { return a.name === ASSET_MAP[key]; });
+            var asset = release.assets.find(function (a) { return a.name === ASSET_MAP[key]; });
             if (asset && asset.browser_download_url) {
               window.MIRRORGRAM_DOWNLOADS[key] = asset.browser_download_url;
               document.querySelectorAll('[data-dl="' + key + '"]').forEach(function (el) {

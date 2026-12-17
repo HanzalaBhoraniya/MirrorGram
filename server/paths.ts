@@ -79,15 +79,40 @@ export function maskPhone(phone: string | null | undefined): string {
   return `***${digits.slice(-4)}`;
 }
 
-const SECRET_KEY_RE = /(session|api_hash|password|code|auth_key|token|secret)/i;
+const SECRET_KEY_RE = /(session|api_hash|api_key|apiKey|password|code|auth_key|token|secret)/i;
+
+const ACTIVE_REDACTION_SECRETS = new Set<string>();
+
+export function registerActiveSecretForRedaction(secret: string | null | undefined): void {
+  const val = String(secret || '').trim();
+  if (val.length >= 6) {
+    ACTIVE_REDACTION_SECRETS.add(val);
+  }
+}
+
+export function clearRegisteredRedactionSecrets(): void {
+  ACTIVE_REDACTION_SECRETS.clear();
+}
 
 export function redactText(input: string): string {
-  return String(input || '')
+  let out = String(input || '')
     .replace(
-      /(api[_ -]?hash|session[_ -]?string|password|login[_ -]?code|phone[_ -]?code|bot[_ -]?token)\s*[:=]\s*[^ ,;\n]+/gi,
+      /(api[_ -]?hash|api[_ -]?key|session[_ -]?string|password|login[_ -]?code|phone[_ -]?code|bot[_ -]?token|x-goog-api-key)\s*[:=]\s*[^ ,;\n"']+/gi,
       '$1=<REDACTED>'
     )
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{12,}/gi, 'Bearer <REDACTED>')
+    .replace(/AIza[A-Za-z0-9_-]{20,}/g, '<AI_KEY_REDACTED>')
+    .replace(/gsk_[A-Za-z0-9_-]{16,}/g, '<AI_KEY_REDACTED>')
+    .replace(/sk-or-(?:v1-)?[A-Za-z0-9_-]{16,}/g, '<AI_KEY_REDACTED>')
+    .replace(/sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}/g, '<AI_KEY_REDACTED>')
     .replace(/1[A-Za-z0-9+/_-]{90,}={0,2}/g, '<SESSION_REDACTED>');
+
+  for (const secret of ACTIVE_REDACTION_SECRETS) {
+    if (secret && out.includes(secret)) {
+      out = out.split(secret).join('<AI_KEY_REDACTED>');
+    }
+  }
+  return out;
 }
 
 function sanitizeLogDetails(details: Record<string, unknown>): Record<string, unknown> {

@@ -13,6 +13,13 @@ import {
 } from '../../../server/imageValidation.ts';
 import { jobManager } from '../../../server/jobManager.ts';
 import { findWorkingAccountForChannel } from '../../../server/telegramClient.ts';
+import {
+  evaluateAiWatchFilter,
+  resolveAiConfig,
+  suggestSafeDocumentFilename,
+  translateCaptionPreservingTokens,
+  type ResolvedAiConfig,
+} from '../../core/ai_client.ts';
 import { db, initializeCoreStorage } from '../../core/db.ts';
 import {
   attachFilterOptions,
@@ -45,6 +52,10 @@ export interface WatchCmdOptions extends FilterCliOptions {
   cover?: string;
   syncList?: boolean;
   offline?: boolean;
+  aiFilter?: string;
+  aiFailMode?: string;
+  translate?: string;
+  aiRename?: boolean;
 }
 
 export interface WatchRouteDecision {
@@ -55,6 +66,15 @@ export interface WatchRouteDecision {
   mode: 'whole_channel_relay' | 'adaptive_native_forward';
   rebrand: boolean;
   syncList: boolean;
+}
+
+export function parseAiFailMode(raw?: string): 'skip' | 'allow' {
+  const norm = String(raw || 'skip').trim().toLowerCase();
+  if (norm === 'skip' || norm === 'allow') return norm;
+  throw new CliExitError(
+    `Invalid --ai-fail-mode "${raw}". Expected "skip" or "allow".`,
+    2
+  );
 }
 
 /**
@@ -92,6 +112,10 @@ export function attachWatchOptions(cmd: Command): Command {
     .option('--rebrand', 'Enable entity-safe caption rebranding for mirrored posts')
     .option('--cover <path>', 'Path to a custom JPEG video cover image for mirrored videos')
     .option('--sync-list', 'Update the linked <Dest> list catalog channel after each mirrored post')
+    .option('--ai-filter <criteria>', 'Filter incoming posts with a BYOK AI rule before mirroring')
+    .option('--ai-fail-mode <mode>', 'When --ai-filter errors: skip (default) or allow', 'skip')
+    .option('--translate <language>', 'Translate captions/texts while preserving URLs & @handles (forces relay)')
+    .option('--ai-rename', 'Generate readable sanitized document filenames before uploading')
     .option('--offline', 'Validate configuration and exit immediately when combined with --dry-run');
 
   return attachFilterOptions(cmd);
@@ -111,6 +135,8 @@ export async function executeWatchAction(
   const interactive = canPromptInteractively(globalOpts);
 
   const filter = compileMessageFilter(cmdOpts);
+  const aiFailMode = parseAiFailMode(cmdOpts.aiFailMode);
+  const hasAiFlags = Boolean(cmdOpts.aiFilter || cmdOpts.translate || cmdOpts.aiRename);
 
   let topicId: number | undefined;
   if (cmdOpts.topic !== undefined) {
@@ -138,6 +164,20 @@ export async function executeWatchAction(
 
   await initializeCoreStorage();
 
+  let aiConfig: ResolvedAiConfig | null = null;
+  if (hasAiFlags) {
+    aiConfig = resolveAiConfig({
+      configPath: globalOpts.configPath,
+      ignoreConfig: globalOpts.ignoreConfig,
+    });
+    if (!globalOpts.dryRun && !aiConfig.configured) {
+      throw new CliExitError(
+        'Watch AI flags (--ai-filter, --translate, --ai-rename) require an AI provider. Run `mirrorgram ai setup` or set MIRRORGRAM_AI_KEY.',
+        2
+      );
+    }
+  }
+
   const { channel: sourceDto } = await resolveOrPromptSavedChannel(cmdOpts.source, {
     message: 'Select a SOURCE channel to watch live:',
     role: 'source',
@@ -162,9 +202,12 @@ export async function executeWatchAction(
     throw new CliExitError('Source and destination channels must be different.', 2);
   }
 
+  const forceRelayByAi = Boolean(cmdOpts.translate || cmdOpts.aiRename);
+  const effectiveRelayOnly = Boolean(cmdOpts.relayOnly) || forceRelayByAi;
+
   if (!globalOpts.yes && !globalOpts.dryRun && interactive && (!cmdOpts.source || !cmdOpts.dest)) {
-    const modeLabel = cmdOpts.relayOnly
-      ? 'Whole-Channel Relay (--relay-only)'
+    const modeLabel = effectiveRelayOnly
+      ? 'Whole-Channel Relay'
       : 'Adaptive Native Forward + Protected Wall Relay';
     const confirmed = await p.confirm({
       message: `Start live watch daemon "${sourceRecord.title}" → "${destRecord.title}"${
@@ -178,7 +221,7 @@ export async function executeWatchAction(
   }
 
   const progress = db.loadProgress(sourceRecord.channel_id, destRecord.channel_id);
-  const mode = cmdOpts.relayOnly ? 'whole_channel_relay' : 'adaptive_native_forward';
+  const mode = effectiveRelayOnly ? 'whole_channel_relay' : 'adaptive_native_forward';
 
   if (globalOpts.dryRun) {
     const payload = {
@@ -195,6 +238,12 @@ export async function executeWatchAction(
       cover_override: coverPathOverride || null,
       sync_list: Boolean(cmdOpts.syncList),
       filter: serializeFilterSummary(filter),
+      ai_filter: cmdOpts.aiFilter || null,
+      ai_fail_mode: cmdOpts.aiFilter ? aiFailMode : null,
+      translate: cmdOpts.translate || null,
+      ai_rename: Boolean(cmdOpts.aiRename),
+      ai_provider: aiConfig ? aiConfig.chat.provider : null,
+      ai_model: aiConfig ? aiConfig.chat.model : null,
       current_cursor: progress.cursor,
       already_done: progress.done.size,
       reconnect_interval_ms: 15000,
@@ -217,6 +266,15 @@ export async function executeWatchAction(
           cmdOpts.syncList ? 'on' : 'off'
         } | Filter active: ${filter.isActive ? 'yes' : 'no'} | Cursor: #${progress.cursor}`
       );
+      if (hasAiFlags) {
+        writeLog(
+          globalOpts,
+          'info',
+          `[dry-run] AI (${aiConfig?.chat.provider}/${aiConfig?.chat.model}): filter=${
+            cmdOpts.aiFilter ? `"${cmdOpts.aiFilter}" (${aiFailMode})` : 'off'
+          } | translate=${cmdOpts.translate || 'off'} | ai-rename=${cmdOpts.aiRename ? 'on' : 'off'}`
+        );
+      }
     }
     return;
   }
@@ -243,7 +301,7 @@ export async function executeWatchAction(
   const seenIds = new Set<number>();
   const pendingAlbums = new Map<
     string,
-    { ids: number[]; timer: ReturnType<typeof setTimeout> }
+    { ids: number[]; texts: string[]; mediaType: string; timer: ReturnType<typeof setTimeout> }
   >();
   let queue: Promise<void> = Promise.resolve();
 
@@ -289,10 +347,60 @@ export async function executeWatchAction(
   let eventHandler: ((event: NewMessageEvent) => void) | null = null;
   let eventBuilder: NewMessage | null = null;
 
-  const enqueueMirrorRange = (startId: number, endId: number, sourceRec: RawChannelRecord) => {
+  const captionTransform =
+    cmdOpts.translate && aiConfig
+      ? async (caption: string, _msg: Api.Message, hasMedia: boolean) =>
+          translateCaptionPreservingTokens({
+            text: caption,
+            targetLanguage: cmdOpts.translate!,
+            maxLength: hasMedia ? 1024 : 4096,
+            config: aiConfig!,
+          })
+      : undefined;
+
+  const filenameTransform =
+    cmdOpts.aiRename && aiConfig
+      ? async (origName: string, caption: string) =>
+          suggestSafeDocumentFilename({
+            originalName: origName,
+            caption,
+            config: aiConfig!,
+          })
+      : undefined;
+
+  const enqueueMirrorRange = (
+    startId: number,
+    endId: number,
+    sourceRec: RawChannelRecord,
+    combinedText = '',
+    mediaType = 'text'
+  ) => {
     queue = queue
       .then(async () => {
         if (abortController.signal.aborted) return;
+
+        if (cmdOpts.aiFilter && aiConfig) {
+          const aiDecision = await evaluateAiWatchFilter({
+            criteria: cmdOpts.aiFilter,
+            failMode: aiFailMode,
+            text: combinedText,
+            mediaType,
+            config: aiConfig,
+          });
+          if (!aiDecision.allow) {
+            filteredOutCount++;
+            writeLog(
+              globalOpts,
+              aiDecision.errored ? 'warn' : 'info',
+              `AI filter skipped #${startId}: ${aiDecision.reason}`
+            );
+            return;
+          }
+          if (aiDecision.errored) {
+            writeLog(globalOpts, 'warn', `AI filter allow-on-error #${startId}: ${aiDecision.reason}`);
+          }
+        }
+
         writeLog(
           globalOpts,
           'info',
@@ -309,11 +417,13 @@ export async function executeWatchAction(
             signal: abortController.signal,
             range: { start: startId, end: endId },
             topicId,
-            relayOnly: Boolean(cmdOpts.relayOnly),
+            relayOnly: effectiveRelayOnly,
             rebrandOverride: cmdOpts.rebrand ? true : undefined,
             coverPathOverride,
             syncList: Boolean(cmdOpts.syncList),
             filter: filter.isActive ? filter : undefined,
+            captionTransform,
+            filenameTransform,
           });
           mirroredCount += endId - startId + 1;
           lastMirroredId = Math.max(lastMirroredId, endId);
@@ -360,7 +470,7 @@ export async function executeWatchAction(
       const meta = extractFilterableFromTelegramMessage(msg);
       const decision = evaluateWatchIncomingMessage(meta, filter, {
         topicId,
-        relayOnly: cmdOpts.relayOnly,
+        relayOnly: effectiveRelayOnly,
         rebrand: cmdOpts.rebrand,
         syncList: cmdOpts.syncList,
       });
@@ -381,24 +491,32 @@ export async function executeWatchAction(
         if (existing) {
           clearTimeout(existing.timer);
           existing.ids.push(msg.id);
+          if (meta.caption) existing.texts.push(meta.caption);
           existing.timer = setTimeout(() => {
             pendingAlbums.delete(groupedId);
             const minId = Math.min(...existing.ids);
             const maxId = Math.max(...existing.ids);
-            enqueueMirrorRange(minId, maxId, sourceRecord);
+            enqueueMirrorRange(
+              minId,
+              maxId,
+              sourceRecord,
+              existing.texts.join('\n'),
+              existing.mediaType
+            );
           }, 500);
         } else {
           const ids = [msg.id];
+          const texts = meta.caption ? [meta.caption] : [];
           const timer = setTimeout(() => {
             pendingAlbums.delete(groupedId);
             const minId = Math.min(...ids);
             const maxId = Math.max(...ids);
-            enqueueMirrorRange(minId, maxId, sourceRecord);
+            enqueueMirrorRange(minId, maxId, sourceRecord, texts.join('\n'), meta.type);
           }, 500);
-          pendingAlbums.set(groupedId, { ids, timer });
+          pendingAlbums.set(groupedId, { ids, texts, mediaType: meta.type, timer });
         }
       } else {
-        enqueueMirrorRange(msg.id, msg.id, sourceRecord);
+        enqueueMirrorRange(msg.id, msg.id, sourceRecord, meta.caption || '', meta.type);
       }
     };
 

@@ -3,6 +3,11 @@ import fs from 'fs';
 import path from 'path';
 import type {
   AccountDTO,
+  AiArchiveMessageDTO,
+  AiSearchHitDTO,
+  AiTranscriptDTO,
+  AwayCooldownDTO,
+  AwayLogDTO,
   BackupPairSummaryDTO,
   BroadcastCampaignDTO,
   BroadcastRecipientDTO,
@@ -20,6 +25,7 @@ import {
   ensureWorkspaceDirs,
   maskPhone,
   normalizePhoneNumber,
+  registerActiveSecretForRedaction,
   restrictPathMode,
 } from './paths.ts';
 import {
@@ -157,6 +163,7 @@ class TeleManagerDatabase {
   private cachedIntegrity = 'ok';
   private decryptedRowCache = new Map<string, { sig: string; record: AccountRecord }>();
   private migratedBackupSignatures = new Map<string, string>();
+  private fts5Available = false;
 
   constructor() {
     ensureWorkspaceDirs();
@@ -583,13 +590,71 @@ class TeleManagerDatabase {
         PRIMARY KEY (campaign_id, user_id),
         FOREIGN KEY (campaign_id) REFERENCES broadcast_campaigns(id) ON DELETE CASCADE
       );
+      CREATE TABLE IF NOT EXISTS away_cooldowns (
+        user_id TEXT PRIMARY KEY,
+        display_name TEXT,
+        last_replied_at TEXT NOT NULL,
+        reply_count INTEGER DEFAULT 1
+      );
+      CREATE TABLE IF NOT EXISTS away_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        display_name TEXT,
+        incoming_preview TEXT,
+        replied_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS ai_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS ai_transcripts (
+        chat_id TEXT NOT NULL,
+        msg_id INTEGER NOT NULL,
+        source_type TEXT NOT NULL,
+        language TEXT,
+        model TEXT,
+        transcript TEXT NOT NULL,
+        duration_sec REAL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (chat_id, msg_id)
+      );
+      CREATE TABLE IF NOT EXISTS ai_archive_messages (
+        chat_id TEXT NOT NULL,
+        chat_title TEXT,
+        msg_id INTEGER NOT NULL,
+        date_iso TEXT NOT NULL,
+        sender_name TEXT,
+        text_content TEXT NOT NULL,
+        media_type TEXT,
+        link TEXT,
+        PRIMARY KEY (chat_id, msg_id)
+      );
       CREATE INDEX IF NOT EXISTS idx_transfer_lookup ON transfer_history (source_id, dest_id, status);
       CREATE INDEX IF NOT EXISTS idx_transfer_method ON transfer_history (source_id, dest_id, method);
       CREATE INDEX IF NOT EXISTS idx_channel_links_source ON channel_links (source_id, relation);
       CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads (channel_id, status);
       CREATE INDEX IF NOT EXISTS idx_contact_group_members_group ON contact_group_members (group_id);
       CREATE INDEX IF NOT EXISTS idx_broadcast_recipients_status ON broadcast_recipients (campaign_id, status);
+      CREATE INDEX IF NOT EXISTS idx_away_log_user ON away_log (user_id, replied_at);
+      CREATE INDEX IF NOT EXISTS idx_ai_archive_chat_date ON ai_archive_messages (chat_id, date_iso);
+      CREATE INDEX IF NOT EXISTS idx_ai_transcripts_created ON ai_transcripts (created_at);
     `);
+
+    try {
+      this.db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS ai_archive_fts USING fts5(
+          text_content,
+          chat_title,
+          sender_name,
+          chat_id UNINDEXED,
+          msg_id UNINDEXED
+        );
+      `);
+      this.fts5Available = true;
+    } catch {
+      this.fts5Available = false;
+    }
 
     // Backwards-compatible column migrations matching Python Telethon suite
     this.ensureColumn('accounts', 'session_string', "TEXT NOT NULL DEFAULT ''");
@@ -2022,6 +2087,23 @@ class TeleManagerDatabase {
         );
         encrypted++;
       }
+
+      // Also upgrade stored AI secret keys (ai.api_key, ai.stt_key) to enc:v1:
+      const aiRows = this.db
+        .prepare("SELECT key, value FROM ai_settings WHERE key IN ('ai.api_key', 'ai.stt_key')")
+        .all() as Array<{ key: string; value: string }>;
+      const updateAi = this.db.prepare(
+        'UPDATE ai_settings SET value = ?, updated_at = ? WHERE key = ?'
+      );
+      const nowIso = new Date().toISOString();
+      for (const aiRow of aiRows) {
+        if (!aiRow.value || isVaultEncrypted(aiRow.value)) continue;
+        const plainSecret = isEncryptedSecret(aiRow.value)
+          ? decryptSecret(aiRow.value, this.dataKey, 'api_hash')
+          : aiRow.value;
+        if (!plainSecret) continue;
+        updateAi.run(encryptVaultValue(plainSecret, passphrase, 'ai_secret'), nowIso, aiRow.key);
+      }
     });
 
     this.decryptedRowCache.clear();
@@ -2053,7 +2135,18 @@ class TeleManagerDatabase {
       decoded.push({ phone: row.phone, api_hash: plainHash, session_string: plainSession });
     }
 
-    if (decoded.length > 0) {
+    const aiRows = this.db
+      .prepare("SELECT key, value FROM ai_settings WHERE key IN ('ai.api_key', 'ai.stt_key')")
+      .all() as Array<{ key: string; value: string }>;
+    const decodedAi: Array<{ key: string; value: string }> = [];
+    for (const aiRow of aiRows) {
+      if (isVaultEncrypted(aiRow.value)) {
+        const plainSecret = decryptVaultValue(aiRow.value, passphrase, 'ai_secret');
+        decodedAi.push({ key: aiRow.key, value: plainSecret });
+      }
+    }
+
+    if (decoded.length > 0 || decodedAi.length > 0) {
       this.runInTransaction(() => {
         const update = this.db.prepare(
           'UPDATE accounts SET api_hash = ?, session_string = ?, updated_at = ? WHERE phone = ?'
@@ -2066,6 +2159,14 @@ class TeleManagerDatabase {
             now,
             item.phone
           );
+        }
+
+        const updateAi = this.db.prepare(
+          'UPDATE ai_settings SET value = ?, updated_at = ? WHERE key = ?'
+        );
+        const nowIso = new Date().toISOString();
+        for (const aiItem of decodedAi) {
+          updateAi.run(encryptSecret(aiItem.value, this.dataKey, 'api_hash'), nowIso, aiItem.key);
         }
       });
       this.decryptedRowCache.clear();
@@ -2586,6 +2687,644 @@ class TeleManagerDatabase {
       .prepare('UPDATE broadcast_campaigns SET status = ?, updated_at = ? WHERE id = ?')
       .run(status, now, Number(campaignId));
     this.flush();
+  }
+
+  // ---------------- CLEAN DELETED ACCOUNTS IN GROUPS ----------------
+
+  public removeUsersFromAllContactGroups(userIds: string[]): {
+    removed_rows: number;
+    affected_groups: number;
+  } {
+    this.ensureOpen();
+    const uniqueIds = Array.from(
+      new Set(userIds.map((u) => String(u || '').trim()).filter(Boolean))
+    );
+    if (uniqueIds.length === 0) {
+      return { removed_rows: 0, affected_groups: 0 };
+    }
+
+    let removedRows = 0;
+    const affectedGroups = new Set<number>();
+
+    this.runInTransaction(() => {
+      const findStmt = this.db.prepare(
+        'SELECT group_id FROM contact_group_members WHERE user_id = ?'
+      );
+      const delStmt = this.db.prepare(
+        'DELETE FROM contact_group_members WHERE user_id = ?'
+      );
+      for (const uid of uniqueIds) {
+        const rows = findStmt.all(uid) as Array<{ group_id: number }>;
+        for (const row of rows) {
+          affectedGroups.add(Number(row.group_id));
+        }
+        const res = delStmt.run(uid);
+        removedRows += Number(res.changes || 0);
+      }
+    });
+
+    if (removedRows > 0) {
+      this.flush();
+    }
+    return {
+      removed_rows: removedRows,
+      affected_groups: affectedGroups.size,
+    };
+  }
+
+  // ---------------- AWAY COOLDOWNS & LOGS ----------------
+
+  public getAwayCooldown(userId: string): AwayCooldownDTO | null {
+    this.ensureOpen();
+    const uid = String(userId || '').trim();
+    if (!uid) return null;
+    const row = this.db
+      .prepare(
+        'SELECT user_id, display_name, last_replied_at, reply_count FROM away_cooldowns WHERE user_id = ? LIMIT 1'
+      )
+      .get(uid);
+    if (!row) return null;
+    return {
+      user_id: String(row.user_id),
+      display_name: row.display_name ? String(row.display_name) : null,
+      last_replied_at: String(row.last_replied_at),
+      reply_count: Number(row.reply_count || 1),
+    };
+  }
+
+  public recordAwayReply(params: {
+    user_id: string;
+    display_name?: string | null;
+    incoming_preview?: string | null;
+    replied_at?: string;
+  }): { cooldown: AwayCooldownDTO; log: AwayLogDTO } {
+    this.ensureOpen();
+    const uid = String(params.user_id).trim();
+    const displayName = params.display_name ? String(params.display_name).trim() : null;
+    const incomingPreview = params.incoming_preview
+      ? String(params.incoming_preview).slice(0, 300)
+      : null;
+    const repliedAt = params.replied_at || new Date().toISOString();
+
+    let logId = 0;
+    this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO away_cooldowns (user_id, display_name, last_replied_at, reply_count)
+           VALUES (?, ?, ?, 1)
+           ON CONFLICT(user_id) DO UPDATE SET
+             display_name = COALESCE(excluded.display_name, away_cooldowns.display_name),
+             last_replied_at = excluded.last_replied_at,
+             reply_count = away_cooldowns.reply_count + 1`
+        )
+        .run(uid, displayName, repliedAt);
+
+      const logRes = this.db
+        .prepare(
+          `INSERT INTO away_log (user_id, display_name, incoming_preview, replied_at)
+           VALUES (?, ?, ?, ?)`
+        )
+        .run(uid, displayName, incomingPreview, repliedAt);
+      logId = Number(logRes.lastInsertRowid);
+    });
+
+    this.flush();
+    return {
+      cooldown: this.getAwayCooldown(uid)!,
+      log: {
+        id: logId,
+        user_id: uid,
+        display_name: displayName,
+        incoming_preview: incomingPreview,
+        replied_at: repliedAt,
+      },
+    };
+  }
+
+  public listAwayCooldowns(): AwayCooldownDTO[] {
+    this.ensureOpen();
+    const rows = this.db
+      .prepare(
+        'SELECT user_id, display_name, last_replied_at, reply_count FROM away_cooldowns ORDER BY last_replied_at DESC'
+      )
+      .all();
+    return rows.map((row) => ({
+      user_id: String(row.user_id),
+      display_name: row.display_name ? String(row.display_name) : null,
+      last_replied_at: String(row.last_replied_at),
+      reply_count: Number(row.reply_count || 1),
+    }));
+  }
+
+  public listAwayLogs(limit = 50): AwayLogDTO[] {
+    this.ensureOpen();
+    const rows = this.db
+      .prepare(
+        'SELECT id, user_id, display_name, incoming_preview, replied_at FROM away_log ORDER BY id DESC LIMIT ?'
+      )
+      .all(Math.max(1, Math.min(500, Math.floor(limit))));
+    return rows.map((row) => ({
+      id: Number(row.id),
+      user_id: String(row.user_id),
+      display_name: row.display_name ? String(row.display_name) : null,
+      incoming_preview: row.incoming_preview ? String(row.incoming_preview) : null,
+      replied_at: String(row.replied_at),
+    }));
+  }
+
+  public clearAwayCooldowns(): number {
+    this.ensureOpen();
+    const res = this.db.prepare('DELETE FROM away_cooldowns').run();
+    this.flush();
+    return Number(res.changes || 0);
+  }
+
+  // ---------------- AI SETTINGS, TRANSCRIPTS & ARCHIVE INDEX ----------------
+
+  public hasFts5(): boolean {
+    this.ensureOpen();
+    return this.fts5Available;
+  }
+
+  private isAiSecretKey(key: string): boolean {
+    return key === 'ai.api_key' || key === 'ai.stt_key';
+  }
+
+  private isVaultEnabledAnywhere(): boolean {
+    if (this.getVaultStatus().vault_encrypted > 0) return true;
+    const aiRows = this.db
+      .prepare('SELECT value FROM ai_settings')
+      .all() as Array<{ value: string }>;
+    return aiRows.some((r) => isVaultEncrypted(r.value));
+  }
+
+  public setAiSetting(
+    key: string,
+    value: string,
+    options?: { secret?: boolean; passphrase?: string }
+  ): void {
+    this.ensureOpen();
+    this.refreshDataKeyIfRestored();
+    const cleanKey = String(key || '').trim();
+    if (!cleanKey) return;
+    const rawVal = String(value ?? '');
+    const isSecret = options?.secret ?? this.isAiSecretKey(cleanKey);
+
+    let stored = rawVal;
+    if (isSecret && rawVal) {
+      registerActiveSecretForRedaction(rawVal);
+      const vaultPass = options?.passphrase || getMasterKeyFromEnv();
+      const vaultActive = this.isVaultEnabledAnywhere();
+      if (options?.passphrase) {
+        stored = encryptVaultValue(rawVal, options.passphrase, 'ai_secret');
+      } else if (vaultActive) {
+        if (!vaultPass) {
+          throw new Error(
+            'MirrorGram vault is locked (enc:v1:). Set MIRRORGRAM_MASTER_KEY to store new AI keys encrypted in the vault.'
+          );
+        }
+        stored = encryptVaultValue(rawVal, vaultPass, 'ai_secret');
+      } else {
+        stored = encryptSecret(rawVal, this.dataKey, 'api_hash');
+      }
+    }
+
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO ai_settings (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+      )
+      .run(cleanKey, stored, now);
+    this.flush();
+  }
+
+  public getAiSetting(key: string, passphrase?: string): string | null {
+    this.ensureOpen();
+    this.refreshDataKeyIfRestored();
+    const cleanKey = String(key || '').trim();
+    if (!cleanKey) return null;
+    const row = this.db
+      .prepare('SELECT value FROM ai_settings WHERE key = ? LIMIT 1')
+      .get(cleanKey) as { value?: string } | undefined;
+    if (!row || row.value === undefined || row.value === null) return null;
+    const stored = String(row.value);
+    if (!stored) return '';
+
+    if (isVaultEncrypted(stored)) {
+      const vaultKey = passphrase || getMasterKeyFromEnv();
+      if (!vaultKey) {
+        throw new Error(
+          `Stored AI setting "${cleanKey}" is locked with the MirrorGram vault (enc:v1:). Set MIRRORGRAM_MASTER_KEY or run \`mirrorgram auth vault --decrypt\`.`
+        );
+      }
+      const decrypted = decryptVaultValue(stored, vaultKey, 'ai_secret');
+      registerActiveSecretForRedaction(decrypted);
+      return decrypted;
+    }
+
+    if (isEncryptedSecret(stored)) {
+      const decrypted = decryptSecret(stored, this.dataKey, 'api_hash');
+      registerActiveSecretForRedaction(decrypted);
+      return decrypted;
+    }
+
+    if (this.isAiSecretKey(cleanKey)) {
+      registerActiveSecretForRedaction(stored);
+    }
+    return stored;
+  }
+
+  public getAiSettingRaw(key: string): string | null {
+    this.ensureOpen();
+    const cleanKey = String(key || '').trim();
+    if (!cleanKey) return null;
+    const row = this.db
+      .prepare('SELECT value FROM ai_settings WHERE key = ? LIMIT 1')
+      .get(cleanKey) as { value?: string } | undefined;
+    return row?.value !== undefined && row?.value !== null ? String(row.value) : null;
+  }
+
+  public getAllAiSettings(): Record<string, string> {
+    this.ensureOpen();
+    const rows = this.db
+      .prepare('SELECT key FROM ai_settings ORDER BY key ASC')
+      .all() as Array<{ key: string }>;
+    const out: Record<string, string> = {};
+    for (const row of rows) {
+      try {
+        const val = this.getAiSetting(row.key);
+        if (val !== null) out[row.key] = val;
+      } catch {
+        const raw = this.getAiSettingRaw(row.key);
+        if (raw !== null) out[row.key] = '<VAULT_LOCKED>';
+      }
+    }
+    return out;
+  }
+
+  public clearAiSettings(): number {
+    this.ensureOpen();
+    const res = this.db.prepare('DELETE FROM ai_settings').run();
+    this.flush();
+    return Number(res.changes || 0);
+  }
+
+  public upsertAiTranscript(record: AiTranscriptDTO): void {
+    this.ensureOpen();
+    this.db
+      .prepare(
+        `INSERT INTO ai_transcripts (chat_id, msg_id, source_type, language, model, transcript, duration_sec, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(chat_id, msg_id) DO UPDATE SET
+           source_type = excluded.source_type,
+           language = excluded.language,
+           model = excluded.model,
+           transcript = excluded.transcript,
+           duration_sec = excluded.duration_sec,
+           created_at = excluded.created_at`
+      )
+      .run(
+        String(record.chat_id),
+        Number(record.msg_id),
+        String(record.source_type || 'voice'),
+        record.language ?? null,
+        record.model ?? null,
+        String(record.transcript || ''),
+        record.duration_sec ?? null,
+        record.created_at || new Date().toISOString()
+      );
+    this.flush();
+  }
+
+  public getAiTranscript(chatId: string, msgId: number): AiTranscriptDTO | null {
+    this.ensureOpen();
+    const row = this.db
+      .prepare(
+        `SELECT chat_id, msg_id, source_type, language, model, transcript, duration_sec, created_at
+         FROM ai_transcripts
+         WHERE chat_id = ? AND msg_id = ?
+         LIMIT 1`
+      )
+      .get(String(chatId), Number(msgId));
+    if (!row) return null;
+    return {
+      chat_id: String(row.chat_id),
+      msg_id: Number(row.msg_id),
+      source_type: String(row.source_type),
+      language: row.language ? String(row.language) : null,
+      model: row.model ? String(row.model) : null,
+      transcript: String(row.transcript || ''),
+      duration_sec: row.duration_sec !== null && row.duration_sec !== undefined ? Number(row.duration_sec) : null,
+      created_at: String(row.created_at),
+    };
+  }
+
+  public listAiTranscripts(chatId?: string, limit = 50): AiTranscriptDTO[] {
+    this.ensureOpen();
+    const lim = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = chatId
+      ? this.db
+          .prepare(
+            `SELECT chat_id, msg_id, source_type, language, model, transcript, duration_sec, created_at
+             FROM ai_transcripts
+             WHERE chat_id = ?
+             ORDER BY msg_id DESC
+             LIMIT ?`
+          )
+          .all(String(chatId), lim)
+      : this.db
+          .prepare(
+            `SELECT chat_id, msg_id, source_type, language, model, transcript, duration_sec, created_at
+             FROM ai_transcripts
+             ORDER BY created_at DESC
+             LIMIT ?`
+          )
+          .all(lim);
+
+    return rows.map((row) => ({
+      chat_id: String(row.chat_id),
+      msg_id: Number(row.msg_id),
+      source_type: String(row.source_type),
+      language: row.language ? String(row.language) : null,
+      model: row.model ? String(row.model) : null,
+      transcript: String(row.transcript || ''),
+      duration_sec: row.duration_sec !== null && row.duration_sec !== undefined ? Number(row.duration_sec) : null,
+      created_at: String(row.created_at),
+    }));
+  }
+
+  public upsertAiArchiveMessages(messages: AiArchiveMessageDTO[]): number {
+    this.ensureOpen();
+    if (!messages || messages.length === 0) return 0;
+
+    let count = 0;
+    this.runInTransaction(() => {
+      const upsertStmt = this.db.prepare(
+        `INSERT INTO ai_archive_messages (chat_id, chat_title, msg_id, date_iso, sender_name, text_content, media_type, link)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(chat_id, msg_id) DO UPDATE SET
+           chat_title = excluded.chat_title,
+           date_iso = excluded.date_iso,
+           sender_name = excluded.sender_name,
+           text_content = excluded.text_content,
+           media_type = excluded.media_type,
+           link = excluded.link`
+      );
+      const delFtsStmt = this.fts5Available
+        ? this.db.prepare('DELETE FROM ai_archive_fts WHERE chat_id = ? AND msg_id = ?')
+        : null;
+      const insFtsStmt = this.fts5Available
+        ? this.db.prepare(
+            'INSERT INTO ai_archive_fts (text_content, chat_title, sender_name, chat_id, msg_id) VALUES (?, ?, ?, ?, ?)'
+          )
+        : null;
+
+      for (const m of messages) {
+        const textContent = String(m.text_content || '').trim();
+        if (!textContent) continue;
+        const chatId = String(m.chat_id);
+        const msgId = Number(m.msg_id);
+        const chatTitle = m.chat_title ? String(m.chat_title) : null;
+        const senderName = m.sender_name ? String(m.sender_name) : null;
+        upsertStmt.run(
+          chatId,
+          chatTitle,
+          msgId,
+          String(m.date_iso || new Date().toISOString()),
+          senderName,
+          textContent,
+          m.media_type ? String(m.media_type) : null,
+          m.link ? String(m.link) : null
+        );
+        if (delFtsStmt && insFtsStmt) {
+          delFtsStmt.run(chatId, msgId);
+          insFtsStmt.run(textContent, chatTitle || '', senderName || '', chatId, msgId);
+        }
+        count++;
+      }
+    });
+    this.flush();
+    return count;
+  }
+
+  public getAiArchiveStats(chatId?: string): {
+    indexed_messages: number;
+    transcripts: number;
+    chats: number;
+    fts5_enabled: boolean;
+  } {
+    this.ensureOpen();
+    const msgRow = chatId
+      ? (this.db
+          .prepare('SELECT COUNT(*) AS c FROM ai_archive_messages WHERE chat_id = ?')
+          .get(String(chatId)) as { c?: number } | undefined)
+      : (this.db.prepare('SELECT COUNT(*) AS c FROM ai_archive_messages').get() as { c?: number } | undefined);
+    const trRow = chatId
+      ? (this.db
+          .prepare('SELECT COUNT(*) AS c FROM ai_transcripts WHERE chat_id = ?')
+          .get(String(chatId)) as { c?: number } | undefined)
+      : (this.db.prepare('SELECT COUNT(*) AS c FROM ai_transcripts').get() as { c?: number } | undefined);
+    const chatRow = this.db
+      .prepare('SELECT COUNT(DISTINCT chat_id) AS c FROM ai_archive_messages')
+      .get() as { c?: number } | undefined;
+
+    return {
+      indexed_messages: Number(msgRow?.c || 0),
+      transcripts: Number(trRow?.c || 0),
+      chats: Number(chatRow?.c || 0),
+      fts5_enabled: this.fts5Available,
+    };
+  }
+
+  public getRecentAiArchiveMessages(chatId: string, limit = 30): AiArchiveMessageDTO[] {
+    this.ensureOpen();
+    const lim = Math.max(1, Math.min(200, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT chat_id, chat_title, msg_id, date_iso, sender_name, text_content, media_type, link
+         FROM ai_archive_messages
+         WHERE chat_id = ?
+         ORDER BY msg_id DESC
+         LIMIT ?`
+      )
+      .all(String(chatId), lim);
+
+    return rows.map((row) => ({
+      chat_id: String(row.chat_id),
+      chat_title: row.chat_title ? String(row.chat_title) : null,
+      msg_id: Number(row.msg_id),
+      date_iso: String(row.date_iso),
+      sender_name: row.sender_name ? String(row.sender_name) : null,
+      text_content: String(row.text_content),
+      media_type: row.media_type ? String(row.media_type) : null,
+      link: row.link ? String(row.link) : null,
+    }));
+  }
+
+  public searchAiArchive(
+    query: string,
+    options?: { chatId?: string; limit?: number }
+  ): AiSearchHitDTO[] {
+    this.ensureOpen();
+    const rawQuery = String(query || '').trim();
+    const limit = Math.max(1, Math.min(100, Math.floor(options?.limit ?? 15)));
+    const chatIdFilter = options?.chatId ? String(options.chatId) : null;
+
+    const terms = Array.from(
+      new Set(
+        rawQuery
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}_-]+/gu, ' ')
+          .split(/\s+/)
+          .map((t) => t.trim())
+          .filter((t) => t.length >= 2)
+      )
+    );
+
+    const hits: AiSearchHitDTO[] = [];
+    const seenKeys = new Set<string>();
+
+    // 1. Try FTS5 BM25 first when available and we have search terms
+    if (this.fts5Available && terms.length > 0) {
+      const ftsQuery = terms.map((t) => `"${t.replace(/"/g, '""')}"`).join(' OR ');
+      try {
+        const sql = chatIdFilter
+          ? `SELECT m.chat_id, m.chat_title, m.msg_id, m.date_iso, m.sender_name, m.text_content, m.media_type, m.link, bm25(ai_archive_fts) AS rank
+             FROM ai_archive_fts f
+             JOIN ai_archive_messages m ON m.chat_id = f.chat_id AND m.msg_id = f.msg_id
+             WHERE ai_archive_fts MATCH ? AND m.chat_id = ?
+             ORDER BY rank ASC, m.date_iso DESC
+             LIMIT ?`
+          : `SELECT m.chat_id, m.chat_title, m.msg_id, m.date_iso, m.sender_name, m.text_content, m.media_type, m.link, bm25(ai_archive_fts) AS rank
+             FROM ai_archive_fts f
+             JOIN ai_archive_messages m ON m.chat_id = f.chat_id AND m.msg_id = f.msg_id
+             WHERE ai_archive_fts MATCH ?
+             ORDER BY rank ASC, m.date_iso DESC
+             LIMIT ?`;
+        const rows = chatIdFilter
+          ? this.db.prepare(sql).all(ftsQuery, chatIdFilter, limit)
+          : this.db.prepare(sql).all(ftsQuery, limit);
+
+        for (const row of rows) {
+          const cid = String(row.chat_id);
+          const mid = Number(row.msg_id);
+          seenKeys.add(`archive:${cid}:${mid}`);
+          const bm = typeof row.rank === 'number' ? Math.abs(row.rank) : 1;
+          hits.push({
+            source: 'archive',
+            chat_id: cid,
+            chat_title: row.chat_title ? String(row.chat_title) : null,
+            msg_id: mid,
+            date_iso: String(row.date_iso),
+            sender_name: row.sender_name ? String(row.sender_name) : null,
+            text_content: String(row.text_content),
+            media_type: row.media_type ? String(row.media_type) : null,
+            link: row.link ? String(row.link) : null,
+            score: Number((100 / (1 + bm)).toFixed(4)),
+          });
+        }
+      } catch {
+        // Fallback cleanly to LIKE/keyword scoring if FTS query syntax fails on edge punctuation
+      }
+    }
+
+    // 2. Fallback keyword/LIKE + recency scoring (used when FTS5 is unavailable, or returned fewer hits)
+    if (hits.length < limit) {
+      const candidatesSql = chatIdFilter
+        ? `SELECT chat_id, chat_title, msg_id, date_iso, sender_name, text_content, media_type, link
+           FROM ai_archive_messages
+           WHERE chat_id = ?
+           ORDER BY date_iso DESC, msg_id DESC
+           LIMIT 1500`
+        : `SELECT chat_id, chat_title, msg_id, date_iso, sender_name, text_content, media_type, link
+           FROM ai_archive_messages
+           ORDER BY date_iso DESC, msg_id DESC
+           LIMIT 1500`;
+      const rows = chatIdFilter
+        ? this.db.prepare(candidatesSql).all(chatIdFilter)
+        : this.db.prepare(candidatesSql).all();
+
+      const scored: AiSearchHitDTO[] = [];
+      for (const row of rows) {
+        const cid = String(row.chat_id);
+        const mid = Number(row.msg_id);
+        if (seenKeys.has(`archive:${cid}:${mid}`)) continue;
+        const haystack = `${row.text_content || ''} ${row.chat_title || ''} ${row.sender_name || ''}`.toLowerCase();
+        let matchCount = 0;
+        if (rawQuery && haystack.includes(rawQuery.toLowerCase())) {
+          matchCount += terms.length + 2;
+        }
+        for (const t of terms) {
+          if (haystack.includes(t)) matchCount++;
+        }
+        if (terms.length > 0 && matchCount === 0) continue;
+        scored.push({
+          source: 'archive',
+          chat_id: cid,
+          chat_title: row.chat_title ? String(row.chat_title) : null,
+          msg_id: mid,
+          date_iso: String(row.date_iso),
+          sender_name: row.sender_name ? String(row.sender_name) : null,
+          text_content: String(row.text_content),
+          media_type: row.media_type ? String(row.media_type) : null,
+          link: row.link ? String(row.link) : null,
+          score: Number((matchCount * 10 + 0.1).toFixed(4)),
+        });
+      }
+      scored.sort((a, b) => b.score - a.score || b.date_iso.localeCompare(a.date_iso));
+      for (const item of scored) {
+        if (hits.length >= limit) break;
+        hits.push(item);
+        seenKeys.add(`archive:${item.chat_id}:${item.msg_id}`);
+      }
+    }
+
+    // 3. Also search saved ai_transcripts so voice-note facts are cited cleanly
+    const transcriptSql = chatIdFilter
+      ? `SELECT chat_id, msg_id, source_type, transcript, created_at
+         FROM ai_transcripts
+         WHERE chat_id = ?
+         ORDER BY created_at DESC
+         LIMIT 500`
+      : `SELECT chat_id, msg_id, source_type, transcript, created_at
+         FROM ai_transcripts
+         ORDER BY created_at DESC
+         LIMIT 500`;
+    const tRows = chatIdFilter
+      ? this.db.prepare(transcriptSql).all(chatIdFilter)
+      : this.db.prepare(transcriptSql).all();
+
+    for (const row of tRows) {
+      const text = String(row.transcript || '');
+      const lower = text.toLowerCase();
+      let matchCount = 0;
+      if (rawQuery && lower.includes(rawQuery.toLowerCase())) {
+        matchCount += terms.length + 2;
+      }
+      for (const t of terms) {
+        if (lower.includes(t)) matchCount++;
+      }
+      if (terms.length > 0 && matchCount === 0) continue;
+      const cid = String(row.chat_id);
+      const mid = Number(row.msg_id);
+      hits.push({
+        source: 'transcript',
+        chat_id: cid,
+        chat_title: `Transcript (${String(row.source_type || 'voice')})`,
+        msg_id: mid,
+        date_iso: String(row.created_at),
+        sender_name: 'Voice Transcript',
+        text_content: text,
+        media_type: String(row.source_type || 'voice'),
+        link: null,
+        score: Number((matchCount * 11 + 0.2).toFixed(4)),
+      });
+    }
+
+    hits.sort((a, b) => b.score - a.score || b.date_iso.localeCompare(a.date_iso));
+    return hits.slice(0, limit);
   }
 }
 

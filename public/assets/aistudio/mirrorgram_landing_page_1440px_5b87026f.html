@@ -1,0 +1,1016 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MirrorGram CLI — Mirror, archive, and master Telegram from one binary</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'canvas': '#09090B',
+        'band': '#0E0E11',
+        'surface': '#131317',
+        'surface-high': '#1A1A20',
+        'ink': '#F4F4F5',
+        'ink-muted': '#A1A1AA',
+        'ink-subtle': '#8E8E98',
+        'sky': '#2AABEE',
+        'sky-hover': '#40B7F5',
+        'on-sky': '#09090B',
+        'core': '#22C55E',
+        'beta': '#F59E0B',
+        'hairline': 'rgba(255, 255, 255, 0.08)',
+        'hairline-strong': 'rgba(255, 255, 255, 0.14)',
+        'pure-white': '#FFFFFF',
+      },
+      borderRadius: {
+        'none': '0px',
+        'sm': '4px',
+        'md': '8px',
+        'lg': '12px',
+        'xl': '16px',
+        'full': '9999px',
+      },
+      fontFamily: {
+        'sans': ['"IBM Plex Sans"', 'sans-serif'],
+        'display': ['"IBM Plex Sans"', 'sans-serif'],
+        'body': ['"IBM Plex Sans"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-hero': ['46px', { lineHeight: '1.1', letterSpacing: '-0.03em', fontWeight: '600' }],
+        'section-title': ['30px', { lineHeight: '1.2', letterSpacing: '-0.02em', fontWeight: '600' }],
+        'sub-title': ['18px', { lineHeight: '1.35', letterSpacing: '-0.01em', fontWeight: '600' }],
+        'body-lead': ['16px', { lineHeight: '1.6', letterSpacing: '0em', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '1.55', letterSpacing: '0em', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '1.5', letterSpacing: '0em', fontWeight: '400' }],
+        'mono-md': ['13px', { lineHeight: '1.5', letterSpacing: '0em', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '1.45', letterSpacing: '0em', fontWeight: '500' }],
+        'mono-xs': ['11px', { lineHeight: '1.35', letterSpacing: '0.02em', fontWeight: '500' }],
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <style>
+    .font-mono { font-variant-numeric: tabular-nums; }
+    [hidden] { display: none !important; }
+    html { scroll-behavior: smooth; }
+  </style>
+</head>
+<body class="bg-canvas text-ink font-sans antialiased min-h-[1024px] selection:bg-sky selection:text-on-sky" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <!-- 1. Minimal Sticky Glass Navbar (60px height, bottom 1px hairline) -->
+  <header class="sticky top-0 z-40 h-[60px] w-full bg-canvas/85 backdrop-blur-md border-b border-hairline">
+    <div class="max-w-[1320px] mx-auto h-full px-8 flex items-center justify-between gap-8">
+      <!-- Left: Minimal geometric prism/mirror SVG + MirrorGram wordmark + CLI tag -->
+      <a href="#top" class="flex items-center gap-3 shrink-0 group">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true" class="shrink-0">
+          <path d="M12 2.5L21 7.75V16.25L12 21.5L3 16.25V7.75L12 2.5Z" stroke="#F4F4F5" stroke-width="1.5"></path>
+          <path d="M12 2.5V21.5" stroke="#2AABEE" stroke-width="1.5"></path>
+          <path d="M12 12L21 7.75" stroke="rgba(255,255,255,0.35)" stroke-width="1.25"></path>
+          <path d="M12 12L3 7.75" stroke="rgba(255,255,255,0.35)" stroke-width="1.25"></path>
+        </svg>
+        <span class="font-display text-sub-title tracking-tight text-ink" data-design-text-token="sub-title">MirrorGram</span>
+        <span class="font-mono text-mono-xs text-ink-subtle border border-hairline px-1.5 py-0.5 rounded-sm" data-design-text-token="mono-xs">CLI</span>
+      </a>
+
+      <!-- Center: Single-line nav links -->
+      <nav aria-label="Primary" class="hidden md:flex items-center gap-7">
+        <a href="#features" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap" data-design-text-token="body-sm">Features</a>
+        <a href="#get-started" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap" data-design-text-token="body-sm">Get Started</a>
+        <a href="../how-to-use/HowToUse.html" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap" data-design-text-token="body-sm">How to Use</a>
+        <a href="#platforms" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap" data-design-text-token="body-sm">Downloads</a>
+        <a href="#faq" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap" data-design-text-token="body-sm">FAQ</a>
+      </nav>
+
+      <!-- Right: Subtle hairline Support button + solid #2AABEE Install button -->
+      <div class="flex items-center gap-3 shrink-0">
+        <button type="button" data-open-support class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md border border-hairline text-body-sm font-medium text-ink-muted hover:text-ink hover:border-hairline-strong transition-colors">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path>
+          </svg>
+          <span data-design-text-token="body-sm">Support</span>
+        </button>
+
+        <a href="#install" class="inline-flex items-center justify-center px-4 py-1.5 rounded-md bg-sky text-on-sky text-body-sm font-semibold hover:bg-sky-hover transition-colors">
+          <span data-design-text-token="body-sm">Install</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+
+    <!-- 2. Split Architectural Hero (46% Left Copy + 54% Right Interactive Terminal) -->
+    <section id="install" class="border-b border-hairline">
+      <div class="max-w-[1320px] mx-auto px-8 py-16 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+
+        <!-- Left Column (~46% = 5.5 cols -> 5 cols on 12-col or custom 46/54 split; using 12-col: 5 + 7 is 41.7/58.3, let's use lg:grid-cols-[46fr_54fr]) -->
+        <div class="lg:col-span-12 grid grid-cols-1 lg:grid-cols-[46fr_54fr] gap-12 items-center">
+          <div class="flex flex-col gap-6 min-w-0">
+            <!-- Quiet inline mono meta line -->
+            <p class="font-mono text-mono-xs text-ink-muted tracking-wide" data-design-text-token="mono-xs">
+              Open source · Single binary · Windows, Linux, macOS &amp; Termux
+            </p>
+
+            <!-- Crisp H1 -->
+            <h1 class="font-display text-display-hero text-ink text-balance" data-design-text-token="display-hero">
+              Mirror, archive, and master Telegram from one binary.
+            </h1>
+
+            <!-- Short 2-line lead -->
+            <p class="text-body-lead text-ink-muted text-pretty max-w-[54ch]" data-design-text-token="body-lead">
+              Relay copy-protected channels across accounts, rebrand captions without breaking formatting, download media with parallel DC workers, and build clickable PDF catalogs. Zero Python, Node, or FFmpeg setup.
+            </p>
+
+            <!-- Clean Tabbed 1-Line Install Widget -->
+            <div class="rounded-md bg-surface border border-hairline overflow-hidden">
+              <div class="flex items-center border-b border-hairline px-4 gap-6 bg-band">
+                <button type="button" data-install-tab="win" class="py-2.5 text-mono-xs font-mono border-b-2 border-sky text-ink transition-colors">
+                  Windows (PowerShell)
+                </button>
+                <button type="button" data-install-tab="unix" class="py-2.5 text-mono-xs font-mono border-b-2 border-transparent text-ink-muted hover:text-ink transition-colors">
+                  Linux / macOS / Termux
+                </button>
+              </div>
+              <div class="px-4 py-3 flex items-center justify-between gap-4">
+                <code id="install-cmd" class="font-mono text-mono-md text-ink truncate select-all" data-design-text-token="mono-md">irm mirrorgram.vercel.app/w | iex</code>
+                <button type="button" id="copy-install-btn" class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1 rounded-sm border border-hairline bg-surface-high text-mono-xs font-mono text-ink hover:border-hairline-strong transition-colors">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Two subtle inline links below -->
+            <div class="flex flex-wrap items-center gap-6 pt-1">
+              <a href="#get-started" class="text-body-sm font-medium text-sky hover:text-sky-hover transition-colors" data-design-text-token="body-sm">
+                Read the How-to-Use guide →
+              </a>
+              <a href="#platforms" class="text-body-sm font-medium text-ink-muted hover:text-ink transition-colors" data-design-text-token="body-sm">
+                Direct binary downloads ↓
+              </a>
+            </div>
+          </div>
+
+          <!-- Right Column (~54%): Interactive Terminal Window -->
+          <div class="min-w-0 rounded-lg bg-surface border border-hairline overflow-hidden shadow-2xl">
+            <!-- Terminal Top Bar -->
+            <div class="px-4 py-2.5 bg-band border-b border-hairline flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="w-2.5 h-2.5 rounded-full bg-hairline-strong" aria-hidden="true"></span>
+                <span class="w-2.5 h-2.5 rounded-full bg-hairline-strong" aria-hidden="true"></span>
+                <span class="w-2.5 h-2.5 rounded-full bg-hairline-strong" aria-hidden="true"></span>
+                <span class="ml-1.5 font-mono text-mono-xs text-ink-subtle whitespace-nowrap" data-design-text-token="mono-xs">mirrorgram — pwsh</span>
+              </div>
+
+              <!-- Scenario Tabs -->
+              <div class="flex items-center gap-1 shrink-0">
+                <button type="button" data-term-tab="relay" class="px-2 py-1 rounded-sm font-mono text-mono-xs bg-surface-high text-ink border-b-2 border-sky whitespace-nowrap">Protected Relay</button>
+                <button type="button" data-term-tab="menu" class="px-2 py-1 rounded-sm font-mono text-mono-xs text-ink-muted hover:text-ink whitespace-nowrap">Interactive Menu</button>
+                <button type="button" data-term-tab="swarm" class="px-2 py-1 rounded-sm font-mono text-mono-xs text-ink-muted hover:text-ink whitespace-nowrap">Swarm Download</button>
+                <button type="button" data-term-tab="digest" class="px-2 py-1 rounded-sm font-mono text-mono-xs text-ink-muted hover:text-ink whitespace-nowrap">AI Digest</button>
+              </div>
+            </div>
+
+            <!-- Terminal Body -->
+            <div class="p-6 font-mono text-mono-sm leading-relaxed text-ink">
+              <!-- Tab 1: Protected Relay -->
+              <div data-term-panel="relay" class="flex flex-col gap-3">
+                <div class="text-ink">
+                  <span class="text-sky">$</span> mirrorgram backup run -s <span class="text-core">&#34;Course Vault&#34;</span> -d <span class="text-core">&#34;Mirror 1&#34;</span> --relay --rebrand --sync-list
+                </div>
+                <div class="h-px bg-hairline my-1"></div>
+                <div class="flex flex-col gap-2 text-ink-muted">
+                  <div><span class="text-sky">[wall]</span>    18 protected posts detected (<span class="text-ink">noforwards=true</span>)</div>
+                  <div><span class="text-ink-subtle">[relay]</span>   Acct A (dl) ──► .part queue ──► Acct B (ul)  <span class="text-ink">14.2 MB/s</span></div>
+                  <div><span class="text-ink-subtle">[rebrand]</span> @oldhandle -&gt; <span class="text-sky">@mychannel</span> (entities preserved · <span class="text-ink">412/1024 chars</span>)</div>
+                  <div><span class="text-beta">[flood]</span>   Acct B cooldown <span class="text-beta">28s</span> -&gt; switched to standby <span class="text-ink">Acct C</span></div>
+                  <div><span class="text-core">[list]</span>    Posted index <span class="text-core">#418</span> to <span class="text-ink">&#34;Mirror 1 list&#34;</span></div>
+                </div>
+                <div class="mt-2 pt-3 border-t border-hairline flex items-center justify-between text-mono-xs text-ink-subtle">
+                  <span>18/18 mirrored · 0 failed · 1.42 GB transferred</span>
+                  <span class="text-core">exit 0</span>
+                </div>
+              </div>
+
+              <!-- Tab 2: Interactive Menu -->
+              <div data-term-panel="menu" class="hidden flex flex-col gap-3">
+                <div class="text-ink">
+                  <span class="text-sky">$</span> mirrorgram
+                </div>
+                <div class="h-px bg-hairline my-1"></div>
+                <div class="flex flex-col gap-1.5 text-ink-muted">
+                  <div class="text-ink font-semibold">MirrorGram CLI v4.2 · 3 accounts active</div>
+                  <div class="text-sky">❯ Backup &amp; Relay       Mirror protected channels, rebrand, sync list</div>
+                  <div>  Swarm Download       Parallel DC workers + yt-dlp path templates</div>
+                  <div>  Visual Catalog       Build clickable A4 PDF &amp; offline HTML archive</div>
+                  <div>  Live Mirror (watch)  Stream new posts into forum topics</div>
+                  <div>  Accounts &amp; Vault     Manage sessions, FloodWait pool &amp; encryption</div>
+                </div>
+                <div class="mt-2 pt-3 border-t border-hairline flex items-center justify-between text-mono-xs text-ink-subtle">
+                  <span>↑/↓ navigate · Enter select · ? help</span>
+                  <span>Zero flags required</span>
+                </div>
+              </div>
+
+              <!-- Tab 3: Swarm Download -->
+              <div data-term-panel="swarm" class="hidden flex flex-col gap-3">
+                <div class="text-ink">
+                  <span class="text-sky">$</span> mirrorgram download -s <span class="text-core">&#34;Design Archive&#34;</span> --workers 4 -o <span class="text-core">&#34;%(channel)s/%(date)s_%(id)s.%(ext)s&#34;</span>
+                </div>
+                <div class="h-px bg-hairline my-1"></div>
+                <div class="flex flex-col gap-2 text-ink-muted">
+                  <div><span class="text-sky">[swarm]</span>   Striping DC-5 over 4 workers (Acct A + Acct B)</div>
+                  <div><span class="text-ink-subtle">[chunk 1]</span> 0.0–128.0 MB   [████████████████████] 100%</div>
+                  <div><span class="text-ink-subtle">[chunk 2]</span> 128.0–256.0 MB [████████████████████] 100%</div>
+                  <div><span class="text-ink-subtle">[chunk 3]</span> 256.0–384.0 MB [██████████████░░░░░░]  72% · 18.4 MB/s</div>
+                  <div><span class="text-core">[saved]</span>   Design Archive/2026-12-14_9821.mp4</div>
+                </div>
+                <div class="mt-2 pt-3 border-t border-hairline flex items-center justify-between text-mono-xs text-ink-subtle">
+                  <span>Resume-safe .part queue · SHA256 verified</span>
+                  <span class="text-sky">4 workers</span>
+                </div>
+              </div>
+
+              <!-- Tab 4: AI Digest -->
+              <div data-term-panel="digest" class="hidden flex flex-col gap-3">
+                <div class="text-ink">
+                  <span class="text-sky">$</span> mirrorgram ai digest --since <span class="text-core">24h</span> --provider <span class="text-core">groq</span>
+                </div>
+                <div class="h-px bg-hairline my-1"></div>
+                <div class="flex flex-col gap-2 text-ink-muted">
+                  <div><span class="text-beta">[beta]</span>    Scanning 142 unread posts across 6 archived channels...</div>
+                  <div><span class="text-sky">[whisper]</span> Transcribed 3 voice notes (4m 18s total)</div>
+                  <div><span class="text-ink-subtle">[brief]</span>   • Released v2.4 schema migration script in #backend</div>
+                  <div><span class="text-ink-subtle">[brief]</span>   • New PDF catalog exported for &#34;Lectures 2026&#34;</div>
+                  <div><span class="text-core">[done]</span>    Saved digest to ./digests/2026-12-16.md</div>
+                </div>
+                <div class="mt-2 pt-3 border-t border-hairline flex items-center justify-between text-mono-xs text-ink-subtle">
+                  <span>BYOK · Runs locally or with your API key</span>
+                  <span class="text-core">exit 0</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- 3. Comparison Strip — Clean Hairline Table -->
+    <section class="border-b border-hairline bg-band">
+      <div class="max-w-[1320px] mx-auto px-8 py-16">
+        <div class="flex flex-col gap-2 mb-8">
+          <span class="font-mono text-mono-xs text-ink-subtle uppercase tracking-wider" data-design-text-token="mono-xs">Comparison</span>
+          <h2 class="font-display text-section-title text-ink" data-design-text-token="section-title">Why switch from manual scripts or <code class="font-mono text-sky">tdl</code>?</h2>
+        </div>
+
+        <div class="w-full overflow-x-auto border-t border-hairline">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="border-b border-hairline text-mono-xs font-mono text-ink-subtle uppercase tracking-wider">
+                <th class="py-3.5 pr-6 font-medium">Capability</th>
+                <th class="py-3.5 px-6 font-medium">Standard CLIs (e.g. <code class="text-ink-muted">tdl</code>)</th>
+                <th class="py-3.5 pl-6 font-medium text-sky">MirrorGram</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-hairline text-body-md">
+              <tr>
+                <td class="py-4 pr-6 font-medium text-ink">Protected (<code class="font-mono text-mono-sm text-ink-muted">noforwards</code>) relay</td>
+                <td class="py-4 px-6 text-ink-muted">Manual download + re-upload</td>
+                <td class="py-4 pl-6 text-ink">Automated multi-account bridge + FloodWait failover</td>
+              </tr>
+              <tr>
+                <td class="py-4 pr-6 font-medium text-ink">Caption &amp; cover rebranding</td>
+                <td class="py-4 px-6 text-ink-muted">Not built in</td>
+                <td class="py-4 pl-6 text-ink">Entity-safe HTML swap + custom video covers</td>
+              </tr>
+              <tr>
+                <td class="py-4 pr-6 font-medium text-ink">Visual browsing &amp; indexing</td>
+                <td class="py-4 px-6 text-ink-muted">Raw JSON dumps</td>
+                <td class="py-4 pl-6 text-ink">Clickable A4 PDF catalogs + <code class="font-mono text-mono-sm text-ink-muted">&lt;Channel&gt; list</code> index</td>
+              </tr>
+              <tr>
+                <td class="py-4 pr-6 font-medium text-ink">Beginner accessibility</td>
+                <td class="py-4 px-6 text-ink-muted">Flags &amp; filter expressions required</td>
+                <td class="py-4 pl-6 text-ink">Arrow-key launcher on zero args + instant flags</td>
+              </tr>
+              <tr>
+                <td class="py-4 pr-6 font-medium text-ink">Optional AI &amp; daily QoL</td>
+                <td class="py-4 px-6 text-ink-muted">Separate tools needed</td>
+                <td class="py-4 pl-6 text-ink">Built-in BYOK transcribe/digest, MCP &amp; inbox tools</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Asymmetrical Feature Showcase — Visual Bento Grid with 1px Hairline Borders -->
+    <section id="features" class="border-b border-hairline">
+      <div class="max-w-[1320px] mx-auto px-8 py-20">
+        <div class="flex flex-col gap-2 mb-10">
+          <span class="font-mono text-mono-xs text-ink-subtle uppercase tracking-wider" data-design-text-token="mono-xs">Core Engine</span>
+          <h2 class="font-display text-section-title text-ink" data-design-text-token="section-title">Built for real Telegram workflows</h2>
+        </div>
+
+        <!-- 6-column architectural hairline grid (gap-px + bg-hairline) -->
+        <div class="grid grid-cols-1 lg:grid-cols-6 gap-px bg-hairline border border-hairline">
+
+          <!-- Span 4 (2/3): Multi-Account noforwards Relay Bridge -->
+          <article class="lg:col-span-4 bg-canvas p-8 flex flex-col justify-between gap-6">
+            <div class="flex items-start justify-between gap-4">
+              <div class="flex flex-col gap-2 max-w-[56ch]">
+                <div class="flex items-center gap-2.5">
+                  <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Multi-Account <code class="font-mono text-mono-md text-sky">noforwards</code> Relay Bridge</h3>
+                  <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+                </div>
+                <p class="text-body-md text-ink-muted text-pretty" data-design-text-token="body-md">
+                  Bypass forwarding restrictions cleanly. One account streams to a resumable <code class="font-mono text-mono-sm text-ink">.part</code> queue while another uploads—automatically failing over to standby accounts on FloodWait.
+                </p>
+              </div>
+            </div>
+
+            <!-- Horizontal Vector Flow Diagram -->
+            <div class="rounded-md bg-surface border border-hairline p-5 overflow-x-auto">
+              <svg viewBox="0 0 740 124" class="w-full min-w-[580px] h-auto" fill="none" aria-label="Multi-account relay bridge flow diagram">
+                <!-- Node 1: Restricted Source -->
+                <rect x="4" y="18" width="146" height="46" rx="6" fill="#0E0E11" stroke="rgba(255,255,255,0.14)"></rect>
+                <text x="77" y="38" text-anchor="middle" fill="#A1A1AA" font-family="JetBrains Mono" font-size="10">RESTRICTED</text>
+                <text x="77" y="53" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans" font-size="12" font-weight="600">Source Channel</text>
+
+                <!-- Arrow 1->2 -->
+                <line x1="150" y1="41" x2="188" y2="41" stroke="#2AABEE" stroke-width="1.5"></line>
+                <polygon points="188,37 195,41 188,45" fill="#2AABEE"></polygon>
+
+                <!-- Node 2: Account A Download -->
+                <rect x="196" y="18" width="154" height="46" rx="6" fill="#0E0E11" stroke="#2AABEE" stroke-opacity="0.5"></rect>
+                <text x="273" y="38" text-anchor="middle" fill="#2AABEE" font-family="JetBrains Mono" font-size="10">ACCOUNT A</text>
+                <text x="273" y="53" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans" font-size="12" font-weight="600">Download Stream</text>
+
+                <!-- Arrow 2->3 -->
+                <line x1="350" y1="41" x2="388" y2="41" stroke="rgba(255,255,255,0.35)" stroke-width="1.5"></line>
+                <polygon points="388,37 395,41 388,45" fill="rgba(255,255,255,0.45)"></polygon>
+
+                <!-- Node 3: Resumable .part Queue -->
+                <rect x="396" y="18" width="154" height="46" rx="6" fill="#0E0E11" stroke="rgba(255,255,255,0.14)"></rect>
+                <text x="473" y="38" text-anchor="middle" fill="#A1A1AA" font-family="JetBrains Mono" font-size="10">LOCAL DISK</text>
+                <text x="473" y="53" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans" font-size="12" font-weight="600">Resumable .part</text>
+
+                <!-- Arrow 3->4 -->
+                <line x1="550" y1="41" x2="588" y2="41" stroke="#22C55E" stroke-width="1.5"></line>
+                <polygon points="588,37 595,41 588,45" fill="#22C55E"></polygon>
+
+                <!-- Node 4: Account B Upload -->
+                <rect x="596" y="18" width="140" height="46" rx="6" fill="#0E0E11" stroke="#22C55E" stroke-opacity="0.5"></rect>
+                <text x="666" y="38" text-anchor="middle" fill="#22C55E" font-family="JetBrains Mono" font-size="10">ACCOUNT B</text>
+                <text x="666" y="53" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans" font-size="12" font-weight="600">Mirror Upload</text>
+
+                <!-- Dashed Fallback Loop to Standby Account C -->
+                <path d="M473 64 V98 H590" stroke="#F59E0B" stroke-width="1.25" stroke-dasharray="4 4"></path>
+                <polygon points="590,94 596,98 590,102" fill="#F59E0B"></polygon>
+                <rect x="596" y="78" width="140" height="38" rx="6" fill="#0E0E11" stroke="#F59E0B" stroke-opacity="0.5" stroke-dasharray="4 3"></rect>
+                <text x="666" y="95" text-anchor="middle" fill="#F59E0B" font-family="JetBrains Mono" font-size="10">ON FLOODWAIT</text>
+                <text x="666" y="109" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans" font-size="11" font-weight="500">Standby Account C</text>
+              </svg>
+            </div>
+
+            <!-- Mono command bar -->
+            <div class="px-3.5 py-2.5 rounded-sm bg-band border border-hairline font-mono text-mono-xs text-ink-muted flex items-center justify-between gap-4">
+              <code class="truncate"><span class="text-sky">$</span> mirrorgram backup run -s &#34;Source&#34; -d &#34;Backup&#34; --relay</code>
+              <span class="text-core shrink-0">auto-failover</span>
+            </div>
+          </article>
+
+          <!-- Span 2 (1/3): Entity-Safe Rebranding -->
+          <article class="lg:col-span-2 bg-canvas p-8 flex flex-col justify-between gap-6">
+            <div class="flex flex-col gap-2">
+              <div class="flex items-center gap-2.5">
+                <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Entity-Safe Rebranding</h3>
+                <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+              </div>
+              <p class="text-body-md text-ink-muted text-pretty" data-design-text-token="body-md">
+                Swap handles, strip promo links, and attach custom video covers without breaking bold, italic, or code entities.
+              </p>
+            </div>
+
+            <!-- Mini BEFORE -> AFTER diff -->
+            <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-3 font-mono text-mono-xs">
+              <div class="flex flex-col gap-1 pb-3 border-b border-hairline">
+                <span class="text-ink-subtle uppercase">Before</span>
+                <p class="text-ink-muted leading-relaxed">
+                  <strong class="text-ink font-semibold">Module 04</strong> · Join <span class="line-through text-ink-subtle">@source_deals</span> <span class="line-through text-ink-subtle">t.me/promo</span>
+                </p>
+              </div>
+              <div class="flex flex-col gap-1">
+                <div class="flex items-center justify-between">
+                  <span class="text-core uppercase">After</span>
+                  <span class="px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-sky">cover.jpg</span>
+                </div>
+                <p class="text-ink leading-relaxed">
+                  <strong class="text-ink font-semibold">Module 04</strong> · Archived by <span class="text-sky">@my_vault</span>
+                </p>
+              </div>
+              <div class="pt-2 border-t border-hairline flex items-center justify-between text-ink-subtle">
+                <span>Entities intact</span>
+                <span class="text-ink">412 / 1,024 chars</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Span 2 (1/3): Parallel Swarm Downloader -->
+          <article class="lg:col-span-2 bg-canvas p-8 flex flex-col justify-between gap-6">
+            <div class="flex flex-col gap-2">
+              <div class="flex items-center gap-2.5">
+                <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Parallel Swarm Downloader</h3>
+                <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+              </div>
+              <p class="text-body-md text-ink-muted text-pretty" data-design-text-token="body-md">
+                Stripe byte ranges across multiple accounts and DC connections with <code class="font-mono text-mono-sm text-ink">yt-dlp</code> output templates.
+              </p>
+            </div>
+
+            <!-- 4-Worker Byte-Range Visual Bar -->
+            <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-3 font-mono text-mono-xs">
+              <div class="grid grid-cols-4 gap-1.5">
+                <div class="flex flex-col gap-1">
+                  <div class="h-2 rounded-sm bg-sky"></div>
+                  <span class="text-ink-subtle">W1: 0–1M</span>
+                </div>
+                <div class="flex flex-col gap-1">
+                  <div class="h-2 rounded-sm bg-sky"></div>
+                  <span class="text-ink-subtle">W2: 1–2M</span>
+                </div>
+                <div class="flex flex-col gap-1">
+                  <div class="h-2 rounded-sm bg-sky/70"></div>
+                  <span class="text-ink-subtle">W3: 2–3M</span>
+                </div>
+                <div class="flex flex-col gap-1">
+                  <div class="h-2 rounded-sm bg-sky/40"></div>
+                  <span class="text-ink-subtle">W4: 3–4M</span>
+                </div>
+              </div>
+              <div class="flex items-center justify-between text-ink-muted pt-2 border-t border-hairline">
+                <span>Account A + B striped</span>
+                <span class="text-core">resume-safe .part</span>
+              </div>
+              <div class="px-2.5 py-1.5 rounded-sm bg-band border border-hairline text-ink-muted truncate">
+                %(channel)s/%(date)s_%(id)s.%(ext)s
+              </div>
+            </div>
+          </article>
+
+          <!-- Span 4 (2/3): Visual PDF & <Title> list Catalogs -->
+          <article class="lg:col-span-4 bg-canvas p-8 flex flex-col justify-between gap-6">
+            <div class="flex flex-col gap-2 max-w-[58ch]">
+              <div class="flex items-center gap-2.5">
+                <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Visual PDF &amp; <code class="font-mono text-mono-md text-sky">&lt;Title&gt; list</code> Catalogs</h3>
+                <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+              </div>
+              <p class="text-body-md text-ink-muted text-pretty" data-design-text-token="body-md">
+                Generate clickable A4 Pure Photo Book PDFs alongside an auto-updated Telegram <code class="font-mono text-mono-sm text-ink">&lt;Channel&gt; list</code> index post so anyone can jump to a post in one click.
+              </p>
+            </div>
+
+            <!-- 2-Page Miniature Visual Preview -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <!-- Left Mini Frame: A4 Photo Book PDF -->
+              <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-3">
+                <div class="flex items-center justify-between font-mono text-mono-xs text-ink-subtle border-b border-hairline pb-2">
+                  <span>A4 Visual Catalog.pdf</span>
+                  <span class="text-sky">142 pages</span>
+                </div>
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div class="rounded-sm bg-band border border-hairline p-2 flex flex-col gap-1.5">
+                    <div class="h-10 rounded-sm bg-surface-high border border-hairline"></div>
+                    <div class="flex items-center justify-between font-mono text-mono-xs">
+                      <span class="text-ink-muted">#417</span>
+                      <span class="text-sky">Open post ↗</span>
+                    </div>
+                  </div>
+                  <div class="rounded-sm bg-band border border-hairline p-2 flex flex-col gap-1.5">
+                    <div class="h-10 rounded-sm bg-surface-high border border-hairline"></div>
+                    <div class="flex items-center justify-between font-mono text-mono-xs">
+                      <span class="text-ink-muted">#418</span>
+                      <span class="text-sky">Open post ↗</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right Mini Frame: Telegram <Channel> list index post -->
+              <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-2.5">
+                <div class="flex items-center justify-between font-mono text-mono-xs text-ink-subtle border-b border-hairline pb-2">
+                  <span>Mirror 1 list</span>
+                  <span class="text-core">Pinned Index</span>
+                </div>
+                <div class="flex flex-col gap-1.5 font-mono text-mono-xs">
+                  <div class="flex items-center justify-between text-ink-muted">
+                    <span>01. Intro &amp; Setup</span>
+                    <span class="text-sky">t.me/c/…/104</span>
+                  </div>
+                  <div class="flex items-center justify-between text-ink-muted">
+                    <span>02. Core Architecture</span>
+                    <span class="text-sky">t.me/c/…/219</span>
+                  </div>
+                  <div class="flex items-center justify-between text-ink">
+                    <span>03. Final Release</span>
+                    <span class="text-sky">t.me/c/…/418</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Span 3 (1/2): Real-Time Live Mirror (watch) & Forum Topics -->
+          <article class="lg:col-span-3 bg-canvas p-8 flex flex-col justify-between gap-6">
+            <div class="flex flex-col gap-2">
+              <div class="flex items-center gap-2.5">
+                <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Real-Time Live Mirror (<code class="font-mono text-mono-md text-sky">watch</code>) &amp; Forum Topics</h3>
+                <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+              </div>
+              <p class="text-body-md text-ink-muted text-pretty" data-design-text-token="body-md">
+                Stream incoming posts live into specific forum threads (<code class="font-mono text-mono-sm text-ink">--topic 42</code>) with optional <code class="font-mono text-mono-sm text-ink">--ai-filter</code> and <code class="font-mono text-mono-sm text-ink">--translate</code>.
+              </p>
+            </div>
+
+            <div class="rounded-md bg-surface border border-hairline p-4 font-mono text-mono-xs flex flex-col gap-2 text-ink-muted">
+              <div class="text-ink"><span class="text-sky">$</span> mirrorgram watch -s &#34;Alpha Feed&#34; --topic 42 --translate en</div>
+              <div class="h-px bg-hairline"></div>
+              <div><span class="text-core">[live]</span> msg #8912 -&gt; matched filter -&gt; routed to Topic #42</div>
+              <div><span class="text-ink-subtle">[lang]</span> ru -&gt; en translated · caption entities preserved</div>
+            </div>
+          </article>
+
+          <!-- Span 3 (1/2): Offline HTML Archive (export) -->
+          <article class="lg:col-span-3 bg-canvas p-8 flex flex-col justify-between gap-6">
+            <div class="flex flex-col gap-2">
+              <div class="flex items-center gap-2.5">
+                <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Offline HTML Archive (<code class="font-mono text-mono-md text-sky">export</code>)</h3>
+                <span class="font-mono text-mono-xs text-core border border-core/30 bg-core/10 px-2 py-0.5 rounded-sm">Core</span>
+              </div>
+              <p class="text-body-md text-ink-muted text-pretty" data-design-text-token="body-md">
+                Export a self-contained dark-mode searchable web archive or structured data dumps with zero external dependencies.
+              </p>
+            </div>
+
+            <!-- Miniature Browser Preview -->
+            <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-3">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex-1 px-3 py-1.5 rounded-sm bg-band border border-hairline font-mono text-mono-xs text-ink-subtle">
+                  search messages...
+                </div>
+                <div class="flex items-center gap-1 font-mono text-mono-xs">
+                  <span class="px-2 py-1 rounded-sm bg-sky text-on-sky font-semibold">All</span>
+                  <span class="px-2 py-1 rounded-sm bg-band border border-hairline text-ink-muted">Video</span>
+                  <span class="px-2 py-1 rounded-sm bg-band border border-hairline text-ink-muted">PDF</span>
+                </div>
+              </div>
+              <div class="flex items-center justify-between pt-2 border-t border-hairline font-mono text-mono-xs text-ink-subtle">
+                <span>1,840 messages indexed offline</span>
+                <span class="text-ink-muted">JSON · NDJSON · MD · HTML</span>
+              </div>
+            </div>
+          </article>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Compact Honest Tier Row — Everyday QoL & optional AI extras (Beta / Optional) -->
+    <section class="border-b border-hairline bg-band">
+      <div class="max-w-[1320px] mx-auto px-8 py-16">
+        <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+          <div class="flex flex-col gap-2">
+            <div class="flex items-center gap-2.5">
+              <h2 class="font-display text-section-title text-ink" data-design-text-token="section-title">Everyday QoL &amp; optional AI extras</h2>
+              <span class="font-mono text-mono-xs text-beta border border-beta/30 bg-beta/10 px-2 py-0.5 rounded-sm">Beta / Optional</span>
+            </div>
+            <p class="text-body-md text-ink-muted max-w-[74ch] text-pretty" data-design-text-token="body-md">
+              Tested Core engines power backups and downloads above. These newer workflows are included as experimental/optional—try them with <code class="font-mono text-mono-sm text-beta">--dry-run</code> on a spare account first.
+            </p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-px bg-hairline border border-hairline">
+          <!-- Left Column: Everyday QoL -->
+          <div class="bg-surface p-8 flex flex-col gap-5">
+            <div class="flex items-center justify-between border-b border-hairline pb-3">
+              <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Everyday QoL</h3>
+              <span class="font-mono text-mono-xs text-beta">Experimental</span>
+            </div>
+            <dl class="flex flex-col gap-4 text-body-sm">
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">group</span> &amp; <span class="text-sky">broadcast</span></dt>
+                <dd class="text-ink-muted">Saved recipient lists, spintax variations, and automatic <code class="font-mono text-mono-xs text-beta">PEER_FLOOD</code> stop guard.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">inbox</span></dt>
+                <dd class="text-ink-muted">Bulk mark-as-read and mute inactive noisy chats in one pass.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">clean</span></dt>
+                <dd class="text-ink-muted">Prune your own messages, service notifications, or deleted accounts.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">schedule</span> &amp; <span class="text-sky">note</span></dt>
+                <dd class="text-ink-muted">Server-side scheduled send queue and quick CLI pipe to Saved Messages.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">away</span> &amp; <span class="text-sky">launch check</span></dt>
+                <dd class="text-ink-muted">Cooldown-safe auto-responder plus pre-flight group rules &amp; anti-spam bot check.</dd>
+              </div>
+            </dl>
+          </div>
+
+          <!-- Right Column: Optional BYOK AI & MCP -->
+          <div class="bg-surface p-8 flex flex-col gap-5">
+            <div class="flex items-center justify-between border-b border-hairline pb-3">
+              <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Optional BYOK AI &amp; MCP</h3>
+              <span class="font-mono text-mono-xs text-ink-muted">Plug in your own free key</span>
+            </div>
+            <dl class="flex flex-col gap-4 text-body-sm">
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">ai transcribe</span></dt>
+                <dd class="text-ink-muted">Convert voice notes and video messages to text via Groq Whisper or local Whisper.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">ai digest</span></dt>
+                <dd class="text-ink-muted">Generate a concise morning catch-up brief across your selected channels.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">ai ask</span></dt>
+                <dd class="text-ink-muted">Run semantic question-answering over your local exported archive.</dd>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <dt class="font-mono text-mono-sm text-ink"><span class="text-sky">mcp</span></dt>
+                <dd class="text-ink-muted">Read/draft-only stdio Model Context Protocol bridge for Claude, Cursor, and Codex.</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. How to Get Started — Clean 4-Step Horizontal Timeline -->
+    <section id="get-started" class="border-b border-hairline">
+      <div class="max-w-[1320px] mx-auto px-8 py-20">
+        <div class="flex flex-col gap-2 mb-12">
+          <span class="font-mono text-mono-xs text-ink-subtle uppercase tracking-wider" data-design-text-token="mono-xs">Quickstart</span>
+          <h2 class="font-display text-section-title text-ink" data-design-text-token="section-title">Up and running in about 3 minutes.</h2>
+        </div>
+
+        <!-- Connected 4-step horizontal strip (NO heavy nested card borders) -->
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-8 relative">
+          <div class="flex flex-col gap-3 pt-4 border-t border-sky">
+            <span class="font-mono text-mono-sm text-sky" data-design-text-token="mono-sm">01</span>
+            <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Install the binary</h3>
+            <p class="text-body-sm text-ink-muted text-pretty" data-design-text-token="body-sm">
+              Paste the 1-line command above. No Admin needed on Windows, and no Python or FFmpeg required.
+            </p>
+          </div>
+
+          <div class="flex flex-col gap-3 pt-4 border-t border-hairline">
+            <span class="font-mono text-mono-sm text-ink-subtle" data-design-text-token="mono-sm">02</span>
+            <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Get your Telegram keys</h3>
+            <p class="text-body-sm text-ink-muted text-pretty" data-design-text-token="body-sm">
+              Open <code class="font-mono text-mono-xs text-ink">my.telegram.org</code> → <em>API development tools</em> and copy your <code class="font-mono text-mono-xs text-ink">api_id</code> &amp; <code class="font-mono text-mono-xs text-ink">api_hash</code>.
+            </p>
+          </div>
+
+          <div class="flex flex-col gap-3 pt-4 border-t border-hairline">
+            <span class="font-mono text-mono-sm text-ink-subtle" data-design-text-token="mono-sm">03</span>
+            <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Sign in &amp; import channels</h3>
+            <p class="text-body-sm text-ink-muted text-pretty" data-design-text-token="body-sm">
+              Run <code class="font-mono text-mono-xs text-ink">mirrorgram auth login</code>, encrypt with <code class="font-mono text-mono-xs text-ink">auth vault --encrypt</code>, and run <code class="font-mono text-mono-xs text-ink">channel import</code>.
+            </p>
+          </div>
+
+          <div class="flex flex-col gap-3 pt-4 border-t border-hairline">
+            <span class="font-mono text-mono-sm text-ink-subtle" data-design-text-token="mono-sm">04</span>
+            <h3 class="font-display text-sub-title text-ink" data-design-text-token="sub-title">Run your first job</h3>
+            <p class="text-body-sm text-ink-muted text-pretty" data-design-text-token="body-sm">
+              Type <code class="font-mono text-mono-xs text-ink">mirrorgram</code> (no flags) for the arrow-key menu, or run <code class="font-mono text-mono-xs text-ink">backup run --dry-run</code> / <code class="font-mono text-mono-xs text-ink">download</code>.
+            </p>
+          </div>
+        </div>
+
+        <!-- Bottom Action Bar -->
+        <div class="mt-12 pt-6 border-t border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <a href="../how-to-use/HowToUse.html" class="text-body-md font-medium text-sky hover:text-sky-hover transition-colors" data-design-text-token="body-md">
+            Open the full plain-English How-to-Use manual →
+          </a>
+          <span class="font-mono text-mono-xs text-ink-muted" data-design-text-token="mono-xs">
+            Update anytime with <code class="text-ink bg-surface px-2 py-1 rounded-sm border border-hairline">mirrorgram -U</code>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. Direct Binary Downloads — Clean Structural Row List -->
+    <section id="platforms" class="border-b border-hairline bg-band">
+      <div class="max-w-[1320px] mx-auto px-8 py-16">
+        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+          <div class="flex flex-col gap-2">
+            <span class="font-mono text-mono-xs text-ink-subtle uppercase tracking-wider" data-design-text-token="mono-xs">Binaries</span>
+            <h2 class="font-display text-section-title text-ink" data-design-text-token="section-title">Direct binary downloads</h2>
+          </div>
+
+          <div class="flex items-center gap-6 font-mono text-mono-xs">
+            <a href="#platforms" class="text-ink-muted hover:text-ink transition-colors">Verify checksums (SHA256SUMS.txt) ↗</a>
+            <a href="#platforms" class="text-sky hover:text-sky-hover transition-colors">All GitHub Releases ↗</a>
+          </div>
+        </div>
+
+        <div class="border-t border-hairline divide-y divide-hairline">
+          <!-- Row 1: Windows -->
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-6">
+              <span class="font-medium text-body-md text-ink w-52">Windows (x64)</span>
+              <code class="font-mono text-mono-sm text-sky">mirrorgram-windows-x64.exe</code>
+              <span class="text-body-sm text-ink-muted">Double-click auto-adds to User PATH</span>
+            </div>
+            <a href="#install" class="shrink-0 inline-flex items-center justify-center px-4 py-1.5 rounded-md border border-hairline bg-surface text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors">
+              Download
+            </a>
+          </div>
+
+          <!-- Row 2: Linux -->
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-6">
+              <span class="font-medium text-body-md text-ink w-52">Linux (x64)</span>
+              <code class="font-mono text-mono-sm text-sky">mirrorgram-linux-x64</code>
+              <span class="text-body-sm text-ink-muted">Static musl binary · Ubuntu, Debian, Arch</span>
+            </div>
+            <a href="#install" class="shrink-0 inline-flex items-center justify-center px-4 py-1.5 rounded-md border border-hairline bg-surface text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors">
+              Download
+            </a>
+          </div>
+
+          <!-- Row 3: macOS -->
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-6">
+              <span class="font-medium text-body-md text-ink w-52">macOS (Apple Silicon)</span>
+              <code class="font-mono text-mono-sm text-sky">mirrorgram-macos-arm64</code>
+              <span class="text-body-sm text-ink-muted">Universal arm64 · M1/M2/M3/M4</span>
+            </div>
+            <a href="#install" class="shrink-0 inline-flex items-center justify-center px-4 py-1.5 rounded-md border border-hairline bg-surface text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors">
+              Download
+            </a>
+          </div>
+
+          <!-- Row 4: Android Termux -->
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-6">
+              <span class="font-medium text-body-md text-ink w-52">Android (Termux ARM64)</span>
+              <code class="font-mono text-mono-sm text-sky">mirrorgram-android-arm64</code>
+              <span class="text-body-sm text-ink-muted">Native bionic binary · No root required</span>
+            </div>
+            <a href="#install" class="shrink-0 inline-flex items-center justify-center px-4 py-1.5 rounded-md border border-hairline bg-surface text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors">
+              Download
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. Clean FAQ Accordion (Single-Column Hairline Rows, max-width: 780px centered) -->
+    <section id="faq" class="border-b border-hairline">
+      <div class="max-w-[780px] mx-auto px-8 py-20">
+        <div class="flex flex-col gap-2 mb-10">
+          <span class="font-mono text-mono-xs text-ink-subtle uppercase tracking-wider" data-design-text-token="mono-xs">FAQ</span>
+          <h2 class="font-display text-section-title text-ink" data-design-text-token="section-title">Frequently asked questions</h2>
+        </div>
+
+        <div class="border-t border-hairline divide-y divide-hairline">
+          <!-- FAQ 1 (Open by default) -->
+          <div class="py-5" data-faq-item>
+            <button type="button" data-faq-toggle aria-expanded="true" class="w-full flex items-center justify-between gap-6 text-left">
+              <span class="font-medium text-body-lead text-ink">Do I need Python, Node.js, or FFmpeg?</span>
+              <span class="font-mono text-sub-title text-sky shrink-0" data-faq-icon>−</span>
+            </button>
+            <div data-faq-body class="pt-3 text-body-md text-ink-muted text-pretty">
+              No. MirrorGram ships as a single self-contained binary with zero runtime dependencies. Just run the one-line installer or download the executable for your platform.
+            </div>
+          </div>
+
+          <!-- FAQ 2 -->
+          <div class="py-5" data-faq-item>
+            <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left">
+              <span class="font-medium text-body-lead text-ink">Is it safe to log in with my Telegram account?</span>
+              <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
+            </button>
+            <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted text-pretty">
+              Yes. All sessions and API keys stay strictly on your local disk, and you can encrypt your local session vault with <code class="font-mono text-mono-sm text-ink">mirrorgram auth vault --encrypt</code>. Nothing is ever sent to a third-party server.
+            </div>
+          </div>
+
+          <!-- FAQ 3 -->
+          <div class="py-5" data-faq-item>
+            <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left">
+              <span class="font-medium text-body-lead text-ink">How does the protected (noforwards) relay work?</span>
+              <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
+            </button>
+            <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted text-pretty">
+              Account A reads the restricted source channel into a resumable local <code class="font-mono text-mono-sm text-ink">.part</code> queue while Account B uploads the rebranded post to your backup channel. If Telegram triggers a FloodWait cooldown, MirrorGram automatically switches to standby Account C.
+            </div>
+          </div>
+
+          <!-- FAQ 4 -->
+          <div class="py-5" data-faq-item>
+            <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left">
+              <span class="font-medium text-body-lead text-ink">Which features are tested Core vs. Beta?</span>
+              <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
+            </button>
+            <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted text-pretty">
+              Core covers multi-account relay backups, caption/cover rebranding, parallel swarm downloads, A4 PDF catalogs, live <code class="font-mono text-mono-sm text-ink">watch</code> mirroring, and offline HTML exports. Beta covers bulk QoL tools (<code class="font-mono text-mono-sm text-ink">broadcast</code>, <code class="font-mono text-mono-sm text-ink">clean</code>, <code class="font-mono text-mono-sm text-ink">away</code>) and optional BYOK AI/MCP commands.
+            </div>
+          </div>
+
+          <!-- FAQ 5 -->
+          <div class="py-5" data-faq-item>
+            <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left">
+              <span class="font-medium text-body-lead text-ink">How do updates work after installing?</span>
+              <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
+            </button>
+            <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted text-pretty">
+              Run <code class="font-mono text-mono-sm text-ink">mirrorgram -U</code> from any terminal. It checks the latest GitHub release, verifies the SHA-256 checksum, and swaps the binary in place.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- 9. Minimal Footer (1px top hairline) -->
+  <footer class="bg-canvas">
+    <div class="max-w-[1320px] mx-auto px-8 py-8 flex flex-col md:flex-row items-center justify-between gap-4 text-body-sm text-ink-muted">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="font-mono text-ink font-medium">MirrorGram CLI</span>
+        <span class="text-ink-subtle">·</span>
+        <span>Independent open-source tool, not affiliated with Telegram.</span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-6">
+        <a href="../how-to-use/HowToUse.html" class="hover:text-ink transition-colors">How to Use</a>
+        <a href="https://github.com" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors">GitHub</a>
+        <a href="https://t.me/timepass37" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors">Telegram (@timepass37)</a>
+        <a href="https://t.me/latens0x" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors">Built by @latens0x</a>
+        <button type="button" data-open-support class="inline-flex items-center gap-1.5 text-ink hover:text-sky transition-colors">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path>
+          </svg>
+          <span>Support</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Support Modal (Interactive on Landing Page) -->
+  <div id="support-modal" role="dialog" aria-modal="true" aria-labelledby="support-modal-title" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-canvas/80 backdrop-blur-sm">
+    <div class="w-[380px] rounded-xl bg-surface border border-hairline-strong p-7 flex flex-col items-center text-center gap-5 relative shadow-2xl">
+      <button type="button" id="close-support-modal" aria-label="Close support modal" class="absolute top-4 right-4 w-8 h-8 rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-high transition-colors">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"></path>
+        </svg>
+      </button>
+
+      <div class="w-10 h-10 rounded-full bg-sky/15 text-sky flex items-center justify-center">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path>
+        </svg>
+      </div>
+
+      <div class="flex flex-col gap-1.5">
+        <h2 id="support-modal-title" class="font-display text-sub-title text-ink">Support @latens0x</h2>
+        <p class="text-body-sm text-ink-muted text-pretty">
+          If MirrorGram saved you hours of manual Telegram work, you can support ongoing development via UPI.
+        </p>
+      </div>
+
+      <div class="flex flex-col items-center gap-2">
+        <div class="w-[210px] h-[210px] rounded-lg bg-pure-white p-2.5 flex items-center justify-center">
+          <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0NTAgNDUwIiB3aWR0aD0iMjQwIiBoZWlnaHQ9IjI0MCIgZmlsbD0ibm9uZSI+CiAgPHJlY3Qgd2lkdGg9IjQ1MCIgaGVpZ2h0PSI0NTAiIHJ4PSIyOCIgZmlsbD0iI0ZGRkZGRiIvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwLDQwKSI+CiAgICA8cmVjdCB4PSIwIiB5PSIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMCIgeT0iMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwIiB5PSIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNDAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI1MCIgeT0iMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjYwIiB5PSIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iOTAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMzAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNTAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNjAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNzAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxOTAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMjAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMzAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNTAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyODAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMDAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMTAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMjAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMzAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNDAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNTAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNjAiIHk9IjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIwIiB5PSIxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjYwIiB5PSIxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEwMCIgeT0iMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMjAiIHk9IjEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTMwIiB5PSIxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE0MCIgeT0iMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNTAiIHk9IjEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTcwIiB5PSIxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIyMCIgeT0iMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNzAiIHk9IjEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSIxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwMCIgeT0iMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNjAiIHk9IjEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMCIgeT0iMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMCIgeT0iMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMCIgeT0iMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI0MCIgeT0iMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI2MCIgeT0iMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI4MCIgeT0iMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMTAiIHk9IjIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTMwIiB5PSIyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE2MCIgeT0iMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxOTAiIHk9IjIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjEwIiB5PSIyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI3MCIgeT0iMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMDAiIHk9IjIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzIwIiB5PSIyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMzMCIgeT0iMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNDAiIHk9IjIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzYwIiB5PSIyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNDAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNjAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iODAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iOTAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAwIiB5PSIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjExMCIgeT0iMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMjAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTQwIiB5PSIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE2MCIgeT0iMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNzAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTkwIiB5PSIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIyMCIgeT0iMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMzAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjQwIiB5PSIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI1MCIgeT0iMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNjAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjcwIiB5PSIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwMCIgeT0iMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMjAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzMwIiB5PSIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM0MCIgeT0iMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNjAiIHk9IjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI0MCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI2MCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI4MCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI5MCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMDAiIHk9IjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTIwIiB5PSI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE0MCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNTAiIHk9IjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTYwIiB5PSI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE4MCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxOTAiIHk9IjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAwIiB5PSI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIxMCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMzAiIHk9IjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjUwIiB5PSI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI4MCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMDAiIHk9IjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzIwIiB5PSI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMzMCIgeT0iNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNDAiIHk9IjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzYwIiB5PSI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjAiIHk9IjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNjAiIHk9IjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iODAiIHk9IjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iOTAiIHk9IjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAwIiB5PSI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjExMCIgeT0iNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMjAiIHk9IjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTMwIiB5PSI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE4MCIgeT0iNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMTAiIHk9IjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjIwIiB5PSI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI1MCIgeT0iNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNjAiIHk9IjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjcwIiB5PSI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI4MCIgeT0iNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMDAiIHk9IjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzYwIiB5PSI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNDAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNTAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNjAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iODAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAwIiB5PSI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEyMCIgeT0iNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNDAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTYwIiB5PSI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE4MCIgeT0iNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMDAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjIwIiB5PSI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI0MCIgeT0iNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNjAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwMCIgeT0iNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMTAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzIwIiB5PSI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMzMCIgeT0iNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNDAiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzUwIiB5PSI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM2MCIgeT0iNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI4MCIgeT0iNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI5MCIgeT0iNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMTAiIHk9IjcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTIwIiB5PSI3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE2MCIgeT0iNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxODAiIHk9IjcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjEwIiB5PSI3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIyMCIgeT0iNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNDAiIHk9IjcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSI3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjAiIHk9IjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAiIHk9IjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAiIHk9IjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNDAiIHk9IjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNTAiIHk9IjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNjAiIHk9IjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAwIiB5PSI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE0MCIgeT0iODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNTAiIHk9IjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTYwIiB5PSI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE3MCIgeT0iODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMTAiIHk9IjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjIwIiB5PSI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI1MCIgeT0iODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNjAiIHk9IjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAwIiB5PSI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMxMCIgeT0iODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMjAiIHk9IjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzMwIiB5PSI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM0MCIgeT0iODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMCIgeT0iOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI1MCIgeT0iOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI3MCIgeT0iOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI5MCIgeT0iOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMTAiIHk9IjkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTIwIiB5PSI5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEzMCIgeT0iOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNTAiIHk9IjkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTcwIiB5PSI5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE4MCIgeT0iOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxOTAiIHk9IjkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAwIiB5PSI5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIzMCIgeT0iOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNDAiIHk9IjkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSI5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI5MCIgeT0iOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMzAiIHk9IjkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAiIHk9IjEwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjQwIiB5PSIxMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI1MCIgeT0iMTAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNjAiIHk9IjEwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjgwIiB5PSIxMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMDAiIHk9IjEwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjExMCIgeT0iMTAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTMwIiB5PSIxMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNTAiIHk9IjEwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE2MCIgeT0iMTAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTcwIiB5PSIxMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxODAiIHk9IjEwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIwMCIgeT0iMTAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjEwIiB5PSIxMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNDAiIHk9IjEwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI3MCIgeT0iMTAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzEwIiB5PSIxMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNDAiIHk9IjEwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM1MCIgeT0iMTAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzYwIiB5PSIxMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMCIgeT0iMTEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNDAiIHk9IjExMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjcwIiB5PSIxMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI5MCIgeT0iMTEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAwIiB5PSIxMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMTAiIHk9IjExMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEzMCIgeT0iMTEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTUwIiB5PSIxMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxOTAiIHk9IjExMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIxMCIgeT0iMTEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjIwIiB5PSIxMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNjAiIHk9IjExMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI5MCIgeT0iMTEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAwIiB5PSIxMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMTAiIHk9IjExMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM2MCIgeT0iMTEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMCIgeT0iMTIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAiIHk9IjEyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjQwIiB5PSIxMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI2MCIgeT0iMTIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iODAiIHk9IjEyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjkwIiB5PSIxMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMDAiIHk9IjEyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjExMCIgeT0iMTIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTIwIiB5PSIxMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNTAiIHk9IjEyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE2MCIgeT0iMTIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTcwIiB5PSIxMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMjAiIHk9IjEyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI0MCIgeT0iMTIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjUwIiB5PSIxMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNjAiIHk9IjEyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI3MCIgeT0iMTIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAwIiB5PSIxMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMTAiIHk9IjEyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMyMCIgeT0iMTIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzMwIiB5PSIxMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNDAiIHk9IjEyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM2MCIgeT0iMTIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAiIHk9IjEzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIwIiB5PSIxMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI0MCIgeT0iMTMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNTAiIHk9IjEzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjcwIiB5PSIxMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI5MCIgeT0iMTMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTIwIiB5PSIxMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMzAiIHk9IjEzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE2MCIgeT0iMTMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTgwIiB5PSIxMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMDAiIHk9IjEzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIxMCIgeT0iMTMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjIwIiB5PSIxMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMzAiIHk9IjEzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI1MCIgeT0iMTMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSIxMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyOTAiIHk9IjEzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMxMCIgeT0iMTMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzMwIiB5PSIxMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNDAiIHk9IjEzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM1MCIgeT0iMTMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzYwIiB5PSIxMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMCIgeT0iMTQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAiIHk9IjE0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjQwIiB5PSIxNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI1MCIgeT0iMTQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNjAiIHk9IjE0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjgwIiB5PSIxNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMDAiIHk9IjE0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEzMCIgeT0iMTQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTUwIiB5PSIxNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNzAiIHk9IjE0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE4MCIgeT0iMTQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAwIiB5PSIxNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMjAiIHk9IjE0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI0MCIgeT0iMTQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjcwIiB5PSIxNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyODAiIHk9IjE0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwMCIgeT0iMTQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzEwIiB5PSIxNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNTAiIHk9IjE0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM2MCIgeT0iMTQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMCIgeT0iMTUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAiIHk9IjE1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIwIiB5PSIxNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMCIgeT0iMTUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNDAiIHk9IjE1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjcwIiB5PSIxNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI5MCIgeT0iMTUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAwIiB5PSIxNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMTAiIHk9IjE1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEyMCIgeT0iMTUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTMwIiB5PSIxNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMTAiIHk9IjE1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIyMCIgeT0iMTUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjMwIiB5PSIxNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNDAiIHk9IjE1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI2MCIgeT0iMTUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzMwIiB5PSIxNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNTAiIHk9IjE1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM2MCIgeT0iMTUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMCIgeT0iMTYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAiIHk9IjE2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjQwIiB5PSIxNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI2MCIgeT0iMTYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAwIiB5PSIxNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMjAiIHk9IjE2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEzMCIgeT0iMTYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTQwIiB5PSIxNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMjAiIHk9IjE2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI0MCIgeT0iMTYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjUwIiB5PSIxNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNjAiIHk9IjE2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI3MCIgeT0iMTYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSIxNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMDAiIHk9IjE2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMyMCIgeT0iMTYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzQwIiB5PSIxNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNTAiIHk9IjE2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjAiIHk9IjE3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjUwIiB5PSIxNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMDAiIHk9IjE3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjExMCIgeT0iMTcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTcwIiB5PSIxNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxODAiIHk9IjE3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE5MCIgeT0iMTcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAwIiB5PSIxNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMzAiIHk9IjE3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI1MCIgeT0iMTcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjYwIiB5PSIxNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyODAiIHk9IjE3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI5MCIgeT0iMTcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzQwIiB5PSIxNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNTAiIHk9IjE3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjAiIHk9IjE4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEwIiB5PSIxODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMCIgeT0iMTgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAiIHk9IjE4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjUwIiB5PSIxODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI2MCIgeT0iMTgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNzAiIHk9IjE4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjkwIiB5PSIxODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMjAiIHk9IjE4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE2MCIgeT0iMTgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTcwIiB5PSIxODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxODAiIHk9IjE4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIwMCIgeT0iMTgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjcwIiB5PSIxODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyODAiIHk9IjE4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI5MCIgeT0iMTgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzQwIiB5PSIxODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNTAiIHk9IjE4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM2MCIgeT0iMTgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMCIgeT0iMTkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAiIHk9IjE5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIwIiB5PSIxOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI0MCIgeT0iMTkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNTAiIHk9IjE5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjcwIiB5PSIxOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI5MCIgeT0iMTkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTIwIiB5PSIxOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNjAiIHk9IjE5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE5MCIgeT0iMTkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjIwIiB5PSIxOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNDAiIHk9IjE5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI2MCIgeT0iMTkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSIxOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyOTAiIHk9IjE5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMxMCIgeT0iMTkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzIwIiB5PSIxOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNTAiIHk9IjE5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM2MCIgeT0iMTkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAiIHk9IjIwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjQwIiB5PSIyMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI1MCIgeT0iMjAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNjAiIHk9IjIwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjcwIiB5PSIyMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI4MCIgeT0iMjAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTEwIiB5PSIyMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMjAiIHk9IjIwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEzMCIgeT0iMjAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjIwIiB5PSIyMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMzAiIHk9IjIwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI1MCIgeT0iMjAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjYwIiB5PSIyMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyODAiIHk9IjIwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI5MCIgeT0iMjAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAwIiB5PSIyMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMjAiIHk9IjIwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMzMCIgeT0iMjAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzQwIiB5PSIyMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNTAiIHk9IjIwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM2MCIgeT0iMjAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAiIHk9IjIxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjQwIiB5PSIyMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI1MCIgeT0iMjEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNzAiIHk9IjIxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjExMCIgeT0iMjEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTIwIiB5PSIyMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMzAiIHk9IjIxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE0MCIgeT0iMjEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjMwIiB5PSIyMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNTAiIHk9IjIxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI4MCIgeT0iMjEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjkwIiB5PSIyMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMTAiIHk9IjIxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMzMCIgeT0iMjEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzQwIiB5PSIyMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNTAiIHk9IjIxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjAiIHk9IjIyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEwIiB5PSIyMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI2MCIgeT0iMjIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNzAiIHk9IjIyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjgwIiB5PSIyMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMjAiIHk9IjIyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEzMCIgeT0iMjIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTUwIiB5PSIyMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNjAiIHk9IjIyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE3MCIgeT0iMjIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAwIiB5PSIyMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMTAiIHk9IjIyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI3MCIgeT0iMjIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSIyMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMDAiIHk9IjIyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMzMCIgeT0iMjIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzQwIiB5PSIyMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNjAiIHk9IjIyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEwIiB5PSIyMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMCIgeT0iMjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNzAiIHk9IjIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjkwIiB5PSIyMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMDAiIHk9IjIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEyMCIgeT0iMjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTMwIiB5PSIyMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNDAiIHk9IjIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE1MCIgeT0iMjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAwIiB5PSIyMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMTAiIHk9IjIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIyMCIgeT0iMjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjMwIiB5PSIyMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNjAiIHk9IjIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI3MCIgeT0iMjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSIyMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMDAiIHk9IjIzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMzMCIgeT0iMjMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMCIgeT0iMjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAiIHk9IjI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwIiB5PSIyNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI1MCIgeT0iMjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNjAiIHk9IjI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjcwIiB5PSIyNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI4MCIgeT0iMjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAwIiB5PSIyNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMTAiIHk9IjI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE0MCIgeT0iMjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTcwIiB5PSIyNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxOTAiIHk9IjI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIxMCIgeT0iMjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjIwIiB5PSIyNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMzAiIHk9IjI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI0MCIgeT0iMjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjUwIiB5PSIyNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNjAiIHk9IjI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI5MCIgeT0iMjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAwIiB5PSIyNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMjAiIHk9IjI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMzMCIgeT0iMjQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzQwIiB5PSIyNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNTAiIHk9IjI0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjAiIHk9IjI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIwIiB5PSIyNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI0MCIgeT0iMjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iODAiIHk9IjI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEwMCIgeT0iMjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTEwIiB5PSIyNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMzAiIHk9IjI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE0MCIgeT0iMjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTUwIiB5PSIyNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxODAiIHk9IjI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIwMCIgeT0iMjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjEwIiB5PSIyNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMzAiIHk9IjI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI1MCIgeT0iMjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSIyNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMDAiIHk9IjI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMxMCIgeT0iMjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzMwIiB5PSIyNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNDAiIHk9IjI1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM1MCIgeT0iMjUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMCIgeT0iMjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNDAiIHk9IjI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjYwIiB5PSIyNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI3MCIgeT0iMjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iOTAiIHk9IjI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEzMCIgeT0iMjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTUwIiB5PSIyNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNjAiIHk9IjI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE3MCIgeT0iMjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTgwIiB5PSIyNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMDAiIHk9IjI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIxMCIgeT0iMjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjYwIiB5PSIyNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNzAiIHk9IjI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwMCIgeT0iMjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzEwIiB5PSIyNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMzAiIHk9IjI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM1MCIgeT0iMjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzYwIiB5PSIyNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIwIiB5PSIyNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMCIgeT0iMjcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iODAiIHk9IjI3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEwMCIgeT0iMjcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTEwIiB5PSIyNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMjAiIHk9IjI3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE0MCIgeT0iMjcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTUwIiB5PSIyNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxOTAiIHk9IjI3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIwMCIgeT0iMjcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjEwIiB5PSIyNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMjAiIHk9IjI3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI0MCIgeT0iMjcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjcwIiB5PSIyNzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMDAiIHk9IjI3MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMyMCIgeT0iMjcwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMCIgeT0iMjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAiIHk9IjI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjYwIiB5PSIyODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMTAiIHk9IjI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEyMCIgeT0iMjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTQwIiB5PSIyODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNTAiIHk9IjI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE3MCIgeT0iMjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjQwIiB5PSIyODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNTAiIHk9IjI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI2MCIgeT0iMjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSIyODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyOTAiIHk9IjI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwMCIgeT0iMjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzEwIiB5PSIyODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMjAiIHk9IjI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMzMCIgeT0iMjgwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzQwIiB5PSIyODAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNjAiIHk9IjI4MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjgwIiB5PSIyOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMTAiIHk9IjI5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEzMCIgeT0iMjkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTYwIiB5PSIyOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNzAiIHk9IjI5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE4MCIgeT0iMjkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTkwIiB5PSIyOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMTAiIHk9IjI5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIyMCIgeT0iMjkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjMwIiB5PSIyOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyODAiIHk9IjI5MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMyMCIgeT0iMjkwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzQwIiB5PSIyOTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIwIiB5PSIzMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMCIgeT0iMzAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAiIHk9IjMwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwIiB5PSIzMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI0MCIgeT0iMzAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNTAiIHk9IjMwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjYwIiB5PSIzMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI5MCIgeT0iMzAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTEwIiB5PSIzMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMzAiIHk9IjMwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE1MCIgeT0iMzAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTYwIiB5PSIzMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNDAiIHk9IjMwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI4MCIgeT0iMzAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAwIiB5PSIzMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMjAiIHk9IjMwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM0MCIgeT0iMzAwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzUwIiB5PSIzMDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNjAiIHk9IjMwMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjAiIHk9IjMxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjYwIiB5PSIzMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI4MCIgeT0iMzEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTIwIiB5PSIzMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMzAiIHk9IjMxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE0MCIgeT0iMzEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTgwIiB5PSIzMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMTAiIHk9IjMxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIyMCIgeT0iMzEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjQwIiB5PSIzMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNjAiIHk9IjMxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI3MCIgeT0iMzEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSIzMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMjAiIHk9IjMxMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMzMCIgeT0iMzEwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzYwIiB5PSIzMTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIwIiB5PSIzMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMCIgeT0iMzIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAiIHk9IjMyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjQwIiB5PSIzMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI2MCIgeT0iMzIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iODAiIHk9IjMyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjkwIiB5PSIzMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMDAiIHk9IjMyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEzMCIgeT0iMzIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTUwIiB5PSIzMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNjAiIHk9IjMyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE5MCIgeT0iMzIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjEwIiB5PSIzMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMjAiIHk9IjMyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIzMCIgeT0iMzIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjQwIiB5PSIzMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNTAiIHk9IjMyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI3MCIgeT0iMzIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjgwIiB5PSIzMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyOTAiIHk9IjMyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwMCIgeT0iMzIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzEwIiB5PSIzMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMjAiIHk9IjMyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMzMCIgeT0iMzIwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzQwIiB5PSIzMjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNjAiIHk9IjMyMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjAiIHk9IjMzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIwIiB5PSIzMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMCIgeT0iMzMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNDAiIHk9IjMzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjYwIiB5PSIzMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI4MCIgeT0iMzMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTQwIiB5PSIzMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNTAiIHk9IjMzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE2MCIgeT0iMzMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTcwIiB5PSIzMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxODAiIHk9IjMzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE5MCIgeT0iMzMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAwIiB5PSIzMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMzAiIHk9IjMzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI5MCIgeT0iMzMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzAwIiB5PSIzMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMTAiIHk9IjMzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMyMCIgeT0iMzMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzMwIiB5PSIzMzAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNTAiIHk9IjMzMCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM2MCIgeT0iMzMwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMCIgeT0iMzQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjAiIHk9IjM0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwIiB5PSIzNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI0MCIgeT0iMzQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNjAiIHk9IjM0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjgwIiB5PSIzNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI5MCIgeT0iMzQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAwIiB5PSIzNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMjAiIHk9IjM0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE0MCIgeT0iMzQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTUwIiB5PSIzNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxODAiIHk9IjM0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIwMCIgeT0iMzQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjEwIiB5PSIzNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNDAiIHk9IjM0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI1MCIgeT0iMzQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjcwIiB5PSIzNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMTAiIHk9IjM0MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM1MCIgeT0iMzQwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzYwIiB5PSIzNDAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIwIiB5PSIzNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI2MCIgeT0iMzUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iOTAiIHk9IjM1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjEyMCIgeT0iMzUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTMwIiB5PSIzNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxNTAiIHk9IjM1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE2MCIgeT0iMzUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjEwIiB5PSIzNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMjAiIHk9IjM1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIzMCIgeT0iMzUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjcwIiB5PSIzNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyODAiIHk9IjM1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMwMCIgeT0iMzUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzEwIiB5PSIzNTAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMjAiIHk9IjM1MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM2MCIgeT0iMzUwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMCIgeT0iMzYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTAiIHk9IjM2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjIwIiB5PSIzNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMCIgeT0iMzYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iNDAiIHk9IjM2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjUwIiB5PSIzNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSI2MCIgeT0iMzYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iODAiIHk9IjM2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjExMCIgeT0iMzYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTIwIiB5PSIzNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIxMzAiIHk9IjM2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjE1MCIgeT0iMzYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMTcwIiB5PSIzNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyMDAiIHk9IjM2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjI0MCIgeT0iMzYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMjUwIiB5PSIzNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIyNjAiIHk9IjM2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjMxMCIgeT0iMzYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzIwIiB5PSIzNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzMzAiIHk9IjM2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPjxyZWN0IHg9IjM0MCIgeT0iMzYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIyIiBmaWxsPSIjMDkwOTBCIi8+PHJlY3QgeD0iMzUwIiB5PSIzNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjIiIGZpbGw9IiMwOTA5MEIiLz48cmVjdCB4PSIzNjAiIHk9IjM2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iIzA5MDkwQiIvPgogIDwvZz4KPC9zdmc+" alt="UPI donation QR code for @latens0x" class="w-full h-full object-contain">
+        </div>
+        <span class="font-mono text-mono-xs text-ink-subtle">Scan with GPay, PhonePe, Paytm, or BHIM</span>
+      </div>
+
+      <button type="button" id="copy-upi-modal-btn" class="w-full py-2.5 px-4 rounded-md bg-sky text-on-sky text-body-sm font-semibold hover:bg-sky-hover transition-colors">
+        Copy UPI ID
+      </button>
+
+      <a href="https://t.me/timepass37" target="_blank" rel="noopener noreferrer" class="font-mono text-mono-xs text-ink-muted hover:text-sky transition-colors">
+        Join t.me/timepass37
+      </a>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      // Install command tabs
+      var installCmd = document.getElementById('install-cmd');
+      var installTabs = document.querySelectorAll('[data-install-tab]');
+      var cmds = {
+        win: 'irm mirrorgram.vercel.app/w | iex',
+        unix: 'curl -sL mirrorgram.vercel.app/i | bash'
+      };
+      installTabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          var key = tab.getAttribute('data-install-tab');
+          installTabs.forEach(function (t) {
+            t.classList.remove('border-sky', 'text-ink');
+            t.classList.add('border-transparent', 'text-ink-muted');
+          });
+          tab.classList.add('border-sky', 'text-ink');
+          tab.classList.remove('border-transparent', 'text-ink-muted');
+          if (installCmd && cmds[key]) installCmd.textContent = cmds[key];
+        });
+      });
+
+      // Copy install command
+      var copyInstallBtn = document.getElementById('copy-install-btn');
+      if (copyInstallBtn && installCmd) {
+        copyInstallBtn.addEventListener('click', function () {
+          if (navigator.clipboard) navigator.clipboard.writeText(installCmd.textContent);
+          var span = copyInstallBtn.querySelector('span');
+          if (span) {
+            span.textContent = 'Copied';
+            setTimeout(function () { span.textContent = 'Copy'; }, 1600);
+          }
+        });
+      }
+
+      // Terminal scenario tabs
+      var termTabs = document.querySelectorAll('[data-term-tab]');
+      var termPanels = document.querySelectorAll('[data-term-panel]');
+      termTabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          var target = tab.getAttribute('data-term-tab');
+          termTabs.forEach(function (t) {
+            t.classList.remove('bg-surface-high', 'text-ink', 'border-b-2', 'border-sky');
+            t.classList.add('text-ink-muted');
+          });
+          tab.classList.add('bg-surface-high', 'text-ink', 'border-b-2', 'border-sky');
+          tab.classList.remove('text-ink-muted');
+          termPanels.forEach(function (p) {
+            if (p.getAttribute('data-term-panel') === target) {
+              p.classList.remove('hidden');
+            } else {
+              p.classList.add('hidden');
+            }
+          });
+        });
+      });
+
+      // FAQ Accordion
+      var faqToggles = document.querySelectorAll('[data-faq-toggle]');
+      faqToggles.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var item = btn.closest('[data-faq-item]');
+          var body = item.querySelector('[data-faq-body]');
+          var icon = item.querySelector('[data-faq-icon]');
+          var expanded = btn.getAttribute('aria-expanded') === 'true';
+          btn.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+          body.classList.toggle('hidden', expanded);
+          icon.textContent = expanded ? '+' : '−';
+          icon.classList.toggle('text-sky', !expanded);
+          icon.classList.toggle('text-ink-muted', expanded);
+        });
+      });
+
+      // Support Modal
+      var modal = document.getElementById('support-modal');
+      var closeModalBtn = document.getElementById('close-support-modal');
+      var copyUpiBtn = document.getElementById('copy-upi-modal-btn');
+      document.querySelectorAll('[data-open-support]').forEach(function (el) {
+        el.addEventListener('click', function () { if (modal) modal.classList.remove('hidden'); });
+      });
+      if (closeModalBtn && modal) {
+        closeModalBtn.addEventListener('click', function () { modal.classList.add('hidden'); });
+        modal.addEventListener('click', function (e) { if (e.target === modal) modal.classList.add('hidden'); });
+      }
+      if (copyUpiBtn) {
+        copyUpiBtn.addEventListener('click', function () {
+          if (navigator.clipboard) navigator.clipboard.writeText('sohailbhoraniya98-3@okicici');
+          copyUpiBtn.textContent = 'Copied!';
+          setTimeout(function () { copyUpiBtn.textContent = 'Copy UPI ID'; }, 1600);
+        });
+      }
+    })();
+  </script>
+
+
+</body></html>

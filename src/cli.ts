@@ -7,16 +7,23 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import packageJson from '../package.json' with { type: 'json' };
+import { registerAiCommands } from './commands/ai/index.ts';
 import { registerAuditCommands } from './commands/audit/index.ts';
 import { registerAuthCommands } from './commands/auth/index.ts';
+import { registerAwayCommands } from './commands/away/index.ts';
 import { registerBackupCommands } from './commands/backup/index.ts';
 import { registerBroadcastCommands } from './commands/broadcast/index.ts';
 import { registerCatalogCommands } from './commands/catalog/index.ts';
 import { registerChannelCommands } from './commands/channel/index.ts';
+import { registerCleanCommands } from './commands/clean/index.ts';
 import { registerDownloadCommands } from './commands/download/index.ts';
 import { registerExportCommands } from './commands/export/index.ts';
 import { registerGroupCommands } from './commands/group/index.ts';
+import { registerInboxCommands } from './commands/inbox/index.ts';
+import { registerLaunchCommands } from './commands/launch/index.ts';
+import { registerMcpCommands } from './commands/mcp/index.ts';
 import { registerRebrandCommands } from './commands/rebrand/index.ts';
+import { registerScheduleCommands } from './commands/schedule/index.ts';
 import { registerWatchCommands } from './commands/watch/index.ts';
 import { loadMirrorGramConfig } from './core/config.ts';
 import { closeCoreStorage, initializeCoreStorage } from './core/db.ts';
@@ -54,10 +61,19 @@ export const ALL_DOMAINS: readonly CommandDomain[] = [
   { name: 'watch', description: 'Watch source channels and mirror incoming posts live in real time', implemented: true },
   { name: 'group', description: 'Manage reusable recipient contact groups from DM dialogs & usernames', implemented: true },
   { name: 'broadcast', description: 'Send paced, spintax-personalized DM campaigns with PEER_FLOOD guardrails', implemented: true },
+  { name: 'inbox', description: 'Triage unread dialogs, bulk mark read, and mute/unmute inactive chats', implemented: true },
+  { name: 'clean', description: 'Safely delete self-authored messages, service notices, and dead-account DMs', implemented: true },
+  { name: 'schedule', description: 'Queue native server-side scheduled messages and quick Saved Messages notes', implemented: true },
+  { name: 'away', description: 'Run a cooldown-protected auto-responder for incoming private DMs', implemented: true },
+  { name: 'ai', description: 'BYOK AI setup, voice transcription, unread digests, archive indexing & cited Q&A', implemented: true },
+  { name: 'mcp', description: 'Run local stdio JSON-RPC 2.0 MCP server for Claude Desktop, Cursor & Codex', implemented: true },
+  { name: 'launch', description: 'Run preflight rule, slowmode, permission & mod-bot checks on a group', implemented: true },
   { name: 'audit', description: 'Verify SQLite DB integrity, snapshots, and redacted logs', implemented: true },
 ];
 
-const INTERACTIVE_DOMAINS: readonly CommandDomain[] = ALL_DOMAINS;
+const INTERACTIVE_DOMAINS: readonly CommandDomain[] = ALL_DOMAINS.filter(
+  (d) => d.name !== 'mcp'
+);
 
 function readPackageVersion(): string {
   if (typeof packageJson?.version === 'string' && packageJson.version.trim()) {
@@ -208,18 +224,18 @@ function startCliPreviewServer(version: string, port: number, host: string): voi
 <body>
   <main>
     <h1>MirrorGram CLI v${escapeHtml(version)}</h1>
-    <p class="sub">All 11 CLI domains ready — auth vault, channels, adaptive backup + Forum Topics, parallel swarm downloader, catalogs, rebrand, universal exporter, live watch daemon, contact groups, DM broadcaster, audit &amp; self-updater.</p>
+    <p class="sub">All 18 CLI domains ready — auth vault, channels, adaptive backup + Forum Topics, parallel swarm downloader, catalogs, rebrand, universal exporter, live watch daemon, contact groups, DM broadcaster, inbox triage, chat hygiene, native scheduler + note, away responder, BYOK AI workflows, stdio MCP server, group launch check, audit &amp; self-updater.</p>
     <div class="box">
       <div><span class="prompt">$</span> mirrorgram auth login | status | logout | vault</div>
       <div><span class="prompt">$</span> mirrorgram channel list | import | create | permissions | repair</div>
       <div><span class="prompt">$</span> mirrorgram backup run [--topic &lt;id&gt;] | sync | audit</div>
-      <div><span class="prompt">$</span> mirrorgram watch [-s &lt;src&gt; -d &lt;dest&gt;] [--topic &lt;id&gt;] [--rebrand]</div>
+      <div><span class="prompt">$</span> mirrorgram watch [-s &lt;src&gt; -d &lt;dest&gt;] [--ai-filter &quot;...&quot;] [--translate es] [--rebrand]</div>
       <div><span class="prompt">$</span> mirrorgram download [-s &lt;channel&gt; | -u &lt;t.me_link&gt;] [--types video,doc] [--threads 4]</div>
-      <div><span class="prompt">$</span> mirrorgram group create | add [--from-dialogs] | list | show | remove</div>
-      <div><span class="prompt">$</span> mirrorgram broadcast run [-g &lt;groups&gt; | --all-chats] -m &quot;{Hi|Hey} {first_name}!&quot; | history</div>
-      <div><span class="prompt">$</span> mirrorgram export [-s &lt;channel&gt;] [--format json|ndjson|md|html] [--with-media] [--members]</div>
-      <div><span class="prompt">$</span> mirrorgram catalog pdf | list-channel</div>
-      <div><span class="prompt">$</span> mirrorgram rebrand config | toggle | preview</div>
+      <div><span class="prompt">$</span> mirrorgram ai setup | transcribe | digest | index | ask &quot;...&quot;</div>
+      <div><span class="prompt">$</span> mirrorgram launch check -c &lt;group&gt; &nbsp;|&nbsp; mirrorgram mcp [--allow-send]</div>
+      <div><span class="prompt">$</span> mirrorgram group create | add [--from-dialogs] | broadcast run [-g &lt;groups&gt;]</div>
+      <div><span class="prompt">$</span> mirrorgram inbox unread | clean my-messages | schedule add | away -m &quot;...&quot;</div>
+      <div><span class="prompt">$</span> mirrorgram export [-s &lt;channel&gt;] [--format json|ndjson|md|html] [--with-media]</div>
       <div><span class="prompt">$</span> mirrorgram audit db | logs &nbsp;&nbsp;|&nbsp;&nbsp; mirrorgram -U / update --check</div>
     </div>
     <table>${domainRows}</table>
@@ -304,7 +320,7 @@ export function createCliProgram(argv: string[] = process.argv): Command {
     .option('--json', 'Emit structured JSON to stdout and route logs/progress to stderr')
     .option('-y, --yes', 'Skip interactive confirmation prompts (for scripts/cron)')
     .option('--no-color', 'Disable ANSI colors (auto-disabled when stdout is not a TTY)')
-    .option('-c, --config <path>', 'Path to a mirrorgram.conf configuration file')
+    .option('--config <path>', 'Path to a mirrorgram.conf configuration file')
     .option('--ignore-config', 'Ignore local and global MirrorGram config files')
     .addHelpText('beforeAll', `\n${formatBanner(version, useColor)}\n`)
     .addHelpText(
@@ -319,7 +335,7 @@ export function createCliProgram(argv: string[] = process.argv): Command {
       cmd.outputHelp();
     });
 
-  // All 11 core domains wired and ready
+  // All 18 core domains (+ top-level note shortcut) wired and ready
   registerAuthCommands(program);
   registerChannelCommands(program);
   registerBackupCommands(program);
@@ -330,6 +346,13 @@ export function createCliProgram(argv: string[] = process.argv): Command {
   registerWatchCommands(program);
   registerGroupCommands(program);
   registerBroadcastCommands(program);
+  registerInboxCommands(program);
+  registerCleanCommands(program);
+  registerScheduleCommands(program);
+  registerAwayCommands(program);
+  registerAiCommands(program);
+  registerMcpCommands(program);
+  registerLaunchCommands(program);
   registerAuditCommands(program);
 
   // In-place self-updater command (`mirrorgram update [--check] [--force]`)
@@ -531,6 +554,85 @@ async function runInteractiveLauncher(version: string): Promise<void> {
       });
       if (p.isCancel(sub) || sub === '__back__') continue;
       subArgs = ['broadcast', String(sub)];
+    } else if (selectedDomain === 'inbox') {
+      const sub = await p.select({
+        message: 'Choose an inbox command:',
+        options: [
+          { value: 'unread:--interactive', label: 'unread (interactive)', hint: 'Triage unread chats, reply, or mark read' },
+          { value: 'unread', label: 'unread', hint: 'List all unread dialogs cleanly' },
+          { value: 'read', label: 'read', hint: 'Bulk mark channels, bots, groups, or DMs as read' },
+          { value: 'mute', label: 'mute', hint: 'Mute/unmute inactive or specific chats' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      const [subName, subFlag] = String(sub).split(':');
+      subArgs = subFlag ? ['inbox', subName, subFlag] : ['inbox', subName];
+    } else if (selectedDomain === 'clean') {
+      const sub = await p.select({
+        message: 'Choose a clean command:',
+        options: [
+          { value: 'my-messages', label: 'my-messages', hint: 'Delete your own messages before a date or matching regex' },
+          { value: 'service', label: 'service', hint: 'Remove join/leave/pin service notices in a group/channel' },
+          { value: 'deleted-accounts', label: 'deleted-accounts', hint: 'Purge dead DMs with deleted Telegram accounts' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = ['clean', String(sub)];
+    } else if (selectedDomain === 'schedule') {
+      const sub = await p.select({
+        message: 'Choose a schedule command:',
+        options: [
+          { value: 'add', label: 'add', hint: 'Schedule a server-side message or file (--at +2h)' },
+          { value: 'list', label: 'list', hint: 'Inspect pending scheduled messages' },
+          { value: 'remove', label: 'remove', hint: 'Cancel scheduled message IDs' },
+          { value: 'note', label: 'note', hint: 'Push a quick note straight to Saved Messages (me)' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = ['schedule', String(sub)];
+    } else if (selectedDomain === 'away') {
+      const sub = await p.select({
+        message: 'Choose an away mode:',
+        options: [
+          { value: 'start', label: 'away start', hint: 'Start cooldown-protected incoming DM auto-responder' },
+          { value: 'dry-run', label: 'away --dry-run', hint: 'Validate away message, cooldown & filters safely' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      subArgs = sub === 'dry-run' ? ['away', 'start', '--dry-run'] : ['away', 'start'];
+    } else if (selectedDomain === 'ai') {
+      const sub = await p.select({
+        message: 'Choose an AI command:',
+        options: [
+          { value: 'setup', label: 'setup', hint: 'Configure BYOK LLM & Speech-to-Text provider' },
+          { value: 'setup:--status', label: 'setup --status', hint: 'Inspect configured AI models & archive stats' },
+          { value: 'digest', label: 'digest', hint: 'Summarize unread dialogs or a channel (--since 24h)' },
+          { value: 'transcribe', label: 'transcribe', hint: 'Transcribe voice/audio notes (Whisper / local CLI)' },
+          { value: 'index', label: 'index', hint: 'Index channel messages into local FTS5 archive' },
+          { value: 'ask', label: 'ask', hint: 'Ask questions across indexed archive with citations' },
+          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
+        ],
+      });
+      if (p.isCancel(sub) || sub === '__back__') continue;
+      if (sub === 'ask') {
+        const q = await p.text({ message: 'Enter your archive question:' });
+        if (p.isCancel(q) || !String(q || '').trim()) continue;
+        subArgs = ['ai', 'ask', String(q).trim()];
+      } else {
+        const [subName, subFlag] = String(sub).split(':');
+        subArgs = subFlag ? ['ai', subName, subFlag] : ['ai', subName];
+      }
+    } else if (selectedDomain === 'launch') {
+      const groupTarget = await p.text({
+        message: 'Enter group @username, t.me link, ID, or saved title to preflight-check (blank to pick saved):',
+      });
+      if (p.isCancel(groupTarget)) continue;
+      const trimmedTarget = String(groupTarget || '').trim();
+      subArgs = trimmedTarget ? ['launch', 'check', '-c', trimmedTarget] : ['launch', 'check'];
     } else if (selectedDomain === 'audit') {
       const sub = await p.select({
         message: 'Choose an audit command:',

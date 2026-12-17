@@ -26,7 +26,7 @@ const RAW_PHONE_RE = /(?<!\d)\+\d{7,15}(?!\d)/g;
  */
 export function sanitizeLogOutput(text: string): string {
   return redactText(String(text || ''))
-    .replace(/"(api_hash|session_string|password|token|secret)"\s*:\s*"[^"]*"/gi, '"$1":"<REDACTED>"')
+    .replace(/"(api_hash|api_key|apiKey|session_string|password|token|secret)"\s*:\s*"[^"]*"/gi, '"$1":"<REDACTED>"')
     .replace(RAW_PHONE_RE, (phone) => maskPhone(phone));
 }
 

@@ -278,6 +278,16 @@ export async function runBackupJob(params: {
   topicId?: number;
   filter?: CompiledMessageFilter;
   onDryRunReport?: (report: BackupDryRunReport) => void;
+  captionTransform?: (
+    caption: string,
+    msg: Api.Message,
+    hasMedia: boolean
+  ) => Promise<string> | string;
+  filenameTransform?: (
+    fileName: string,
+    caption: string,
+    msg: Api.Message
+  ) => Promise<string> | string;
 }): Promise<string> {
   const { sourceId, destId, signal, range, filter, topicId } = params;
   const hasActiveFilter = Boolean(filter?.isActive);
@@ -326,7 +336,12 @@ export async function runBackupJob(params: {
     throw new Error('No connected account can read the source channel.');
   }
 
-  const forceRelay = Boolean(params.relayOnly) || restrictedChannel || !forwarder;
+  const forceRelay =
+    Boolean(params.relayOnly) ||
+    restrictedChannel ||
+    !forwarder ||
+    Boolean(params.captionTransform) ||
+    Boolean(params.filenameTransform);
   const relayPossible = Boolean(downloader && uploader);
   if (forceRelay && !relayPossible) {
     throw new Error(
@@ -674,7 +689,7 @@ export async function runBackupJob(params: {
       const rules = getEffectiveRebrandRules();
       const rawText = msg.message || '';
       const hasDownloadableMedia = isDownloadableFileMedia(msg.media);
-      const caption = rules.enabled
+      let caption = rules.enabled
         ? applyRebrandCaption(
             rawText,
             rules,
@@ -682,7 +697,28 @@ export async function runBackupJob(params: {
             hasDownloadableMedia ? 1024 : 100_000
           )
         : rawText;
-      const preserveOriginalEntities = caption === rawText && Array.isArray(msg.entities) && msg.entities.length > 0;
+      if (params.captionTransform && caption.trim()) {
+        try {
+          caption = await params.captionTransform(caption, msg, hasDownloadableMedia);
+          if (rules.enabled) {
+            caption = applyRebrandCaption(
+              caption,
+              rules,
+              false,
+              hasDownloadableMedia ? 1024 : 100_000
+            );
+          }
+        } catch (tfErr) {
+          jobManager.log(
+            'warn',
+            `Caption transform failed on Msg #${msg.id} (keeping untranslated text): ${
+              tfErr instanceof Error ? tfErr.message : String(tfErr)
+            }`
+          );
+        }
+      }
+      const preserveOriginalEntities =
+        caption === rawText && Array.isArray(msg.entities) && msg.entities.length > 0;
 
       if (!hasDownloadableMedia) {
         if (!caption.trim()) {
@@ -817,7 +853,24 @@ export async function runBackupJob(params: {
         return;
       }
 
-      const fileName = getMessageFileName(msg);
+      const origFileName = getMessageFileName(msg);
+      let fileName = origFileName;
+      if (params.filenameTransform && msg.document instanceof Api.Document && !isVideoMessage(msg)) {
+        try {
+          const suggested = await params.filenameTransform(origFileName, caption || rawText, msg);
+          if (suggested && suggested.trim()) {
+            const origExt = path.extname(origFileName).replace(/^\./, '') || 'bin';
+            fileName = sanitizeTelegramFileName(suggested, `msg_${msg.id}`, origExt);
+          }
+        } catch (fnErr) {
+          jobManager.log(
+            'warn',
+            `Filename transform failed on Msg #${msg.id}: ${
+              fnErr instanceof Error ? fnErr.message : String(fnErr)
+            }`
+          );
+        }
+      }
       const workDir = path.join(jobTempDir, `${sourceId}_${msg.id}`);
       fs.mkdirSync(workDir, { recursive: true });
       const localPath = path.join(workDir, fileName);
@@ -932,6 +985,12 @@ export async function runBackupJob(params: {
             ? getEffectiveThumbPath(rules)
             : null;
         const mediaOpts = extractMediaUploadOptions(msg);
+        if (fileName !== origFileName && Array.isArray(mediaOpts.attributes)) {
+          mediaOpts.attributes = [
+            ...mediaOpts.attributes.filter((a) => !(a instanceof Api.DocumentAttributeFilename)),
+            new Api.DocumentAttributeFilename({ fileName }),
+          ];
+        }
 
         let uploaded = false;
         let ulAttempts = 0;
