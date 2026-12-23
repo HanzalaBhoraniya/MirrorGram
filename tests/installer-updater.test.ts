@@ -315,8 +315,14 @@ test('Production launch readiness: /i and /w rewrites, /releases fallback, bun:s
   // 1. Short installer rewrites in landing/vercel.json
   const vercelCfg = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, 'landing', 'vercel.json'), 'utf8')
-  ) as { cleanUrls?: boolean; rewrites?: Array<{ source: string; destination: string }> };
+  ) as {
+    cleanUrls?: boolean;
+    trailingSlash?: boolean;
+    rewrites?: Array<{ source: string; destination: string }>;
+    headers?: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+  };
   assert.equal(vercelCfg.cleanUrls, true);
+  assert.equal(vercelCfg.trailingSlash, false);
   assert.ok(
     vercelCfg.rewrites?.some((r) => r.source === '/i' && r.destination === '/install.sh'),
     'vercel.json must rewrite /i -> /install.sh'
@@ -325,8 +331,20 @@ test('Production launch readiness: /i and /w rewrites, /releases fallback, bun:s
     vercelCfg.rewrites?.some((r) => r.source === '/w' && r.destination === '/install.ps1'),
     'vercel.json must rewrite /w -> /install.ps1'
   );
+  for (const scriptPath of ['/install.ps1', '/install.sh', '/w', '/i']) {
+    const entry = vercelCfg.headers?.find((h) => h.source === scriptPath);
+    assert.ok(entry, `vercel.json must define headers for ${scriptPath}`);
+    assert.ok(
+      entry.headers.some((h) => h.key === 'Content-Type' && h.value === 'text/plain; charset=utf-8'),
+      `${scriptPath} must serve Content-Type: text/plain; charset=utf-8`
+    );
+    assert.ok(
+      entry.headers.some((h) => h.key === 'Cache-Control' && h.value === 'no-cache'),
+      `${scriptPath} must serve Cache-Control: no-cache`
+    );
+  }
 
-  // 2. /releases fallback in both installer scripts + short install commands in landing pages
+  // 2. /releases fallback in both installer scripts + https:// install commands in landing pages
   const shScript = fs.readFileSync(path.join(REPO_ROOT, 'landing', 'install.sh'), 'utf8');
   const ps1Script = fs.readFileSync(path.join(REPO_ROOT, 'landing', 'install.ps1'), 'utf8');
   assert.match(shScript, /releases\?per_page=/);
@@ -334,10 +352,12 @@ test('Production launch readiness: /i and /w rewrites, /releases fallback, bun:s
 
   const landingHtml = fs.readFileSync(path.join(REPO_ROOT, 'landing', 'index.html'), 'utf8');
   const docsHtml = fs.readFileSync(path.join(REPO_ROOT, 'landing', 'docs', 'index.html'), 'utf8');
-  assert.match(landingHtml, /irm mirrorgram\.vercel\.app\/w \| iex/);
-  assert.match(landingHtml, /curl -sL mirrorgram\.vercel\.app\/i \| bash/);
-  assert.match(docsHtml, /irm mirrorgram\.vercel\.app\/w \| iex/);
-  assert.match(docsHtml, /curl -sL mirrorgram\.vercel\.app\/i \| bash/);
+  assert.match(landingHtml, /irm https:\/\/mirrorgram\.vercel\.app\/w \| iex/);
+  assert.match(landingHtml, /curl -fsSL https:\/\/mirrorgram\.vercel\.app\/i \| bash/);
+  assert.match(landingHtml, /Inspect script \(\/install\.ps1\)/);
+  assert.match(docsHtml, /irm https:\/\/mirrorgram\.vercel\.app\/w \| iex/);
+  assert.match(docsHtml, /curl -fsSL https:\/\/mirrorgram\.vercel\.app\/i \| bash/);
+  assert.match(docsHtml, /Invoke-WebRequest https:\/\/mirrorgram\.vercel\.app\/install\.ps1 -OutFile install\.ps1/);
 
   // 3. bun:sqlite runtime detection in SQLite adapter + #!/usr/bin/env bun shebang & package.json bin
   const sqliteAdapterSrc = fs.readFileSync(path.join(REPO_ROOT, 'server', 'sqliteAdapter.ts'), 'utf8');

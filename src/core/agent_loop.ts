@@ -1,0 +1,627 @@
+import { redactText } from '../../server/paths.ts';
+import {
+  callAiChat,
+  type AiChatMessage,
+  type AiChatResponse,
+  type ResolvedAiConfig,
+} from './ai_client.ts';
+
+export const ALLOWED_READ_ONLY_TOOLS = [
+  'list_channels',
+  'search_channel_videos',
+  'inspect_range_preflight',
+  'inspect_folder',
+  'list_saved_accounts',
+] as const;
+
+export type ReadOnlyToolName = (typeof ALLOWED_READ_ONLY_TOOLS)[number];
+
+const READ_ONLY_TOOL_SET = new Set<string>(ALLOWED_READ_ONLY_TOOLS);
+
+export const ALLOWED_PLAN_ACTIONS = [
+  'download_range',
+  'backup_run',
+  'other_supported',
+] as const;
+
+export type PlanActionType = (typeof ALLOWED_PLAN_ACTIONS)[number];
+
+const PLAN_ACTION_SET = new Set<string>(ALLOWED_PLAN_ACTIONS);
+
+export interface CallToolDecision {
+  type: 'call_tool';
+  tool: ReadOnlyToolName;
+  args: Record<string, unknown>;
+  thought_summary: string;
+}
+
+export interface AskUserDecision {
+  type: 'ask_user';
+  question: string;
+  options: string[];
+  allow_custom: boolean;
+}
+
+export interface ConfirmPlanDecision {
+  type: 'confirm_plan';
+  summary: string;
+  equivalent_command: string;
+  action: PlanActionType;
+  params: Record<string, unknown>;
+  warnings: string[];
+}
+
+export interface AbortDecision {
+  type: 'abort';
+  reason: string;
+}
+
+export type AgentDecision =
+  | CallToolDecision
+  | AskUserDecision
+  | ConfirmPlanDecision
+  | AbortDecision;
+
+export type AgentReadOnlyTools = Record<
+  ReadOnlyToolName,
+  (args: Record<string, unknown>) => Promise<unknown>
+>;
+
+export interface SanitizedExecutionError {
+  code: string;
+  message: string;
+}
+
+export interface AgentLoopHistoryEntry {
+  step: number;
+  decision: AgentDecision;
+  toolResult?: unknown;
+  userReply?: string;
+  confirmed?: boolean;
+}
+
+export interface AgentLoopResult {
+  status: 'confirmed' | 'dry_run_plan' | 'aborted' | 'cancelled' | 'max_turns' | 'error';
+  plan?: ConfirmPlanDecision;
+  reason?: string;
+  turnsUsed: number;
+  toolCallsMade: number;
+  messages: AiChatMessage[];
+  history: AgentLoopHistoryEntry[];
+}
+
+export const DEFAULT_MAX_AGENT_TURNS = 6;
+export const DEFAULT_MAX_CONSECUTIVE_TOOLS = 3;
+
+export function buildAgentSystemPrompt(): string {
+  return [
+    'You are MirrorGram Smart Employee — a careful, honest Telegram operations assistant.',
+    'STRICT RULES:',
+    '1. NEVER invent channel IDs, message IDs, file counts, filenames, disk sizes, or account names.',
+    '2. ALWAYS inspect real state first using ONLY the read-only tools provided.',
+    '3. NEVER output shell commands for arbitrary execution. Only reference MirrorGram CLI equivalents in confirm_plan.equivalent_command.',
+    '4. NEVER ask for, repeat, or expose API hashes, StringSessions, login codes, passwords, or AI keys.',
+    '5. If anything is missing, ambiguous (multiple matching channels/videos), reversed (start > end), risky (low disk space, missing/unwritable folder), or unexpected (PDFs/non-videos mixed with videos), ask ONE concise, focused counter-question via ask_user.',
+    '6. Keep your output compact and STRICTLY valid JSON matching ONE of these 4 exact shapes (no prose outside JSON):',
+    '   a) {"type":"call_tool","tool":"list_channels"|"search_channel_videos"|"inspect_range_preflight"|"inspect_folder"|"list_saved_accounts","args":{...},"thought_summary":"short reason"}',
+    '   b) {"type":"ask_user","question":"one clear question","options":["choice 1","choice 2"],"allow_custom":true}',
+    '   c) {"type":"confirm_plan","summary":"concise plan","equivalent_command":"mirrorgram ...","action":"download_range"|"backup_run"|"other_supported","params":{...},"warnings":["..."]}',
+    '   d) {"type":"abort","reason":"why task cannot proceed or was cancelled"}',
+    'AVAILABLE READ-ONLY TOOLS:',
+    '- list_channels: args {"query"?: string, "role"?: "source"|"dest"}',
+    '- search_channel_videos: args {"channel": string, "keyword"?: string, "limit"?: number}',
+    '- inspect_range_preflight: args {"channel": string, "from"?: string|number, "to"?: string|number, "dir"?: string, "videos_only"?: boolean}',
+    '- inspect_folder: args {"dir": string}',
+    '- list_saved_accounts: args {}',
+    'When emitting confirm_plan with action="download_range", include params: { channel, from, to, dir, types, threads, accounts } (omit unused keys).',
+    'When emitting confirm_plan with action="backup_run", include params: { source, dest, range, relay_only, rebrand, sync_list } (omit unused keys).',
+  ].join('\n');
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validates that a parsed JSON value strictly conforms to the AgentDecision union schema.
+ * Rejects unknown types, non-read-only/unknown tool names, and missing required fields.
+ */
+export function validateAgentDecision(raw: unknown): AgentDecision {
+  if (!isPlainObject(raw)) {
+    throw new Error('Agent decision must be a JSON object.');
+  }
+  const type = raw.type;
+  if (typeof type !== 'string') {
+    throw new Error('Agent decision missing string field "type".');
+  }
+
+  if (type === 'call_tool') {
+    const tool = raw.tool;
+    if (typeof tool !== 'string' || !READ_ONLY_TOOL_SET.has(tool)) {
+      throw new Error(
+        `Agent attempted disallowed or unknown tool "${String(tool)}". Allowed read-only tools: ${ALLOWED_READ_ONLY_TOOLS.join(', ')}.`
+      );
+    }
+    const args = raw.args === undefined ? {} : raw.args;
+    if (!isPlainObject(args)) {
+      throw new Error('call_tool "args" must be a JSON object.');
+    }
+    const thoughtSummary =
+      typeof raw.thought_summary === 'string' && raw.thought_summary.trim()
+        ? raw.thought_summary.trim().slice(0, 200)
+        : `Inspecting via ${tool}`;
+    return {
+      type: 'call_tool',
+      tool: tool as ReadOnlyToolName,
+      args,
+      thought_summary: thoughtSummary,
+    };
+  }
+
+  if (type === 'ask_user') {
+    const question = typeof raw.question === 'string' ? raw.question.trim() : '';
+    if (!question) {
+      throw new Error('ask_user requires a non-empty "question" string.');
+    }
+    const rawOptions = Array.isArray(raw.options) ? raw.options : [];
+    const options = rawOptions
+      .filter((opt): opt is string => typeof opt === 'string' && opt.trim().length > 0)
+      .map((opt) => opt.trim())
+      .slice(0, 8);
+    if (options.length === 0 && raw.allow_custom !== true) {
+      throw new Error('ask_user must provide at least one option or allow_custom: true.');
+    }
+    return {
+      type: 'ask_user',
+      question,
+      options,
+      allow_custom: raw.allow_custom !== false,
+    };
+  }
+
+  if (type === 'confirm_plan') {
+    const summary = typeof raw.summary === 'string' ? raw.summary.trim() : '';
+    if (!summary) {
+      throw new Error('confirm_plan requires a non-empty "summary" string.');
+    }
+    const equivalentCommand =
+      typeof raw.equivalent_command === 'string' && raw.equivalent_command.trim()
+        ? raw.equivalent_command.trim()
+        : 'mirrorgram download --pick';
+    const action = raw.action;
+    if (typeof action !== 'string' || !PLAN_ACTION_SET.has(action)) {
+      throw new Error(
+        `confirm_plan invalid action "${String(action)}". Allowed: ${ALLOWED_PLAN_ACTIONS.join(', ')}.`
+      );
+    }
+    const params = raw.params === undefined ? {} : raw.params;
+    if (!isPlainObject(params)) {
+      throw new Error('confirm_plan "params" must be a JSON object.');
+    }
+    const warnings = Array.isArray(raw.warnings)
+      ? raw.warnings
+          .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+          .map((w) => redactText(w.trim()))
+      : [];
+    return {
+      type: 'confirm_plan',
+      summary: redactText(summary),
+      equivalent_command: redactText(equivalentCommand),
+      action: action as PlanActionType,
+      params,
+      warnings,
+    };
+  }
+
+  if (type === 'abort') {
+    const reason =
+      typeof raw.reason === 'string' && raw.reason.trim()
+        ? raw.reason.trim()
+        : 'Task aborted.';
+    return {
+      type: 'abort',
+      reason: redactText(reason),
+    };
+  }
+
+  throw new Error(`Unsupported agent decision type "${type}".`);
+}
+
+export function parseAgentDecisionText(text: string): AgentDecision {
+  const cleaned = String(text || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (err) {
+    throw new Error(
+      `AI returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  return validateAgentDecision(parsed);
+}
+
+const KNOWN_ERROR_CODE_RE =
+  /\b(CHANNEL_PRIVATE|FILE_REFERENCE_INVALID|FILE_REFERENCE_EXPIRED|FloodWaitError|FLOOD_WAIT_\d+|PEER_ID_INVALID|AUTH_KEY_UNREGISTERED|CHAT_ADMIN_REQUIRED|CHAT_WRITE_FORBIDDEN|USER_BANNED_IN_CHANNEL|EACCES|ENOSPC|EPERM|ENOENT|EROFS)\b/i;
+
+/**
+ * Extracts a safe, sanitized error code and message for passing to the LLM during recovery.
+ * Strips API hashes, StringSessions, Bearer tokens, and registered AI keys.
+ */
+export function sanitizeErrorForLlm(err: unknown): SanitizedExecutionError {
+  const rawMessage = err instanceof Error ? err.message : String(err ?? 'Unknown error');
+  const rawErrorObj = err as { errorMessage?: string; code?: string | number; seconds?: number; name?: string };
+  const candidateSources = [
+    rawErrorObj?.errorMessage || '',
+    typeof rawErrorObj?.code === 'string' ? rawErrorObj.code : '',
+    rawErrorObj?.name || '',
+    rawMessage,
+  ].filter(Boolean);
+
+  let code = 'UNKNOWN_ERROR';
+  for (const src of candidateSources) {
+    const m = src.match(KNOWN_ERROR_CODE_RE);
+    if (m) {
+      const token = m[1];
+      if (/^FLOOD_WAIT_/i.test(token) || /^FloodWaitError$/i.test(token)) {
+        code = 'FloodWaitError';
+      } else if (/^E(ACCES|NOSPC|PERM|NOENT|ROFS)$/i.test(token)) {
+        code = token.toUpperCase();
+      } else {
+        code = token.toUpperCase();
+      }
+      break;
+    }
+  }
+
+  let extra = '';
+  if (code === 'FloodWaitError' && typeof rawErrorObj?.seconds === 'number' && rawErrorObj.seconds > 0) {
+    extra = ` (wait ${Math.ceil(rawErrorObj.seconds)}s)`;
+  }
+
+  const redacted = redactText(rawMessage).replace(/\s+/g, ' ').trim().slice(0, 320);
+  return {
+    code,
+    message: `${redacted}${extra}`.trim(),
+  };
+}
+
+function serializeToolResultForLlm(result: unknown): string {
+  const raw = JSON.stringify(result);
+  const redacted = redactText(raw || 'null');
+  // Keep payload compact so we respect free-tier/rate-limited token budgets
+  if (redacted.length > 6000) {
+    return `${redacted.slice(0, 5950)}...[truncated]`;
+  }
+  return redacted;
+}
+
+export async function runAgentLoop(options: {
+  userRequest: string;
+  config: ResolvedAiConfig;
+  tools: AgentReadOnlyTools;
+  askUser: (decision: AskUserDecision) => Promise<string | null>;
+  confirmPlan: (decision: ConfirmPlanDecision) => Promise<boolean>;
+  callAi?: (messages: AiChatMessage[], config: ResolvedAiConfig) => Promise<AiChatResponse>;
+  maxTurns?: number;
+  maxConsecutiveTools?: number;
+  dryRun?: boolean;
+  onThought?: (summary: string, tool: ReadOnlyToolName) => void;
+  onError?: (msg: string) => void;
+}): Promise<AgentLoopResult> {
+  const maxTurns = Math.max(1, Math.min(20, options.maxTurns ?? DEFAULT_MAX_AGENT_TURNS));
+  const maxTools = Math.max(1, Math.min(5, options.maxConsecutiveTools ?? DEFAULT_MAX_CONSECUTIVE_TOOLS));
+  const invokeAi =
+    options.callAi ??
+    ((messages: AiChatMessage[], config: ResolvedAiConfig) =>
+      callAiChat({
+        messages,
+        config,
+        jsonMode: true,
+        temperature: 0.1,
+        maxTokens: 700,
+      }));
+
+  const messages: AiChatMessage[] = [
+    { role: 'system', content: buildAgentSystemPrompt() },
+    { role: 'user', content: redactText(String(options.userRequest || '').trim()) },
+  ];
+
+  const history: AgentLoopHistoryEntry[] = [];
+  let turnsUsed = 0;
+  let toolCallsMade = 0;
+  let consecutiveTools = 0;
+  let schemaRetryUsed = false;
+
+  while (turnsUsed < maxTurns) {
+    let aiResp: AiChatResponse;
+    try {
+      aiResp = await invokeAi(messages, options.config);
+    } catch (err) {
+      const msg = redactText(err instanceof Error ? err.message : String(err));
+      options.onError?.(msg);
+      return {
+        status: 'error',
+        reason: msg,
+        turnsUsed,
+        toolCallsMade,
+        messages,
+        history,
+      };
+    }
+
+    let decision: AgentDecision;
+    try {
+      decision = parseAgentDecisionText(aiResp.text);
+      schemaRetryUsed = false;
+    } catch (err) {
+      const parseErr = err instanceof Error ? err.message : String(err);
+      if (!schemaRetryUsed) {
+        schemaRetryUsed = true;
+        messages.push({ role: 'assistant', content: aiResp.text.slice(0, 800) });
+        messages.push({
+          role: 'user',
+          content: `Your previous reply was rejected (${parseErr}). Respond ONLY with one valid JSON object matching the schema and allowed read-only tools.`,
+        });
+        continue;
+      }
+      return {
+        status: 'error',
+        reason: parseErr,
+        turnsUsed,
+        toolCallsMade,
+        messages,
+        history,
+      };
+    }
+
+    messages.push({ role: 'assistant', content: JSON.stringify(decision) });
+
+    if (decision.type === 'call_tool') {
+      if (consecutiveTools >= maxTools) {
+        messages.push({
+          role: 'user',
+          content: `Tool limit (${maxTools} consecutive inspection calls) reached for this turn. Either ask_user for clarification, emit confirm_plan, or abort.`,
+        });
+        turnsUsed++;
+        consecutiveTools = 0;
+        continue;
+      }
+
+      consecutiveTools++;
+      toolCallsMade++;
+      options.onThought?.(decision.thought_summary, decision.tool);
+
+      let toolOutput: unknown;
+      try {
+        toolOutput = await options.tools[decision.tool](decision.args);
+      } catch (err) {
+        const sanitized = sanitizeErrorForLlm(err);
+        toolOutput = { error: true, code: sanitized.code, message: sanitized.message };
+      }
+
+      history.push({ step: history.length + 1, decision, toolResult: toolOutput });
+      messages.push({
+        role: 'user',
+        content: `TOOL_RESULT (${decision.tool}): ${serializeToolResultForLlm(toolOutput)}`,
+      });
+      continue;
+    }
+
+    // Non-tool decisions consume a conversational turn
+    consecutiveTools = 0;
+    turnsUsed++;
+
+    if (decision.type === 'ask_user') {
+      const answer = await options.askUser(decision);
+      if (answer === null) {
+        history.push({ step: history.length + 1, decision, userReply: undefined });
+        return {
+          status: 'cancelled',
+          reason: 'User cancelled prompt.',
+          turnsUsed,
+          toolCallsMade,
+          messages,
+          history,
+        };
+      }
+      const cleanAnswer = redactText(answer.trim());
+      history.push({ step: history.length + 1, decision, userReply: cleanAnswer });
+      messages.push({
+        role: 'user',
+        content: `USER_REPLY: ${cleanAnswer}`,
+      });
+      continue;
+    }
+
+    if (decision.type === 'confirm_plan') {
+      if (options.dryRun) {
+        history.push({ step: history.length + 1, decision, confirmed: false });
+        return {
+          status: 'dry_run_plan',
+          plan: decision,
+          turnsUsed,
+          toolCallsMade,
+          messages,
+          history,
+        };
+      }
+
+      const confirmed = await options.confirmPlan(decision);
+      history.push({ step: history.length + 1, decision, confirmed });
+      if (!confirmed) {
+        return {
+          status: 'cancelled',
+          plan: decision,
+          reason: 'Plan declined by user.',
+          turnsUsed,
+          toolCallsMade,
+          messages,
+          history,
+        };
+      }
+      return {
+        status: 'confirmed',
+        plan: decision,
+        turnsUsed,
+        toolCallsMade,
+        messages,
+        history,
+      };
+    }
+
+    // decision.type === 'abort'
+    history.push({ step: history.length + 1, decision });
+    return {
+      status: 'aborted',
+      reason: decision.reason,
+      turnsUsed,
+      toolCallsMade,
+      messages,
+      history,
+    };
+  }
+
+  return {
+    status: 'max_turns',
+    reason: `Reached maximum clarification limit (${maxTurns} turns) without a confirmed plan.`,
+    turnsUsed,
+    toolCallsMade,
+    messages,
+    history,
+  };
+}
+
+function defaultRecoveryDecision(err: SanitizedExecutionError): AskUserDecision {
+  switch (err.code) {
+    case 'CHANNEL_PRIVATE':
+      return {
+        type: 'ask_user',
+        question: `Telegram denied access to this channel (${err.code}). How would you like to proceed?`,
+        options: [
+          'Run channel repair / refresh access',
+          'Try another saved account',
+          'Stop here',
+        ],
+        allow_custom: false,
+      };
+    case 'FILE_REFERENCE_INVALID':
+    case 'FILE_REFERENCE_EXPIRED':
+      return {
+        type: 'ask_user',
+        question: `Telegram expired a media reference (${err.code}). How would you like to continue?`,
+        options: [
+          'Retry download (refresh file references)',
+          'Stop and keep .part resume files',
+        ],
+        allow_custom: false,
+      };
+    case 'FloodWaitError':
+      return {
+        type: 'ask_user',
+        question: `Telegram rate-limited this request (${err.code}: ${err.message}). How would you like to proceed?`,
+        options: [
+          'Wait out FloodWait and retry',
+          'Try another saved account',
+          'Stop and keep .part resume files',
+        ],
+        allow_custom: false,
+      };
+    case 'EACCES':
+    case 'EPERM':
+    case 'EROFS':
+      return {
+        type: 'ask_user',
+        question: `Cannot write to the destination folder (${err.code}). What would you like to do?`,
+        options: [
+          'Choose a different destination folder',
+          'Stop here',
+        ],
+        allow_custom: true,
+      };
+    case 'ENOSPC':
+      return {
+        type: 'ask_user',
+        question: `Disk is full (${err.code}). How would you like to proceed?`,
+        options: [
+          'Choose a different destination folder',
+          'Stop and keep completed files',
+        ],
+        allow_custom: true,
+      };
+    default:
+      return {
+        type: 'ask_user',
+        question: `Execution stopped with ${err.code}: ${err.message}. How would you like to proceed?`,
+        options: [
+          'Retry once',
+          'Stop and keep .part resume files',
+        ],
+        allow_custom: false,
+      };
+  }
+}
+
+/**
+ * Asks the configured BYOK LLM to explain a sanitized runtime error in plain English
+ * and propose safe recovery choices via `ask_user` (never passing secrets or sessions).
+ */
+export async function runAgentErrorRecovery(options: {
+  err: unknown;
+  stateSummary: Record<string, unknown>;
+  config: ResolvedAiConfig;
+  callAi?: (messages: AiChatMessage[], config: ResolvedAiConfig) => Promise<AiChatResponse>;
+}): Promise<{ sanitizedError: SanitizedExecutionError; decision: AskUserDecision | AbortDecision }> {
+  const sanitizedError = sanitizeErrorForLlm(options.err);
+  const safeState = redactText(JSON.stringify(options.stateSummary || {}));
+
+  const invokeAi =
+    options.callAi ??
+    ((messages: AiChatMessage[], config: ResolvedAiConfig) =>
+      callAiChat({
+        messages,
+        config,
+        jsonMode: true,
+        temperature: 0.1,
+        maxTokens: 320,
+      }));
+
+  try {
+    const resp = await invokeAi(
+      [
+        {
+          role: 'system',
+          content: [
+            'You are MirrorGram Smart Employee handling a runtime error.',
+            'Explain the error in ONE plain-English sentence and ask the user how to proceed.',
+            'Respond STRICTLY with JSON matching {"type":"ask_user","question":"...","options":["..."],"allow_custom":false} OR {"type":"abort","reason":"..."}.',
+            'Never request or output secrets, tokens, API hashes, or shell commands.',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: JSON.stringify({
+            error: sanitizedError,
+            state: safeState,
+          }),
+        },
+      ],
+      options.config
+    );
+    const parsed = parseAgentDecisionText(resp.text);
+    if (parsed.type === 'ask_user' || parsed.type === 'abort') {
+      return { sanitizedError, decision: parsed };
+    }
+  } catch {
+    // Fall back to deterministic recovery prompt below
+  }
+
+  return {
+    sanitizedError,
+    decision: defaultRecoveryDecision(sanitizedError),
+  };
+}

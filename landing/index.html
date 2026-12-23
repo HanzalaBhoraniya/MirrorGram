@@ -238,7 +238,7 @@
               </div>
               <div class="px-4 py-3.5 flex items-center justify-between gap-3">
                 <div class="min-w-0 flex-1 overflow-x-auto no-scrollbar">
-                  <code id="install-cmd" class="font-mono text-mono-md text-ink whitespace-nowrap select-all">irm mirrorgram.vercel.app/w | iex</code>
+                  <code id="install-cmd" class="font-mono text-mono-md text-ink whitespace-nowrap select-all">irm https://mirrorgram.vercel.app/w | iex</code>
                 </div>
                 <button
                   type="button"
@@ -252,9 +252,35 @@
                   <span data-copy-label>Copy</span>
                 </button>
               </div>
+              <div id="install-win-meta" class="border-t border-hairline bg-band px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <a
+                  href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-windows-x64.exe"
+                  data-dl="windows"
+                  data-track="download_clicked"
+                  class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-sky text-on-sky text-body-sm font-semibold hover:bg-sky-hover transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="7 10 12 15 17 10"></polyline>
+                    <line x1="12" y1="15" x2="12" y2="3"></line>
+                  </svg>
+                  <span>Direct .exe Download</span>
+                </a>
+                <a
+                  href="/install.ps1"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-body-sm text-sky hover:text-sky-hover transition-colors whitespace-nowrap"
+                >
+                  Inspect script (/install.ps1) ↗
+                </a>
+              </div>
             </div>
             <p id="install-hint" class="text-body-sm text-ink-subtle">
-              Paste into PowerShell. No admin rights, Python, or Node required.
+              Paste into PowerShell—or double-click the direct <code class="font-mono text-ink-muted">.exe</code> to add it to User <code class="font-mono text-ink-muted">PATH</code> with no command required.
+            </p>
+            <p id="clickfix-note" class="text-[12.5px] leading-relaxed text-ink-subtle">
+              Note: Ad blockers like uBlock Origin may flag copy buttons containing <code class="font-mono text-ink-muted">irm ... | iex</code> as part of ClickFix protection. You can download the <code class="font-mono text-ink-muted">.exe</code> directly, inspect <a href="/install.ps1" target="_blank" rel="noopener noreferrer" class="text-ink-muted hover:text-ink underline underline-offset-2">/install.ps1</a> first, or select and copy the command manually.
             </p>
           </div>
 
@@ -264,7 +290,7 @@
               Read the beginner guide →
             </a>
             <a href="#platforms" class="text-ink-muted hover:text-ink transition-colors whitespace-nowrap">
-              Direct downloads ↓
+              All platforms ↓
             </a>
           </div>
         </div>
@@ -1215,13 +1241,15 @@
       var installCmd = document.getElementById('install-cmd');
       var installHint = document.getElementById('install-hint');
       var installTabs = document.querySelectorAll('[data-install-tab]');
+      var installWinMeta = document.getElementById('install-win-meta');
+      var clickfixNote = document.getElementById('clickfix-note');
       var INSTALL_MAP = {
         win: {
-          cmd: 'irm mirrorgram.vercel.app/w | iex',
-          hint: 'Paste into PowerShell. No admin rights, Python, or Node required.',
+          cmd: 'irm https://mirrorgram.vercel.app/w | iex',
+          hint: 'Paste into PowerShell—or double-click the direct .exe to add it to User PATH with no command required.',
         },
         unix: {
-          cmd: 'curl -sL mirrorgram.vercel.app/i | bash',
+          cmd: 'curl -fsSL https://mirrorgram.vercel.app/i | bash',
           hint: 'Paste into Terminal or Termux. Checksum verified automatically.',
         },
       };
@@ -1238,6 +1266,8 @@
         });
         if (installCmd) installCmd.textContent = entry.cmd;
         if (installHint) installHint.textContent = entry.hint;
+        if (installWinMeta) installWinMeta.classList.toggle('hidden', key !== 'win');
+        if (clickfixNote) clickfixNote.classList.toggle('hidden', key !== 'win');
       }
 
       installTabs.forEach(function (tab) {

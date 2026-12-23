@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Zero-friction 1-line installer for MirrorGram CLI (Linux, macOS, and Android Termux)
-# Usage: curl -sL mirrorgram.vercel.app/i | bash
+# Usage: curl -fsSL https://mirrorgram.vercel.app/i | bash
 
 REPO_OWNER="HanzalaBhoraniya"
 REPO_NAME="MirrorGram"

@@ -457,8 +457,8 @@ test('Watch filter/topic pipeline, Forum Topic backup, export dry-run, all 9 dom
   assert.equal(d2.accepted, false);
   assert.equal(d2.reason, 'filtered_out');
 
-  // All 18 domains must be marked ready (`implemented: true`)
-  assert.equal(ALL_DOMAINS.length, 18);
+  // All 19 domains must be marked ready (`implemented: true`)
+  assert.equal(ALL_DOMAINS.length, 19);
   assert.equal(ALL_DOMAINS.every((d) => d.implemented), true);
 
   // Release workflow auto-releases on push to main with all 4 targets + SHA256SUMS.txt

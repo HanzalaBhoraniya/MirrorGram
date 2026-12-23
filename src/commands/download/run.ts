@@ -20,6 +20,18 @@ import {
   type FilterCliOptions,
 } from '../../core/filters.ts';
 import {
+  buildDirOutputTemplate,
+  buildDownloadPreflight,
+  defaultDownloadDirForChannel,
+  extractVideoDurationSec,
+  formatPreflightCard,
+  formatVideoPickerLabel,
+  inspectFolderAccess,
+  normalizeRangeEndpoints,
+  parseMessageEndpoint,
+  type PreflightItem,
+} from '../../core/download_preflight.ts';
+import {
   CliCancelledError,
   CliExitError,
   canPromptInteractively,
@@ -27,6 +39,7 @@ import {
   emitJson,
   resolveGlobalOptions,
   writeLog,
+  type GlobalCliOptions,
 } from '../../core/output.ts';
 import {
   parseChannelInput,
@@ -52,6 +65,10 @@ export interface DownloadCmdOptions extends FilterCliOptions {
   source?: string;
   url?: string;
   range?: string;
+  from?: string;
+  to?: string;
+  dir?: string;
+  pick?: boolean;
   output?: string;
   threads?: string;
   accounts?: string;
@@ -138,6 +155,10 @@ export function attachDownloadOptions(cmd: Command): Command {
     .option('-s, --source <channel>', 'Source channel (ID, @username, t.me link, or fuzzy title)')
     .option('-u, --url <t.me_link>', 'Direct t.me post or channel link (e.g. https://t.me/channel/123)')
     .option('--range <start-end>', 'Only download messages within an inclusive ID range (e.g. 120-450)')
+    .option('--from <msg_id_or_tme_url>', 'Start message ID or t.me post link for a range download')
+    .option('--to <msg_id_or_tme_url>', 'End message ID or t.me post link for a range download')
+    .option('--dir <folder_path>', 'Save downloaded files directly inside the specified folder')
+    .option('--pick', 'Interactive point-and-pick video range and destination folder wizard')
     .option(
       '-o, --output <template>',
       `yt-dlp-style output path template (default: ${DEFAULT_OUTPUT_TEMPLATE})`
@@ -157,29 +178,79 @@ export function attachDownloadOptions(cmd: Command): Command {
   return attachFilterOptions(cmd);
 }
 
-export async function executeDownloadAction(
-  rawCmdOpts: DownloadCmdOptions,
-  command: Command
+export async function runDownloadWithOptions(
+  cmdOpts: DownloadCmdOptions,
+  globalOpts: GlobalCliOptions
 ): Promise<void> {
-  const parentOpts =
-    command.parent && command.parent.name() === 'download'
-      ? command.parent.opts<DownloadCmdOptions>()
-      : {};
-  const cmdOpts: DownloadCmdOptions = { ...parentOpts, ...rawCmdOpts };
-  const globalOpts = resolveGlobalOptions(command);
   const c = createColorizer(globalOpts.color);
   const interactive = canPromptInteractively(globalOpts);
 
+  if (cmdOpts.pick && !interactive && !(globalOpts.dryRun && cmdOpts.offline)) {
+    throw new CliExitError(
+      '--pick requires an interactive terminal. Pass --from <id|url> --to <id|url> --dir <folder> for scripts.',
+      2
+    );
+  }
+
   const threads = parseThreadsOption(cmdOpts.threads);
   let range: MessageRange | undefined;
+  let inferredLocatorFromEndpoints: string | undefined;
+
+  if (cmdOpts.range !== undefined && (cmdOpts.from !== undefined || cmdOpts.to !== undefined)) {
+    throw new CliExitError('Use either --range OR --from/--to, not both together.', 2);
+  }
+
   if (cmdOpts.range !== undefined) {
     range = parseMessageRange(cmdOpts.range);
+  } else if (cmdOpts.from !== undefined || cmdOpts.to !== undefined) {
+    if (cmdOpts.from !== undefined && cmdOpts.to !== undefined) {
+      const fromParsed = parseMessageEndpoint(cmdOpts.from, '--from');
+      const toParsed = parseMessageEndpoint(cmdOpts.to, '--to');
+      inferredLocatorFromEndpoints = fromParsed.channelLocator || toParsed.channelLocator;
+      const norm = normalizeRangeEndpoints(fromParsed.id, toParsed.id);
+      if (norm.wasReversed) {
+        if (interactive) {
+          writeLog(
+            globalOpts,
+            'warn',
+            `Start message (#${norm.originalFrom}) is after End message (#${norm.originalTo}).`
+          );
+          const shouldSwap = await p.confirm({
+            message: `Swap range to #${norm.startId}–#${norm.endId} and continue?`,
+            initialValue: true,
+          });
+          if (p.isCancel(shouldSwap) || !shouldSwap) {
+            throw new CliCancelledError('Download cancelled due to reversed range.');
+          }
+          range = { start: norm.startId, end: norm.endId };
+        } else {
+          throw new CliExitError(
+            `Reversed range: --from (#${norm.originalFrom}) is greater than --to (#${norm.originalTo}). Swap them (e.g. --from ${norm.startId} --to ${norm.endId}).`,
+            2
+          );
+        }
+      } else {
+        range = { start: norm.startId, end: norm.endId };
+      }
+    } else if (cmdOpts.from !== undefined) {
+      const fromParsed = parseMessageEndpoint(cmdOpts.from, '--from');
+      inferredLocatorFromEndpoints = fromParsed.channelLocator;
+      range = { start: fromParsed.id, end: Number.MAX_SAFE_INTEGER };
+    } else if (cmdOpts.to !== undefined) {
+      const toParsed = parseMessageEndpoint(cmdOpts.to, '--to');
+      inferredLocatorFromEndpoints = toParsed.channelLocator;
+      range = { start: 1, end: toParsed.id };
+    }
   }
 
   // Interactive prompt wizard when neither -s nor -u was passed and --yes is not set
-  let effectiveSource = cmdOpts.url?.trim() || cmdOpts.source?.trim();
+  let effectiveSource =
+    cmdOpts.url?.trim() || cmdOpts.source?.trim() || inferredLocatorFromEndpoints;
   let effectiveTypes = cmdOpts.types;
-  let effectiveOutputTemplate = cmdOpts.output?.trim() || DEFAULT_OUTPUT_TEMPLATE;
+  let targetDirResolved: string | null = cmdOpts.dir?.trim() ? path.resolve(cmdOpts.dir.trim()) : null;
+  let effectiveOutputTemplate =
+    cmdOpts.output?.trim() ||
+    (targetDirResolved ? buildDirOutputTemplate(targetDirResolved) : DEFAULT_OUTPUT_TEMPLATE);
 
   await initializeCoreStorage();
 
@@ -194,7 +265,7 @@ export async function executeDownloadAction(
     sourceRecord = db.getChannel(Number(picked.channel.channel_id), picked.channel.channel_type);
     effectiveSource = picked.channel.title;
 
-    if (interactive && !effectiveTypes) {
+    if (!cmdOpts.pick && interactive && !effectiveTypes) {
       const selectedTypes = await p.multiselect({
         message: 'Filter Media Types (space to toggle, Enter for all media):',
         required: false,
@@ -211,7 +282,7 @@ export async function executeDownloadAction(
       }
     }
 
-    if (interactive && !cmdOpts.output) {
+    if (!cmdOpts.pick && interactive && !cmdOpts.output && !cmdOpts.dir) {
       const enteredTpl = await p.text({
         message: 'Output Template / Directory:',
         initialValue: DEFAULT_OUTPUT_TEMPLATE,
@@ -245,9 +316,39 @@ export async function executeDownloadAction(
     }
   }
 
+  // Handle explicit --dir target folder check/creation before scanning (when not in --pick)
+  if (targetDirResolved && !cmdOpts.pick) {
+    const folderInfo = inspectFolderAccess(targetDirResolved);
+    if (!folderInfo.writable) {
+      throw new CliExitError(
+        folderInfo.error || `Destination folder "${targetDirResolved}" is not writable.`,
+        2
+      );
+    }
+    if (!folderInfo.exists && !globalOpts.dryRun) {
+      if (globalOpts.yes) {
+        fs.mkdirSync(targetDirResolved, { recursive: true });
+      } else if (interactive) {
+        const shouldCreate = await p.confirm({
+          message: `Folder "${targetDirResolved}" does not exist yet. Create it now?`,
+          initialValue: true,
+        });
+        if (p.isCancel(shouldCreate) || !shouldCreate) {
+          throw new CliCancelledError('Download cancelled (destination folder not created).');
+        }
+        fs.mkdirSync(targetDirResolved, { recursive: true });
+      } else {
+        throw new CliExitError(
+          `Destination folder "${targetDirResolved}" does not exist. Re-run with -y/--yes to create it automatically.`,
+          2
+        );
+      }
+    }
+  }
+
   const filter = compileMessageFilter({
     ...cmdOpts,
-    types: effectiveTypes,
+    types: effectiveTypes ?? (cmdOpts.pick ? 'video' : undefined),
   });
 
   const activeAccounts = db
@@ -362,6 +463,138 @@ export async function executeDownloadAction(
     const participatingAccounts: AccountRecord[] = cmdOpts.accounts
       ? swarmAccounts
       : [reader.account];
+
+    // Interactive --pick mode: scan videos, select Start/End videos, choose folder & run pre-flight check
+    let scannedPreflightItems: PreflightItem[] | null = null;
+    if (cmdOpts.pick) {
+      const spin = p.spinner();
+      spin.start(`Scanning videos in "${resolvedChannel.title}"...`);
+      const allScanned: Array<{ msg: Api.Message; item: PreflightItem }> = [];
+      for await (const msg of reader.client.iterMessages(reader.peer, {
+        reverse: true,
+        limit: 500,
+      })) {
+        if (abortController.signal.aborted) break;
+        if (!(msg instanceof Api.Message)) continue;
+        const meta = extractFilterableFromTelegramMessage(msg);
+        const durationSec = meta.type === 'video' ? extractVideoDurationSec(msg) : null;
+        allScanned.push({
+          msg,
+          item: {
+            id: msg.id,
+            type: meta.type,
+            sizeBytes: meta.sizeBytes,
+            dateEpochSec: meta.dateEpochSec,
+            filename: meta.filename,
+            caption: meta.caption,
+            durationSec,
+          },
+        });
+      }
+      const videoEntries = allScanned.filter((entry) => entry.item.type === 'video');
+      spin.stop(`Found ${videoEntries.length} video(s) across ${allScanned.length} scanned message(s).`);
+
+      if (videoEntries.length === 0) {
+        throw new CliExitError(`No video messages found in "${resolvedChannel.title}".`);
+      }
+
+      const pickerOptions = videoEntries.map((entry) => ({
+        value: entry.item.id,
+        label: formatVideoPickerLabel(entry.item),
+      }));
+
+      const pickedStart = await p.select({
+        message: 'Select Start Video:',
+        options: pickerOptions,
+      });
+      if (p.isCancel(pickedStart)) {
+        throw new CliCancelledError('Video range picker cancelled.');
+      }
+
+      const pickedEnd = await p.select({
+        message: 'Select End Video:',
+        initialValue: videoEntries[videoEntries.length - 1].item.id,
+        options: pickerOptions,
+      });
+      if (p.isCancel(pickedEnd)) {
+        throw new CliCancelledError('Video range picker cancelled.');
+      }
+
+      const normPick = normalizeRangeEndpoints(Number(pickedStart), Number(pickedEnd));
+      if (normPick.wasReversed) {
+        writeLog(
+          globalOpts,
+          'warn',
+          `Start video (#${normPick.originalFrom}) is after End video (#${normPick.originalTo}).`
+        );
+        const swapOk = await p.confirm({
+          message: `Swap range to #${normPick.startId}–#${normPick.endId}?`,
+          initialValue: true,
+        });
+        if (p.isCancel(swapOk) || !swapOk) {
+          throw new CliCancelledError('Download cancelled.');
+        }
+      }
+      range = { start: normPick.startId, end: normPick.endId };
+
+      if (!targetDirResolved) {
+        const defaultDir = defaultDownloadDirForChannel(resolvedChannel.title);
+        const chosenDir = await p.text({
+          message: 'Destination folder:',
+          initialValue: defaultDir,
+          placeholder: defaultDir,
+        });
+        if (p.isCancel(chosenDir)) {
+          throw new CliCancelledError('Download cancelled.');
+        }
+        targetDirResolved = path.resolve(String(chosenDir || defaultDir).trim() || defaultDir);
+      }
+
+      effectiveOutputTemplate = cmdOpts.output?.trim() || buildDirOutputTemplate(targetDirResolved);
+      scannedPreflightItems = allScanned.map((entry) => entry.item);
+
+      const preflight = buildDownloadPreflight({
+        channel: {
+          id: String(channelId),
+          title: resolvedChannel.title,
+          username: resolvedChannel.username,
+          accessible: true,
+        },
+        fromId: range.start,
+        toId: range.end,
+        wasReversed: normPick.wasReversed,
+        items: scannedPreflightItems,
+        targetDir: targetDirResolved,
+        videosOnlyEstimate: !cmdOpts.types,
+      });
+
+      const eqCmd = `mirrorgram download -s "${resolvedChannel.title}" --from ${range.start} --to ${range.end} --dir "${targetDirResolved}"${
+        cmdOpts.types ? ` --types ${cmdOpts.types}` : ' --types video'
+      }`;
+      process.stdout.write(`\n${formatPreflightCard(preflight, c, { equivalentCommand: eqCmd })}\n\n`);
+
+      if (!preflight.folder.writable) {
+        throw new CliExitError(
+          preflight.folder.error || `Target folder "${targetDirResolved}" is not writable.`,
+          2
+        );
+      }
+
+      if (!globalOpts.dryRun) {
+        const okToProceed = await p.confirm({
+          message: preflight.folder.exists
+            ? `Start downloading ${preflight.counts.videos} video(s) into "${targetDirResolved}"?`
+            : `Create folder "${targetDirResolved}" and start downloading ${preflight.counts.videos} video(s)?`,
+          initialValue: !preflight.lowDiskSpace,
+        });
+        if (p.isCancel(okToProceed) || !okToProceed) {
+          throw new CliCancelledError('Download cancelled by user.');
+        }
+        if (!preflight.folder.exists) {
+          fs.mkdirSync(targetDirResolved, { recursive: true });
+        }
+      }
+    }
 
     // Scan target messages
     const matchedMessages: Array<{
@@ -699,6 +932,19 @@ export async function executeDownloadAction(
       await client.disconnect().catch(() => {});
     }
   }
+}
+
+export async function executeDownloadAction(
+  rawCmdOpts: DownloadCmdOptions,
+  command: Command
+): Promise<void> {
+  const parentOpts =
+    command.parent && command.parent.name() === 'download'
+      ? command.parent.opts<DownloadCmdOptions>()
+      : {};
+  const cmdOpts: DownloadCmdOptions = { ...parentOpts, ...rawCmdOpts };
+  const globalOpts = resolveGlobalOptions(command);
+  await runDownloadWithOptions(cmdOpts, globalOpts);
 }
 
 export function registerDownloadRunCommand(downloadCmd: Command): void {

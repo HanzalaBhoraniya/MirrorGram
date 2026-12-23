@@ -3,7 +3,7 @@
 .SYNOPSIS
   Zero-friction 1-line installer for MirrorGram CLI on Windows (no Administrator UAC required).
 .EXAMPLE
-  irm mirrorgram.vercel.app/w | iex
+  irm https://mirrorgram.vercel.app/w | iex
 #>
 
 $ErrorActionPreference = 'Stop'

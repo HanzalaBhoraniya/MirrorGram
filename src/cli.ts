@@ -7,6 +7,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import packageJson from '../package.json' with { type: 'json' };
+import { registerAgentCommands, registerDoAliasCommand } from './commands/agent/index.ts';
 import { registerAiCommands } from './commands/ai/index.ts';
 import { registerAuditCommands } from './commands/audit/index.ts';
 import { registerAuthCommands } from './commands/auth/index.ts';
@@ -66,6 +67,7 @@ export const ALL_DOMAINS: readonly CommandDomain[] = [
   { name: 'schedule', description: 'Queue native server-side scheduled messages and quick Saved Messages notes', implemented: true },
   { name: 'away', description: 'Run a cooldown-protected auto-responder for incoming private DMs', implemented: true },
   { name: 'ai', description: 'BYOK AI setup, voice transcription, unread digests, archive indexing & cited Q&A', implemented: true },
+  { name: 'agent', description: 'Smart Assistant (BYOK AI) — inspect, clarify, confirm plan & execute safely', implemented: true },
   { name: 'mcp', description: 'Run local stdio JSON-RPC 2.0 MCP server for Claude Desktop, Cursor & Codex', implemented: true },
   { name: 'launch', description: 'Run preflight rule, slowmode, permission & mod-bot checks on a group', implemented: true },
   { name: 'audit', description: 'Verify SQLite DB integrity, snapshots, and redacted logs', implemented: true },
@@ -224,13 +226,14 @@ function startCliPreviewServer(version: string, port: number, host: string): voi
 <body>
   <main>
     <h1>MirrorGram CLI v${escapeHtml(version)}</h1>
-    <p class="sub">All 18 CLI domains ready — auth vault, channels, adaptive backup + Forum Topics, parallel swarm downloader, catalogs, rebrand, universal exporter, live watch daemon, contact groups, DM broadcaster, inbox triage, chat hygiene, native scheduler + note, away responder, BYOK AI workflows, stdio MCP server, group launch check, audit &amp; self-updater.</p>
+    <p class="sub">All 19 CLI domains ready — auth vault, channels, adaptive backup + Forum Topics, parallel swarm downloader + video picker, catalogs, rebrand, universal exporter, live watch daemon, contact groups, DM broadcaster, inbox triage, chat hygiene, native scheduler + note, away responder, BYOK AI workflows, Smart Employee agent (do), stdio MCP server, group launch check, audit &amp; self-updater.</p>
     <div class="box">
       <div><span class="prompt">$</span> mirrorgram auth login | status | logout | vault</div>
       <div><span class="prompt">$</span> mirrorgram channel list | import | create | permissions | repair</div>
       <div><span class="prompt">$</span> mirrorgram backup run [--topic &lt;id&gt;] | sync | audit</div>
       <div><span class="prompt">$</span> mirrorgram watch [-s &lt;src&gt; -d &lt;dest&gt;] [--ai-filter &quot;...&quot;] [--translate es] [--rebrand]</div>
-      <div><span class="prompt">$</span> mirrorgram download [-s &lt;channel&gt; | -u &lt;t.me_link&gt;] [--types video,doc] [--threads 4]</div>
+      <div><span class="prompt">$</span> mirrorgram download --pick &nbsp;|&nbsp; --from &lt;id|url&gt; --to &lt;id|url&gt; --dir &lt;folder&gt;</div>
+      <div><span class="prompt">$</span> mirrorgram do &quot;download videos from ... into ...&quot; &nbsp;|&nbsp; mirrorgram agent</div>
       <div><span class="prompt">$</span> mirrorgram ai setup | transcribe | digest | index | ask &quot;...&quot;</div>
       <div><span class="prompt">$</span> mirrorgram launch check -c &lt;group&gt; &nbsp;|&nbsp; mirrorgram mcp [--allow-send]</div>
       <div><span class="prompt">$</span> mirrorgram group create | add [--from-dialogs] | broadcast run [-g &lt;groups&gt;]</div>
@@ -351,6 +354,8 @@ export function createCliProgram(argv: string[] = process.argv): Command {
   registerScheduleCommands(program);
   registerAwayCommands(program);
   registerAiCommands(program);
+  registerAgentCommands(program);
+  registerDoAliasCommand(program);
   registerMcpCommands(program);
   registerLaunchCommands(program);
   registerAuditCommands(program);
@@ -384,11 +389,19 @@ export function buildLauncherDomainOptions(
 
   return [
     ...topUpdateOption,
-    ...INTERACTIVE_DOMAINS.map((d) => ({
-      value: d.name,
-      label: d.name.padEnd(10),
-      hint: d.description,
-    })),
+    ...INTERACTIVE_DOMAINS.map((d) =>
+      d.name === 'agent'
+        ? {
+            value: '__smart_assistant__',
+            label: 'Smart Assistant (BYOK AI)',
+            hint: 'Plain-English operator — inspects, clarifies & confirms before running',
+          }
+        : {
+            value: d.name,
+            label: d.name.padEnd(10),
+            hint: d.description,
+          }
+    ),
     {
       value: '__update__',
       label: 'update'.padEnd(10),
@@ -429,6 +442,14 @@ async function runInteractiveLauncher(version: string): Promise<void> {
     if (selectedDomain === '__self_update__') {
       subArgs = ['-U'];
       updateNotice = null;
+    } else if (selectedDomain === '__smart_assistant__') {
+      const req = await p.text({
+        message: 'What would you like MirrorGram to do?',
+        placeholder: 'e.g. download videos from Course Vault into ./videos',
+      });
+      if (p.isCancel(req)) continue;
+      const trimmedReq = String(req || '').trim();
+      subArgs = trimmedReq ? ['agent', trimmedReq] : ['agent'];
     } else if (selectedDomain === '__update__') {
       subArgs = ['update', '--check'];
     } else if (selectedDomain === 'auth') {
@@ -474,13 +495,19 @@ async function runInteractiveLauncher(version: string): Promise<void> {
       const sub = await p.select({
         message: 'Choose a download mode:',
         options: [
+          { value: 'pick', label: 'download --pick', hint: 'Point-and-pick start/end videos and target folder' },
           { value: 'run', label: 'download', hint: 'Interactive channel, media filter & template wizard' },
           { value: 'dry-run', label: 'download --dry-run', hint: 'Preview matching files and total size without downloading' },
           { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
         ],
       });
       if (p.isCancel(sub) || sub === '__back__') continue;
-      subArgs = sub === 'dry-run' ? ['download', 'run', '--dry-run'] : ['download', 'run'];
+      subArgs =
+        sub === 'pick'
+          ? ['download', 'run', '--pick']
+          : sub === 'dry-run'
+            ? ['download', 'run', '--dry-run']
+            : ['download', 'run'];
     } else if (selectedDomain === 'catalog') {
       const sub = await p.select({
         message: 'Choose a catalog command:',

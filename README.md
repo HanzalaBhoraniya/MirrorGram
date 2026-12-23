@@ -13,13 +13,15 @@ MirrorGram compiles into a single zero-dependency executable for **Windows, Linu
 **Windows (PowerShell — no UAC prompt):**
 
 ```powershell
-irm mirrorgram.vercel.app/w | iex
+irm https://mirrorgram.vercel.app/w | iex
 ```
+
+Prefer inspecting first or avoiding PowerShell? Review [`/install.ps1`](https://mirrorgram.vercel.app/install.ps1) before running, or grab [`mirrorgram-windows-x64.exe`](https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-windows-x64.exe) directly (double-clicking adds it to User `PATH`).
 
 **Linux, macOS & Android Termux (Bash):**
 
 ```bash
-curl -sL mirrorgram.vercel.app/i | bash
+curl -fsSL https://mirrorgram.vercel.app/i | bash
 ```
 
 Both installers fetch the latest matching binary from GitHub Releases, verify its SHA-256 checksum against `SHA256SUMS.txt`, add `mirrorgram` to your User `PATH`, and confirm the installed version.
@@ -60,18 +62,23 @@ mirrorgram
 # Or run directly from the terminal:
 mirrorgram backup run -s "Source Channel" -d "My Backup" --rebrand
 mirrorgram download -s "Source Channel" --types video,doc --min-size 10MB --threads 6
+# Interactive video range + folder picker (works with no AI key)
+mirrorgram download --pick
+
+# Direct range download using t.me links or IDs into a chosen folder
+mirrorgram download --from https://t.me/c/123456789/10 --to https://t.me/c/123456789/35 --dir ./lectures --types video
 ```
 
 ---
 
-## Complete 18-Domain Command Reference
+## Complete 19-Domain Command Reference
 
 | Domain | Key Subcommands | What It Does |
 | --- | --- | --- |
 | `auth` | `login`, `status`, `logout`, `vault` | Multi-account Telegram OTP/2FA login, live session health checks, and AES-256-GCM master-password encryption (`auth vault --encrypt`) |
 | `channel` | `list`, `import`, `create`, `permissions`, `repair` | Fuzzy channel registry, auto-creating backup channels with Co-Admin promotion, and full Account × Channel permission checks |
 | `backup` | `run`, `sync`, `audit` | Resumable adaptive forwarding, automatic `noforwards` protected relay bridge, `--topic` Forum Topic routing, and cursor verification |
-| `download` | `download`, `download run` | High-speed local media downloads with 1 MiB parallel DC workers (`--threads 1..8`), opt-in multi-account swarming (`--accounts all`), `yt-dlp`-style output templates, and smart filters |
+| `download` | `download`, `download run` | High-speed local media downloads with 1 MiB parallel DC workers (`--threads 1..8`), interactive `--pick` video-range + folder picker, `--from`/`--to`/`--dir`, swarming (`--accounts all`), templates, and smart filters |
 | `catalog` | `pdf`, `list-channel` | Generate A4 Pure Photo Books, Annotated Catalog PDFs, and synced visual Image List Channels |
 | `rebrand` | `config`, `toggle`, `preview` | Entity-safe HTML caption rewriting (`rebrand_rules.json`), handle/link replacement, custom footers, and JPEG video cover overrides |
 | `export` | `export`, `export run`, `export members` | Export full chat history and member lists to `json`, `ndjson`, `md`, or a self-contained dark-mode `html` viewer with media & SHA-256 fingerprints |
@@ -83,6 +90,7 @@ mirrorgram download -s "Source Channel" --types video,doc --min-size 10MB --thre
 | `schedule` | `add`, `list`, `remove`, `note` (+ `mirrorgram note`) | Queue native server-side scheduled messages (`--at +2h`, `YYYY-MM-DD HH:mm`) and push quick notes/files straight to Saved Messages (`me`) |
 | `away` | `away`, `away start` | Cooldown-protected incoming DM auto-responder with `{first_name}`/spintax, `--until`, `--contacts-only`, and bot/`777000` guards |
 | `ai` | `setup`, `transcribe`, `digest`, `index`, `ask` | Optional BYOK AI workflows: Gemini/Groq/OpenRouter/Ollama setup, Whisper/local STT transcription, unread digests, and FTS5 cited Q&A |
+| `agent` | `agent`, `do` | BYOK Smart Employee Mode — inspects real state via read-only tools, asks clarifying questions, confirms an exact plan, and runs MirrorGram safely |
 | `mcp` | `mcp`, `mcp serve` | Stdio JSON-RPC 2.0 MCP server for Claude Desktop, Cursor, and Codex (read/draft tools default; `--allow-send` opt-in) |
 | `launch` | `check` | Pre-post group readiness check inspecting slowmode, hidden members, default member permissions, rule keywords, and moderation bots |
 | `audit` | `db`, `logs` | SQLite `PRAGMA integrity_check`, safety snapshots (`db_backups/`), `REINDEX + VACUUM` repair, and secret-redacted diagnostic logs |
@@ -168,6 +176,10 @@ mirrorgram watch -s "News Feed" -d "Spanish Digest" \
 
 # 6. Pre-post group rule, slowmode & moderation-bot check
 mirrorgram launch check -c @some_community_group --json
+
+# 7. BYOK Smart Employee Mode (inspects real state, asks clarifying questions, confirms plan)
+mirrorgram do "download videos from Course Vault from #10 to #35 into ./lectures"
+mirrorgram agent --dry-run "download videos from Course Vault into ./lectures"
 ```
 
 **Connect Claude Desktop / Cursor / Codex via Stdio MCP (`mirrorgram mcp`):**
