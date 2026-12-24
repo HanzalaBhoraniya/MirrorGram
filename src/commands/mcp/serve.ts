@@ -113,7 +113,7 @@ export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
     },
     {
       name: 'draft_reply',
-      description: 'Draft a suggested reply locally using configured BYOK AI without sending anything.',
+      description: 'Draft a suggested reply locally using configured Gemini AI without sending anything.',
       inputSchema: {
         type: 'object',
         properties: {

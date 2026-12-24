@@ -1,0 +1,462 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { registerActiveSecretForRedaction } from '../server/paths.ts';
+import {
+  buildLauncherDomainOptions,
+  buildTwoDoorLauncherOptions,
+  createCliProgram,
+  normalizeRootUpdateAlias,
+} from '../src/cli.ts';
+import { executeValidatedPlanSteps } from '../src/commands/agent/do.ts';
+import {
+  ACTION_REGISTRY,
+  getActionByName,
+  quoteCliArg,
+} from '../src/core/action_registry.ts';
+import {
+  runAgentErrorRecovery,
+  runTwoStageAgentLoop,
+} from '../src/core/agent_loop.ts';
+import {
+  buildStage1SystemPrompt,
+  buildStage2SystemPrompt,
+  parseStage1RouteOutput,
+  validateStage2Decision,
+} from '../src/core/agent_router.ts';
+import type {
+  CachedGeminiStatus,
+  ResolvedAiConfig,
+} from '../src/core/ai_client.ts';
+import { loadMirrorGramConfig } from '../src/core/config.ts';
+import { createColorizer, type GlobalCliOptions } from '../src/core/output.ts';
+
+const REPO_ROOT = process.cwd();
+const TSX_BIN = path.join(
+  REPO_ROOT,
+  'node_modules',
+  '.bin',
+  process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
+);
+
+function makeFakeAiConfig(): ResolvedAiConfig {
+  return {
+    chat: {
+      provider: 'gemini',
+      model: 'gemini-2.5-flash',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: 'AIzaSyRouterUnitTestKey1234567890',
+    },
+    fallback: null,
+    stt: {
+      provider: 'gemini',
+      model: 'gemini-2.5-flash',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: 'AIzaSyRouterUnitTestKey1234567890',
+    },
+    configured: true,
+    sttConfigured: true,
+    sources: { provider: 'gemini', apiKey: 'test', model: 'test' },
+  };
+}
+
+function makeFakeGlobalOpts(overrides: Partial<GlobalCliOptions> = {}): GlobalCliOptions {
+  return {
+    dryRun: false,
+    json: false,
+    yes: false,
+    color: false,
+    ignoreConfig: true,
+    config: loadMirrorGramConfig({ ignoreConfig: true }),
+    ...overrides,
+  };
+}
+
+test('Stage 1 prompt excludes full action schemas, caps domains at 3, and triggers handoff for credentials', async () => {
+  const stage1Prompt = buildStage1SystemPrompt();
+  assert.ok(!stage1Prompt.includes('"additionalProperties"'), 'Stage 1 must not embed JSON schemas');
+  assert.ok(!stage1Prompt.includes('download.search_videos'), 'Stage 1 must not list individual tool names');
+  assert.ok(stage1Prompt.includes('auth.login'));
+  assert.ok(stage1Prompt.includes('ai.setup'));
+
+  // Caps domains at 3 and deduplicates/filters unknown domain names
+  const capped = parseStage1RouteOutput(
+    JSON.stringify({
+      domains: ['download', 'catalog', 'backup', 'export', 'not_a_real_domain', 'download'],
+      handoff: null,
+      direct_reply: null,
+    })
+  );
+  assert.deepEqual(capped.domains, ['download', 'catalog', 'backup']);
+
+  // Triggers local handoff immediately without invoking Stage 2
+  let stage2Called = false;
+  const handoffResult = await runTwoStageAgentLoop({
+    userRequest: 'Log me in with my phone number and api_hash',
+    config: makeFakeAiConfig(),
+    callAiStage1: async () => ({
+      text: JSON.stringify({ domains: [], handoff: 'auth.login', direct_reply: null }),
+      provider: 'gemini',
+      model: 'gemini-2.5-flash',
+      usedFallback: false,
+    }),
+    callAiStage2: async () => {
+      stage2Called = true;
+      throw new Error('Stage 2 must not be called on handoff');
+    },
+    runReadTool: async () => ({}),
+    askUser: async () => null,
+    confirmPlan: async () => false,
+  });
+
+  assert.equal(handoffResult.status, 'handoff');
+  assert.equal(handoffResult.handoff?.command, 'mirrorgram auth login');
+  assert.equal(stage2Called, false);
+});
+
+test('Stage 2 prompt loads only selected domains plus universal read-only helpers', () => {
+  const prompt = buildStage2SystemPrompt(['catalog'], { allowBeta: false });
+
+  // Selected domain actions present
+  assert.ok(prompt.includes('catalog.pdf'));
+  assert.ok(prompt.includes('catalog.list_channel'));
+
+  // Universal read-only helpers present
+  assert.ok(prompt.includes('channel.list'));
+  assert.ok(prompt.includes('account.list'));
+  assert.ok(prompt.includes('fs.inspect_folder'));
+
+  // Unrelated domains excluded
+  assert.ok(!prompt.includes('backup.run'));
+  assert.ok(!prompt.includes('export.chat'));
+  assert.ok(!prompt.includes('clean.my_messages'));
+  assert.ok(!prompt.includes('broadcast.run'));
+});
+
+test('Action Registry validates types/unknown keys/shell injection and builds quoted CLI commands deterministically', () => {
+  const dlRange = getActionByName('download.range');
+  assert.ok(dlRange);
+
+  // Rejects unknown key
+  const unknown = dlRange.validate({ channel: 'Course Vault', evil_flag: 'x' });
+  assert.equal(unknown.ok, false);
+
+  // Rejects invalid integer type
+  const badThread = dlRange.validate({ channel: 'Course Vault', threads: 'four' });
+  assert.equal(badThread.ok, false);
+
+  // Rejects shell injection characters
+  const injected = dlRange.validate({ channel: 'Course; rm -rf /' });
+  assert.equal(injected.ok, false);
+
+  const injectedFrom = dlRange.validate({ channel: 'Course Vault', from: '10 && whoami' });
+  assert.equal(injectedFrom.ok, false);
+
+  // Valid params produce deterministic properly quoted CLI string
+  const valid = dlRange.validate({
+    channel: 'Physics Vault',
+    from: 142,
+    to: 189,
+    dir: 'D:\\My Lectures',
+    types: 'video',
+  });
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    const cmd = dlRange.buildCommand(valid.params);
+    assert.equal(
+      cmd,
+      `mirrorgram download -s ${quoteCliArg('Physics Vault')} --from 142 --to 189 --dir ${quoteCliArg('D:\\My Lectures')} --types video`
+    );
+  }
+
+  // Rejects unknown tool name in Stage 2 decision
+  assert.throws(
+    () =>
+      validateStage2Decision({
+        type: 'call_tool',
+        tool: 'shell.exec',
+        args: { cmd: 'ls' },
+        thought_summary: 'nope',
+      }),
+    /Disallowed or unknown tool/i
+  );
+
+  // Rejects write/confirm tool in call_tool
+  assert.throws(
+    () =>
+      validateStage2Decision({
+        type: 'call_tool',
+        tool: 'download.range',
+        args: { channel: 'Physics Vault' },
+        thought_summary: 'cannot auto run',
+      }),
+    /cannot auto-run via call_tool/i
+  );
+
+  // Ensure credential actions are never registered
+  const registeredNames = ACTION_REGISTRY.map((a) => a.name);
+  assert.ok(!registeredNames.includes('auth.login'));
+  assert.ok(!registeredNames.includes('auth.vault'));
+  assert.ok(!registeredNames.includes('auth.logout'));
+  assert.ok(!registeredNames.includes('ai.setup'));
+});
+
+test('Risk tiers: Tier 1 auto-runs, Tier 2 respects --dry-run, Tier 3 beta blocked without --allow-beta and refuses -y bypass when destructive', async () => {
+  const cfg = makeFakeAiConfig();
+
+  // Tier 1 auto-runs + Tier 2 dry-run plan
+  let readRan = false;
+  let confirmPrompted = false;
+  let stage2Idx = 0;
+  const stage2Replies = [
+    JSON.stringify({
+      type: 'call_tool',
+      tool: 'channel.list',
+      args: { query: 'Physics' },
+      thought_summary: 'Find matching Physics channel',
+    }),
+    JSON.stringify({
+      type: 'confirm_plan',
+      summary: 'Download videos #10-#20 and build a PDF catalog',
+      steps: [
+        { tool: 'download.range', args: { channel: 'Physics Vault', from: 10, to: 20, types: 'video' }, warnings: [] },
+        { tool: 'catalog.pdf', args: { source: 'Physics Vault', mode: 'photo-book' }, warnings: ['Takes a few minutes'] },
+      ],
+      notes: ['Chained multi-step test'],
+    }),
+  ];
+
+  const multiRes = await runTwoStageAgentLoop({
+    userRequest: 'Download videos 10-20 from Physics Vault then build a photo book PDF',
+    config: cfg,
+    dryRun: true,
+    callAiStage1: async () => ({
+      text: JSON.stringify({ domains: ['download', 'catalog'], handoff: null, direct_reply: null }),
+      provider: 'gemini',
+      model: 'gemini-2.5-flash',
+      usedFallback: false,
+    }),
+    callAiStage2: async () => ({
+      text: stage2Replies[stage2Idx++] || '{"type":"abort","reason":"done"}',
+      provider: 'gemini',
+      model: 'gemini-2.5-flash',
+      usedFallback: false,
+    }),
+    runReadTool: async (toolName) => {
+      if (toolName === 'channel.list') {
+        readRan = true;
+        return { count: 1, channels: [{ id: '-1001', title: 'Physics Vault', role: 'source' }] };
+      }
+      return {};
+    },
+    askUser: async () => null,
+    confirmPlan: async () => {
+      confirmPrompted = true;
+      return true;
+    },
+  });
+
+  assert.equal(readRan, true, 'Tier 1 read-only tool must auto-run');
+  assert.equal(confirmPrompted, false, '--dry-run must skip execution prompt');
+  assert.equal(multiRes.status, 'dry_run_plan');
+  assert.equal(multiRes.plan?.steps.length, 2);
+  assert.equal(multiRes.plan?.steps[0].tool, 'download.range');
+  assert.equal(multiRes.plan?.steps[1].tool, 'catalog.pdf');
+  assert.match(multiRes.plan?.steps[0].equivalent_command || '', /^mirrorgram download -s /);
+  assert.match(multiRes.plan?.steps[1].equivalent_command || '', /^mirrorgram catalog pdf -s /);
+
+  // Tier 3 (beta) refused without --allow-beta
+  const betaBlocked = await runTwoStageAgentLoop({
+    userRequest: 'Delete my old messages in General chat',
+    config: cfg,
+    allowBeta: false,
+    callAiStage1: async () => ({
+      text: JSON.stringify({ domains: ['clean'], handoff: null, direct_reply: null }),
+      provider: 'gemini',
+      model: 'gemini-2.5-flash',
+      usedFallback: false,
+    }),
+    runReadTool: async () => ({}),
+    askUser: async () => null,
+    confirmPlan: async () => true,
+  });
+  assert.equal(betaBlocked.status, 'beta_blocked');
+  assert.match(betaBlocked.betaNotice?.dryRunCommand || '', /--dry-run/);
+  assert.match(betaBlocked.betaNotice?.message || '', /--allow-beta/);
+
+  // Destructive beta action refuses -y auto-bypass when non-interactive (runs dry-run preview first)
+  const cleanAction = getActionByName('clean.my_messages')!;
+  const origRun = cleanAction.run;
+  const seenDryRuns: boolean[] = [];
+  (cleanAction as { run: typeof origRun }).run = async (_params, ctx) => {
+    seenDryRuns.push(ctx.dryRun);
+    return { previewed: ctx.dryRun };
+  };
+  try {
+    const destructivePlan = validateStage2Decision(
+      {
+        type: 'confirm_plan',
+        summary: 'Clean old messages',
+        steps: [{ tool: 'clean.my_messages', args: { chat: 'General', before: '2025-01-01' } }],
+        notes: [],
+      },
+      { allowBeta: true }
+    );
+    assert.equal(destructivePlan.type, 'confirm_plan');
+    if (destructivePlan.type === 'confirm_plan') {
+      const outcome = await executeValidatedPlanSteps({
+        plan: destructivePlan,
+        globalOpts: makeFakeGlobalOpts({ yes: true }),
+        interactive: false,
+        allowBeta: true,
+        aiConfig: cfg,
+        pool: new Map(),
+        onPreflightCaptured: () => {},
+        c: createColorizer(false),
+      });
+      assert.equal(outcome.ok, false);
+      assert.deepEqual(seenDryRuns, [true], 'Must run dry-run preview and refuse real execution when non-interactive even with -y');
+      assert.match(outcome.blocked || '', /ignores --yes/i);
+    }
+  } finally {
+    (cleanAction as { run: typeof origRun }).run = origRun;
+  }
+});
+
+test('Two-door launcher renders cleanly with and without a Gemini key and removes duplicate Smart Assistant row', () => {
+  const noKey: CachedGeminiStatus = {
+    state: 'not_configured',
+    modelId: 'gemini-2.5-flash',
+    displayName: 'Gemini 2.5 Flash',
+    maskedKey: '(not set)',
+    keySource: 'default',
+    lastStatus: null,
+    lastConnectedAt: null,
+    lastCheckedAt: null,
+    lastLatencyMs: null,
+    lastError: null,
+    availableModelCount: null,
+  };
+  const withKey: CachedGeminiStatus = {
+    ...noKey,
+    state: 'connected',
+    maskedKey: 'AIza...6789',
+    keySource: 'db',
+    lastStatus: 'connected',
+    lastLatencyMs: 120,
+  };
+
+  const doorsNoKey = buildTwoDoorLauncherOptions('1.0.0', noKey, null);
+  assert.equal(doorsNoKey[0].value, '__door_manual__');
+  assert.equal(doorsNoKey[1].value, '__door_ai_setup__');
+  assert.equal(doorsNoKey[2].value, '__exit__');
+
+  const doorsWithKey = buildTwoDoorLauncherOptions('1.0.0', withKey, null);
+  assert.equal(doorsWithKey[0].value, '__door_ai_assistant__');
+  assert.equal(doorsWithKey[1].value, '__door_manual__');
+  assert.equal(doorsWithKey[2].value, '__door_ai_settings__');
+  assert.equal(doorsWithKey[3].value, '__exit__');
+
+  // Manual domain list must NOT contain duplicate Smart Assistant / agent entry
+  const manualOpts = buildLauncherDomainOptions('1.0.0', null, { includeBack: true });
+  assert.ok(!manualOpts.some((o) => o.value === '__smart_assistant__' || o.value === 'agent'));
+  assert.ok(!manualOpts.some((o) => /BYOK AI/i.test(o.label) || /BYOK AI/i.test(o.hint)));
+  assert.equal(manualOpts[manualOpts.length - 1].value, '__back__');
+});
+
+test('Lowercase -u update alias works at root level without colliding with subcommand -u/--url', () => {
+  // Root-level `-u` rewrites cleanly to `-U`
+  assert.deepEqual(normalizeRootUpdateAlias(['node', 'mirrorgram', '-u']), [
+    'node',
+    'mirrorgram',
+    '-U',
+  ]);
+  assert.deepEqual(
+    normalizeRootUpdateAlias(['node', 'mirrorgram', '--dry-run', '-u', '--json']),
+    ['node', 'mirrorgram', '--dry-run', '-U', '--json']
+  );
+
+  // Subcommand `-u <t.me_link>` is left 100% intact
+  assert.deepEqual(
+    normalizeRootUpdateAlias(['node', 'mirrorgram', 'download', 'run', '-u', 'https://t.me/x/1']),
+    ['node', 'mirrorgram', 'download', 'run', '-u', 'https://t.me/x/1']
+  );
+  assert.deepEqual(
+    normalizeRootUpdateAlias(['node', 'mirrorgram', 'backup', 'run', '-u', 'https://t.me/y/2']),
+    ['node', 'mirrorgram', 'backup', 'run', '-u', 'https://t.me/y/2']
+  );
+
+  // `--config -u` value is skipped safely
+  assert.deepEqual(
+    normalizeRootUpdateAlias(['node', 'mirrorgram', '--config', '-u', 'backup', 'run']),
+    ['node', 'mirrorgram', '--config', '-u', 'backup', 'run']
+  );
+
+  const program = createCliProgram(['node', 'mirrorgram', '--help']);
+  const rootUpdateOpt = program.options.find((o) => o.long === '--update');
+  assert.ok(rootUpdateOpt);
+  assert.equal(rootUpdateOpt.short, '-U');
+  // Root must NOT claim `-u` as a Commander option so subcommands keep `-u, --url`
+  assert.ok(!program.options.some((o) => o.short === '-u'));
+
+  const dlCmd = program.commands.find((cmd) => cmd.name() === 'download');
+  assert.ok(dlCmd);
+  const dlRunCmd = dlCmd.commands.find((cmd) => cmd.name() === 'run');
+  assert.ok(dlRunCmd);
+  assert.ok(dlRunCmd.options.some((o) => o.short === '-u' && o.long === '--url'));
+});
+
+test('Graceful no-key fallback and secret redaction during sanitized error recovery', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-router-nokey-'));
+  try {
+    const res = spawnSync(
+      TSX_BIN,
+      [path.join(REPO_ROOT, 'src', 'cli.ts'), 'do', 'list my channels', '--json', '--ignore-config'],
+      {
+        cwd: REPO_ROOT,
+        env: {
+          ...process.env,
+          TELEGRAM_STUDIO_DATA_DIR: tmpDir,
+          GEMINI_API_KEY: '',
+          MIRRORGRAM_AI_KEY: '',
+        },
+        encoding: 'utf8',
+        timeout: 25_000,
+      }
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const json = JSON.parse(res.stdout);
+    assert.equal(json.ai_configured, false);
+    assert.match(json.message, /mirrorgram ai setup/i);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const secretKey = 'AIzaSyNeverLeakThisKeyInRecovery99999';
+  registerActiveSecretForRedaction(secretKey);
+  let promptSeen = '';
+  const recovery = await runAgentErrorRecovery({
+    err: new Error(`ENOSPC failed with key=${secretKey}`),
+    stateSummary: { dir: '/tmp', token: secretKey },
+    config: makeFakeAiConfig(),
+    callAi: async (msgs) => {
+      promptSeen = msgs.map((m) => m.content).join('\n');
+      return {
+        text: JSON.stringify({
+          type: 'ask_user',
+          question: 'Disk is full. Choose another folder?',
+          options: ['Choose a different destination folder', 'Stop here'],
+          allow_custom: true,
+        }),
+        provider: 'gemini',
+        model: 'gemini-2.5-flash',
+        usedFallback: false,
+      };
+    },
+  });
+  assert.equal(recovery.sanitizedError.code, 'ENOSPC');
+  assert.ok(!promptSeen.includes(secretKey));
+});

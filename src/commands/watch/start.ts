@@ -112,7 +112,7 @@ export function attachWatchOptions(cmd: Command): Command {
     .option('--rebrand', 'Enable entity-safe caption rebranding for mirrored posts')
     .option('--cover <path>', 'Path to a custom JPEG video cover image for mirrored videos')
     .option('--sync-list', 'Update the linked <Dest> list catalog channel after each mirrored post')
-    .option('--ai-filter <criteria>', 'Filter incoming posts with a BYOK AI rule before mirroring')
+    .option('--ai-filter <criteria>', 'Filter incoming posts with a Gemini AI rule before mirroring')
     .option('--ai-fail-mode <mode>', 'When --ai-filter errors: skip (default) or allow', 'skip')
     .option('--translate <language>', 'Translate captions/texts while preserving URLs & @handles (forces relay)')
     .option('--ai-rename', 'Generate readable sanitized document filenames before uploading')

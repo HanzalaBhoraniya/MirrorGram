@@ -71,14 +71,14 @@ export const ALL_DOMAINS: readonly CommandDomain[] = [
   { name: 'schedule', description: 'Queue native server-side scheduled messages and quick Saved Messages notes', implemented: true },
   { name: 'away', description: 'Run a cooldown-protected auto-responder for incoming private DMs', implemented: true },
   { name: 'ai', description: 'Optional Gemini AI: setup, live model picker, status, transcribe, digest, index & ask', implemented: true },
-  { name: 'agent', description: 'Smart Assistant (BYOK AI) — inspect, clarify, confirm plan & execute safely', implemented: true },
+  { name: 'agent', description: 'AI Assistant (Gemini) — 2-stage router to inspect, clarify, confirm & run safely', implemented: true },
   { name: 'mcp', description: 'Run local stdio JSON-RPC 2.0 MCP server for Claude Desktop, Cursor & Codex', implemented: true },
   { name: 'launch', description: 'Run preflight rule, slowmode, permission & mod-bot checks on a group', implemented: true },
   { name: 'audit', description: 'Verify SQLite DB integrity, snapshots, and redacted logs', implemented: true },
 ];
 
 const INTERACTIVE_DOMAINS: readonly CommandDomain[] = ALL_DOMAINS.filter(
-  (d) => d.name !== 'mcp'
+  (d) => d.name !== 'mcp' && d.name !== 'agent'
 );
 
 function readPackageVersion(): string {
@@ -230,7 +230,7 @@ function startCliPreviewServer(version: string, port: number, host: string): voi
 <body>
   <main>
     <h1>MirrorGram CLI v${escapeHtml(version)}</h1>
-    <p class="sub">All 19 CLI domains ready — auth vault, channels, adaptive backup + Forum Topics, parallel swarm downloader + video picker, catalogs, rebrand, universal exporter, live watch daemon, contact groups, DM broadcaster, inbox triage, chat hygiene, native scheduler + note, away responder, BYOK AI workflows, Smart Employee agent (do), stdio MCP server, group launch check, audit &amp; self-updater.</p>
+    <p class="sub">All 19 CLI domains ready — auth vault, channels, adaptive backup + Forum Topics, parallel swarm downloader + video picker, catalogs, rebrand, universal exporter, live watch daemon, contact groups, DM broadcaster, inbox triage, chat hygiene, native scheduler + note, away responder, Gemini AI workflows, 2-stage AI Assistant (do), stdio MCP server, group launch check, audit &amp; self-updater.</p>
     <div class="box">
       <div><span class="prompt">$</span> mirrorgram auth login | status | logout | vault</div>
       <div><span class="prompt">$</span> mirrorgram channel list | import | create | permissions | repair</div>
@@ -465,11 +465,18 @@ export function createCliProgram(argv: string[] = process.argv): Command {
   return program;
 }
 
-export function buildLauncherDomainOptions(
+export interface LauncherOptionItem {
+  value: string;
+  label: string;
+  hint: string;
+}
+
+export function buildTwoDoorLauncherOptions(
   version: string,
+  geminiStatus: ReturnType<typeof getCachedGeminiStatus>,
   updateNotice: { update_available: boolean; latest_version: string } | null
-): Array<{ value: string; label: string; hint: string }> {
-  const topUpdateOption = updateNotice?.update_available
+): LauncherOptionItem[] {
+  const topUpdateOption: LauncherOptionItem[] = updateNotice?.update_available
     ? [
         {
           value: '__self_update__',
@@ -479,28 +486,121 @@ export function buildLauncherDomainOptions(
       ]
     : [];
 
+  const hasGeminiKey =
+    geminiStatus.state === 'connected' ||
+    geminiStatus.state === 'configured' ||
+    geminiStatus.state === 'error';
+
+  if (hasGeminiKey) {
+    return [
+      ...topUpdateOption,
+      {
+        value: '__door_ai_assistant__',
+        label: 'AI Assistant (Plain English)',
+        hint: 'Tell MirrorGram what you want done; Gemini inspects state, clarifies & runs safely',
+      },
+      {
+        value: '__door_manual__',
+        label: 'Browse Commands (Manual)',
+        hint: 'Open the full command domain menu (auth, channel, backup, download, ...)',
+      },
+      {
+        value: '__door_ai_settings__',
+        label: 'AI Settings & Tools (Gemini)',
+        hint: 'setup, model picker, status, transcribe, digest, index & ask',
+      },
+      { value: '__exit__', label: 'Exit', hint: 'Close MirrorGram CLI' },
+    ];
+  }
+
   return [
     ...topUpdateOption,
-    ...INTERACTIVE_DOMAINS.map((d) =>
-      d.name === 'agent'
-        ? {
-            value: '__smart_assistant__',
-            label: 'Smart Assistant (BYOK AI)',
-            hint: 'Plain-English operator — inspects, clarifies & confirms before running',
-          }
-        : {
-            value: d.name,
-            label: d.name.padEnd(10),
-            hint: d.description,
-          }
-    ),
+    {
+      value: '__door_manual__',
+      label: 'Browse Commands (Manual)',
+      hint: 'Works 100% offline with zero AI key required',
+    },
+    {
+      value: '__door_ai_setup__',
+      label: 'AI Assistant (Set up Gemini key)',
+      hint: 'Connect your free Gemini API key, then launch plain-English Assistant mode',
+    },
+    { value: '__exit__', label: 'Exit', hint: 'Close MirrorGram CLI' },
+  ];
+}
+
+export function buildLauncherDomainOptions(
+  version: string,
+  updateNotice: { update_available: boolean; latest_version: string } | null,
+  options: { includeBack?: boolean } = {}
+): LauncherOptionItem[] {
+  const topUpdateOption: LauncherOptionItem[] = updateNotice?.update_available
+    ? [
+        {
+          value: '__self_update__',
+          label: `Update MirrorGram (v${version} -> v${updateNotice.latest_version})`,
+          hint: 'Download, verify SHA-256 & update in-place',
+        },
+      ]
+    : [];
+
+  const navTail: LauncherOptionItem[] = options.includeBack
+    ? [{ value: '__back__', label: 'Back', hint: 'Return to main menu' }]
+    : [{ value: '__exit__', label: 'Exit', hint: 'Close MirrorGram CLI' }];
+
+  return [
+    ...topUpdateOption,
+    ...INTERACTIVE_DOMAINS.map((d) => ({
+      value: d.name,
+      label: d.name.padEnd(10),
+      hint: d.description,
+    })),
     {
       value: '__update__',
       label: 'update'.padEnd(10),
       hint: 'Check for latest MirrorGram CLI release',
     },
-    { value: '__exit__', label: 'Exit', hint: 'Close MirrorGram CLI' },
+    ...navTail,
   ];
+}
+
+async function runAiSubmenu(
+  c: ReturnType<typeof createColorizer>
+): Promise<string[] | null> {
+  const aiBadge = formatGeminiHeaderBadge(getCachedGeminiStatus(), c);
+  const sub = await p.select({
+    message: `Choose a Gemini AI command — ${aiBadge}:`,
+    options: [
+      { value: 'setup', label: 'setup', hint: 'Connect Gemini API key & pick a live model' },
+      { value: 'model', label: 'Change Gemini Model', hint: 'Switch live model (reuses saved key)' },
+      { value: 'status', label: 'Check Gemini Status', hint: 'Test live connection & measure latency' },
+      { value: 'digest', label: 'digest', hint: 'Summarize unread dialogs or a channel (--since 24h)' },
+      { value: 'transcribe', label: 'transcribe', hint: 'Transcribe voice/audio notes via Gemini' },
+      { value: 'index', label: 'index', hint: 'Index channel messages into local FTS5 archive' },
+      { value: 'ask', label: 'ask', hint: 'Ask questions across indexed archive with citations' },
+      { value: '__back__', label: 'Back', hint: 'Return to menu' },
+    ],
+  });
+  if (p.isCancel(sub) || sub === '__back__') return null;
+  if (sub === 'ask') {
+    const q = await p.text({ message: 'Enter your archive question:' });
+    if (p.isCancel(q) || !String(q || '').trim()) return null;
+    return ['ai', 'ask', String(q).trim()];
+  }
+  return ['ai', String(sub)];
+}
+
+async function runParsedSubArgs(subArgs: string[]): Promise<void> {
+  const program = createCliProgram(['node', 'mirrorgram', ...subArgs]);
+  try {
+    await program.parseAsync(['node', 'mirrorgram', ...subArgs]);
+  } catch (err) {
+    if (err instanceof CliCancelledError) {
+      p.log.warn(err.message);
+    } else {
+      p.log.error(err instanceof Error ? err.message : String(err));
+    }
+  }
 }
 
 async function runInteractiveLauncher(version: string): Promise<void> {
@@ -508,25 +608,121 @@ async function runInteractiveLauncher(version: string): Promise<void> {
   const c = createColorizer(useColor);
 
   p.intro(c.bgCyanBlack(` MirrorGram CLI v${version} `));
-  const initialGeminiBadge = formatGeminiHeaderBadge(getCachedGeminiStatus(), c);
-  p.log.message(initialGeminiBadge);
 
   let updateNotice = await checkForCachedUpdate({ currentVersion: version }).catch(() => null);
   if (updateNotice?.update_available) {
     p.log.info(
       c.yellow(
-        `Update available: v${updateNotice.latest_version} -> run "mirrorgram -U" to update`
+        `Update available: v${updateNotice.latest_version} -> run "mirrorgram -u" to update`
       )
     );
   }
 
+  let view: 'root' | 'manual' = 'root';
+
   while (true) {
+    const cachedGemini = getCachedGeminiStatus();
+    if (view === 'root') {
+      p.log.message(formatGeminiHeaderBadge(cachedGemini, c));
+      const door = await p.select({
+        message: 'How would you like to use MirrorGram?',
+        options: buildTwoDoorLauncherOptions(version, cachedGemini, updateNotice),
+      });
+
+      if (p.isCancel(door) || door === '__exit__') {
+        p.outro(c.dim('Goodbye.'));
+        return;
+      }
+
+      if (door === '__self_update__') {
+        const sp = p.spinner();
+        sp.start('Downloading latest MirrorGram release & verifying SHA-256...');
+        try {
+          let spinnerStopped = false;
+          const stopSpinner = (msg?: string) => {
+            if (!spinnerStopped) {
+              sp.stop(msg);
+              spinnerStopped = true;
+            }
+          };
+          const outcome = await runInteractiveUpdateFlow({
+            version,
+            installImmediately: true,
+            onStatus: (level, msg) => {
+              stopSpinner();
+              if (level === 'success') p.log.success(c.green(msg));
+              else if (level === 'error') p.log.error(msg);
+              else p.log.info(c.cyan(msg));
+            },
+          });
+          stopSpinner();
+          updateNotice = outcome.updateNotice
+            ? {
+                current_version: version,
+                latest_version: outcome.updateNotice.latest_version,
+                update_available: true,
+                release_url: updateNotice?.release_url ?? null,
+                from_cache: false,
+              }
+            : null;
+          if (outcome.updated) {
+            p.outro(c.green(`Restart MirrorGram to run v${outcome.latestVersion || 'latest'}.`));
+            return;
+          }
+        } catch (err) {
+          sp.stop('Update failed');
+          p.log.error(err instanceof Error ? err.message : String(err));
+        }
+        continue;
+      }
+
+      if (door === '__door_ai_assistant__') {
+        await runParsedSubArgs(['agent']);
+        continue;
+      }
+
+      if (door === '__door_ai_settings__') {
+        const aiArgs = await runAiSubmenu(c);
+        if (aiArgs) await runParsedSubArgs(aiArgs);
+        continue;
+      }
+
+      if (door === '__door_ai_setup__') {
+        await runParsedSubArgs(['ai', 'setup']);
+        const afterSetup = getCachedGeminiStatus();
+        if (
+          afterSetup.state === 'connected' ||
+          afterSetup.state === 'configured'
+        ) {
+          const launchNow = await p.confirm({
+            message: 'Gemini is connected! Launch AI Assistant mode now?',
+            initialValue: true,
+          });
+          if (!p.isCancel(launchNow) && launchNow) {
+            await runParsedSubArgs(['agent']);
+          }
+        }
+        continue;
+      }
+
+      if (door === '__door_manual__') {
+        view = 'manual';
+        continue;
+      }
+      continue;
+    }
+
     const selectedDomain = await p.select({
       message: 'Select a command domain:',
-      options: buildLauncherDomainOptions(version, updateNotice),
+      options: buildLauncherDomainOptions(version, updateNotice, { includeBack: true }),
     });
 
-    if (p.isCancel(selectedDomain) || selectedDomain === '__exit__') {
+    if (p.isCancel(selectedDomain) || selectedDomain === '__back__') {
+      view = 'root';
+      continue;
+    }
+
+    if (selectedDomain === '__exit__') {
       p.outro(c.dim('Goodbye.'));
       return;
     }
@@ -598,14 +794,6 @@ async function runInteractiveLauncher(version: string): Promise<void> {
         p.log.error(err instanceof Error ? err.message : String(err));
       }
       continue;
-    } else if (selectedDomain === '__smart_assistant__') {
-      const req = await p.text({
-        message: 'What would you like MirrorGram to do?',
-        placeholder: 'e.g. download videos from Course Vault into ./videos',
-      });
-      if (p.isCancel(req)) continue;
-      const trimmedReq = String(req || '').trim();
-      subArgs = trimmedReq ? ['agent', trimmedReq] : ['agent'];
     } else if (selectedDomain === 'auth') {
       const sub = await p.select({
         message: 'Choose an auth command:',
@@ -786,28 +974,9 @@ async function runInteractiveLauncher(version: string): Promise<void> {
       if (p.isCancel(sub) || sub === '__back__') continue;
       subArgs = sub === 'dry-run' ? ['away', 'start', '--dry-run'] : ['away', 'start'];
     } else if (selectedDomain === 'ai') {
-      const aiBadge = formatGeminiHeaderBadge(getCachedGeminiStatus(), c);
-      const sub = await p.select({
-        message: `Choose a Gemini AI command — ${aiBadge}:`,
-        options: [
-          { value: 'setup', label: 'setup', hint: 'Connect Gemini API key & pick a live model' },
-          { value: 'model', label: 'Change Gemini Model', hint: 'Switch live model (reuses saved key)' },
-          { value: 'status', label: 'Check Gemini Status', hint: 'Test live connection & measure latency' },
-          { value: 'digest', label: 'digest', hint: 'Summarize unread dialogs or a channel (--since 24h)' },
-          { value: 'transcribe', label: 'transcribe', hint: 'Transcribe voice/audio notes via Gemini' },
-          { value: 'index', label: 'index', hint: 'Index channel messages into local FTS5 archive' },
-          { value: 'ask', label: 'ask', hint: 'Ask questions across indexed archive with citations' },
-          { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
-        ],
-      });
-      if (p.isCancel(sub) || sub === '__back__') continue;
-      if (sub === 'ask') {
-        const q = await p.text({ message: 'Enter your archive question:' });
-        if (p.isCancel(q) || !String(q || '').trim()) continue;
-        subArgs = ['ai', 'ask', String(q).trim()];
-      } else {
-        subArgs = ['ai', String(sub)];
-      }
+      const aiArgs = await runAiSubmenu(c);
+      if (!aiArgs) continue;
+      subArgs = aiArgs;
     } else if (selectedDomain === 'launch') {
       const groupTarget = await p.text({
         message: 'Enter group @username, t.me link, ID, or saved title to preflight-check (blank to pick saved):',
@@ -834,23 +1003,14 @@ async function runInteractiveLauncher(version: string): Promise<void> {
     }
 
     if (subArgs) {
-      const program = createCliProgram(['node', 'mirrorgram', ...subArgs]);
-      try {
-        await program.parseAsync(['node', 'mirrorgram', ...subArgs]);
-      } catch (err) {
-        if (err instanceof CliCancelledError) {
-          p.log.warn(err.message);
-        } else {
-          p.log.error(err instanceof Error ? err.message : String(err));
-        }
-      }
+      await runParsedSubArgs(subArgs);
     }
   }
 }
 
 function emitCachedInteractiveUpdateNotice(version: string, userArgs: string[]): void {
   if (!process.stdout.isTTY || !process.stderr.isTTY) return;
-  const silentFlags = new Set(['--json', '-y', '--yes', '-U', '--update', '-v', '--version', '-h', '--help', 'update']);
+  const silentFlags = new Set(['--json', '-y', '--yes', '-u', '-U', '--update', '-v', '--version', '-h', '--help', 'update']);
   if (userArgs.some((arg) => silentFlags.has(arg))) return;
 
   const cached = readUpdateCache();
@@ -869,9 +1029,36 @@ function emitCachedInteractiveUpdateNotice(version: string, userArgs: string[]):
   }
 }
 
+/**
+ * Maps lowercase `-u` to `-U` (`--update`) ONLY when used at the root CLI level
+ * (before any subcommand token), so subcommands like `download -u <url>`,
+ * `backup run -u <url>`, and `export -u <url>` keep their `-u, --url` flag intact.
+ */
+export function normalizeRootUpdateAlias(argv: string[]): string[] {
+  const out = [...argv];
+  for (let i = 2; i < out.length; i++) {
+    const token = out[i];
+    if (token === '--') break;
+    if (token === '--config') {
+      i++; // skip config path value
+      continue;
+    }
+    if (token === '-u') {
+      out[i] = '-U';
+      continue;
+    }
+    if (!token.startsWith('-')) {
+      // Hit subcommand / positional argument; stop rewriting so subcommand `-u/--url` is untouched
+      break;
+    }
+  }
+  return out;
+}
+
 export async function runCli(argv: string[] = process.argv): Promise<void> {
   const version = readPackageVersion();
-  const userArgs = argv.slice(2);
+  const normalizedArgv = normalizeRootUpdateAlias(argv);
+  const userArgs = normalizedArgv.slice(2);
 
   const previewArgs = parsePreviewServerArgs(userArgs);
   if (previewArgs) {
@@ -888,7 +1075,7 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
       return;
     }
     const config = loadMirrorGramConfig();
-    const useColor = shouldUseColorFromArgv(argv);
+    const useColor = shouldUseColorFromArgv(normalizedArgv);
     const c = createColorizer(useColor);
     const domainList = ALL_DOMAINS.map(
       (d) => `  ${c.cyan(d.name.padEnd(10))} ${c.dim(d.description)}`
@@ -909,8 +1096,8 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
 
   emitCachedInteractiveUpdateNotice(version, userArgs);
 
-  const program = createCliProgram(argv);
-  await program.parseAsync(argv);
+  const program = createCliProgram(normalizedArgv);
+  await program.parseAsync(normalizedArgv);
 }
 
 function isDirectExecution(): boolean {

@@ -1,4 +1,16 @@
 import { redactText } from '../../server/paths.ts';
+import { getActionByName, getScopedActionsForDomains, type ActionDomain } from './action_registry.ts';
+import {
+  DEFAULT_MAX_AGENT_TURNS_V2,
+  DEFAULT_MAX_READ_TOOLS_PER_TURN,
+  buildStage2SystemPrompt,
+  parseStage2DecisionText,
+  resolveHandoffTarget,
+  runStage1DomainRouter,
+  type Stage2AskUserDecision,
+  type Stage2ConfirmPlanDecision,
+  type Stage2Decision,
+} from './agent_router.ts';
 import {
   callAiChat,
   type AiChatMessage,
@@ -625,3 +637,323 @@ export async function runAgentErrorRecovery(options: {
     decision: defaultRecoveryDecision(sanitizedError),
   };
 }
+
+export interface TwoStageLoopResult {
+  status:
+    | 'confirmed'
+    | 'dry_run_plan'
+    | 'handoff'
+    | 'direct_reply'
+    | 'beta_blocked'
+    | 'aborted'
+    | 'cancelled'
+    | 'max_turns'
+    | 'error';
+  domains: ActionDomain[];
+  plan?: Stage2ConfirmPlanDecision;
+  handoff?: { command: string; reason: string };
+  directReply?: string;
+  betaNotice?: { actionName: string; dryRunCommand: string; message: string };
+  reason?: string;
+  turnsUsed: number;
+  toolCallsMade: number;
+  history: Array<{
+    step: number;
+    decision: Stage2Decision;
+    toolResult?: unknown;
+    userReply?: string;
+    confirmed?: boolean;
+  }>;
+}
+
+export async function runTwoStageAgentLoop(options: {
+  userRequest: string;
+  config: ResolvedAiConfig;
+  allowBeta?: boolean;
+  dryRun?: boolean;
+  maxTurns?: number;
+  maxReadToolsPerTurn?: number;
+  runReadTool: (toolName: string, args: Record<string, unknown>) => Promise<unknown>;
+  askUser: (decision: Stage2AskUserDecision) => Promise<string | null>;
+  confirmPlan: (decision: Stage2ConfirmPlanDecision) => Promise<boolean>;
+  callAiStage1?: (messages: AiChatMessage[], config: ResolvedAiConfig) => Promise<AiChatResponse>;
+  callAiStage2?: (messages: AiChatMessage[], config: ResolvedAiConfig) => Promise<AiChatResponse>;
+  onThought?: (summary: string, tool: string) => void;
+  onError?: (msg: string) => void;
+}): Promise<TwoStageLoopResult> {
+  const allowBeta = Boolean(options.allowBeta);
+  const maxTurns = Math.max(1, Math.min(20, options.maxTurns ?? DEFAULT_MAX_AGENT_TURNS_V2));
+  const maxReadTools = Math.max(
+    1,
+    Math.min(6, options.maxReadToolsPerTurn ?? DEFAULT_MAX_READ_TOOLS_PER_TURN)
+  );
+
+  // Stage 1: tiny domain picker
+  let route;
+  try {
+    route = await runStage1DomainRouter({
+      userRequest: options.userRequest,
+      config: options.config,
+      callAi: options.callAiStage1,
+    });
+  } catch (err) {
+    const msg = redactText(err instanceof Error ? err.message : String(err));
+    options.onError?.(msg);
+    return {
+      status: 'error',
+      domains: [],
+      reason: msg,
+      turnsUsed: 0,
+      toolCallsMade: 0,
+      history: [],
+    };
+  }
+
+  if (route.handoff) {
+    return {
+      status: 'handoff',
+      domains: [],
+      handoff: resolveHandoffTarget(route.handoff),
+      turnsUsed: 0,
+      toolCallsMade: 0,
+      history: [],
+    };
+  }
+
+  if (route.domains.length === 0) {
+    return {
+      status: 'direct_reply',
+      domains: [],
+      directReply:
+        route.direct_reply ||
+        'I can help inspect channels, download video ranges/media, run backups, generate PDF catalogs, export chats, check group rules, or check logs.',
+      turnsUsed: 0,
+      toolCallsMade: 0,
+      history: [],
+    };
+  }
+
+  const scoped = getScopedActionsForDomains(route.domains, { allowBeta });
+
+  // Fast guardrail: if ALL actions in the picked domain(s) are beta and --allow-beta is not passed
+  if (!allowBeta && scoped.planActions.length === 0 && scoped.disabledBetaActions.length > 0) {
+    const firstBeta = scoped.disabledBetaActions[0];
+    const dryRunCommand = firstBeta.buildCommand({});
+    return {
+      status: 'beta_blocked',
+      domains: route.domains,
+      betaNotice: {
+        actionName: firstBeta.name,
+        dryRunCommand,
+        message: `The "${firstBeta.domain}" workflow is still marked experimental (beta) and is disabled in AI mode by default. You can run it directly with --dry-run (${dryRunCommand}), or re-run the assistant with --allow-beta to preview it first.`,
+      },
+      turnsUsed: 0,
+      toolCallsMade: 0,
+      history: [],
+    };
+  }
+
+  const invokeAi =
+    options.callAiStage2 ??
+    ((messages: AiChatMessage[], config: ResolvedAiConfig) =>
+      callAiChat({
+        messages,
+        config,
+        jsonMode: true,
+        temperature: 0.1,
+        maxTokens: 900,
+      }));
+
+  const messages: AiChatMessage[] = [
+    { role: 'system', content: buildStage2SystemPrompt(route.domains, { allowBeta }) },
+    { role: 'user', content: redactText(String(options.userRequest || '').trim()) },
+  ];
+
+  const history: TwoStageLoopResult['history'] = [];
+  let turnsUsed = 0;
+  let toolCallsMade = 0;
+  let consecutiveReadTools = 0;
+  let schemaRetryUsed = false;
+
+  while (turnsUsed < maxTurns) {
+    let aiResp: AiChatResponse;
+    try {
+      aiResp = await invokeAi(messages, options.config);
+    } catch (err) {
+      const msg = redactText(err instanceof Error ? err.message : String(err));
+      options.onError?.(msg);
+      return {
+        status: 'error',
+        domains: route.domains,
+        reason: msg,
+        turnsUsed,
+        toolCallsMade,
+        history,
+      };
+    }
+
+    let decision: Stage2Decision;
+    try {
+      decision = parseStage2DecisionText(aiResp.text, {
+        allowBeta,
+        scopedNames: scoped.allAllowedNames,
+      });
+      schemaRetryUsed = false;
+    } catch (err) {
+      const parseErr = err instanceof Error ? err.message : String(err);
+      if (!schemaRetryUsed) {
+        schemaRetryUsed = true;
+        messages.push({ role: 'assistant', content: aiResp.text.slice(0, 800) });
+        messages.push({
+          role: 'user',
+          content: `Your previous reply was rejected (${parseErr}). Respond ONLY with one valid JSON object using ONLY tools from your scoped lists.`,
+        });
+        continue;
+      }
+      return {
+        status: 'error',
+        domains: route.domains,
+        reason: parseErr,
+        turnsUsed,
+        toolCallsMade,
+        history,
+      };
+    }
+
+    messages.push({ role: 'assistant', content: JSON.stringify(decision) });
+
+    if (decision.type === 'call_tool') {
+      if (consecutiveReadTools >= maxReadTools) {
+        messages.push({
+          role: 'user',
+          content: `Read-only tool limit (${maxReadTools}) reached for this turn. Either ask_user, emit confirm_plan, handoff, or abort.`,
+        });
+        turnsUsed++;
+        consecutiveReadTools = 0;
+        continue;
+      }
+
+      const actionDef = getActionByName(decision.tool);
+      if (!actionDef || actionDef.riskTier !== 'read') {
+        return {
+          status: 'error',
+          domains: route.domains,
+          reason: `Disallowed non-read tool "${decision.tool}" attempted in call_tool.`,
+          turnsUsed,
+          toolCallsMade,
+          history,
+        };
+      }
+
+      consecutiveReadTools++;
+      toolCallsMade++;
+      options.onThought?.(decision.thought_summary, decision.tool);
+
+      let toolOutput: unknown;
+      try {
+        toolOutput = await options.runReadTool(decision.tool, decision.args);
+      } catch (err) {
+        const sanitized = sanitizeErrorForLlm(err);
+        toolOutput = { error: true, code: sanitized.code, message: sanitized.message };
+      }
+
+      history.push({ step: history.length + 1, decision, toolResult: toolOutput });
+      messages.push({
+        role: 'user',
+        content: `TOOL_RESULT (${decision.tool}): ${serializeToolResultForLlm(toolOutput)}`,
+      });
+      continue;
+    }
+
+    consecutiveReadTools = 0;
+    turnsUsed++;
+
+    if (decision.type === 'ask_user') {
+      const answer = await options.askUser(decision);
+      if (answer === null) {
+        history.push({ step: history.length + 1, decision });
+        return {
+          status: 'cancelled',
+          domains: route.domains,
+          reason: 'User cancelled prompt.',
+          turnsUsed,
+          toolCallsMade,
+          history,
+        };
+      }
+      const cleanAnswer = redactText(answer.trim());
+      history.push({ step: history.length + 1, decision, userReply: cleanAnswer });
+      messages.push({ role: 'user', content: `USER_REPLY: ${cleanAnswer}` });
+      continue;
+    }
+
+    if (decision.type === 'confirm_plan') {
+      if (options.dryRun) {
+        history.push({ step: history.length + 1, decision, confirmed: false });
+        return {
+          status: 'dry_run_plan',
+          domains: route.domains,
+          plan: decision,
+          turnsUsed,
+          toolCallsMade,
+          history,
+        };
+      }
+
+      const confirmed = await options.confirmPlan(decision);
+      history.push({ step: history.length + 1, decision, confirmed });
+      if (!confirmed) {
+        return {
+          status: 'cancelled',
+          domains: route.domains,
+          plan: decision,
+          reason: 'Plan declined by user.',
+          turnsUsed,
+          toolCallsMade,
+          history,
+        };
+      }
+      return {
+        status: 'confirmed',
+        domains: route.domains,
+        plan: decision,
+        turnsUsed,
+        toolCallsMade,
+        history,
+      };
+    }
+
+    if (decision.type === 'handoff') {
+      history.push({ step: history.length + 1, decision });
+      return {
+        status: 'handoff',
+        domains: route.domains,
+        handoff: { command: decision.command, reason: decision.reason },
+        turnsUsed,
+        toolCallsMade,
+        history,
+      };
+    }
+
+    // abort
+    history.push({ step: history.length + 1, decision });
+    return {
+      status: 'aborted',
+      domains: route.domains,
+      reason: decision.reason,
+      turnsUsed,
+      toolCallsMade,
+      history,
+    };
+  }
+
+  return {
+    status: 'max_turns',
+    domains: route.domains,
+    reason: `Reached maximum clarification limit (${maxTurns} turns) without a confirmed plan.`,
+    turnsUsed,
+    toolCallsMade,
+    history,
+  };
+}
+

@@ -8,6 +8,22 @@ MirrorGram compiles into a single zero-dependency executable for **Windows, Linu
 
 ---
 
+## Two Ways to Use MirrorGram
+
+Running `mirrorgram` with no arguments opens a **two-door launcher** so you can pick whichever style fits the moment:
+
+1. **Manual Mode (Arrow Keys & Flags)** — Works 100% offline with zero AI key required. Browse domains (`auth`, `channel`, `backup`, `download`, `catalog`, `rebrand`, `export`, `watch`, `group`, `broadcast`, `inbox`, `clean`, `schedule`, `away`, `ai`, `launch`, `audit`, `update`) or run flags directly in scripts.
+2. **AI Assistant Mode (Plain English via Gemini)** — Run `mirrorgram do "Download videos from Physics Vault into ./lectures"` (or pick Door 1 inside `mirrorgram`). MirrorGram uses a **2-stage Action Registry** powered by your own Gemini API key to inspect real state, ask clarifying questions, show the exact equivalent CLI command, and execute only typed internal handlers—never arbitrary shell commands.
+
+| Safety Tier | Examples | AI Assistant Behavior |
+| --- | --- | --- |
+| **Read-Only** (`core`) | `channel.list`, `account.list`, `download.search_videos`, `download.preflight`, `fs.inspect_folder`, `inbox.unread`, `launch.check`, `ai.status`, `audit.logs`, `audit.db_verify`, `rebrand.preview` | Auto-runs with zero prompts (up to 4 per turn) |
+| **Core Actions** (`confirm`) | `download.range`, `download.filtered`, `backup.run`, `backup.sync`, `catalog.pdf`, `catalog.list_channel`, `export.chat`, `watch.start` | Pre-flight summary card + exact CLI equivalent + single confirmation (or `-y` / `--dry-run`) |
+| **Experimental / Beta** (`--allow-beta`) | `clean.*`, `broadcast.run`, `away.start`, `schedule.add`, `note.add`, `inbox.read`, `inbox.mute`, `channel.repair` | Disabled by default (prints `--dry-run` command). With `--allow-beta`, runs dry-run preview first; destructive actions ignore `-y` and require interactive confirmation |
+| **Credential Handoffs** (Never AI) | `auth.login`, `auth.vault`, `auth.logout`, `ai.setup`, `api_hash`, `StringSession`, OTP/2FA, `AIza...` keys | Never sent to Gemini—hands off cleanly to the masked local terminal command |
+
+---
+
 ## 5-Second Install (No Node.js or Admin Required)
 
 **Windows (PowerShell — no UAC prompt):**
@@ -29,7 +45,7 @@ Both installers fetch the latest matching binary from GitHub Releases, verify it
 Keep standalone binaries up to date anytime with a single command:
 
 ```bash
-mirrorgram -U            # Verify SHA-256 & atomically self-update in-place
+mirrorgram -u            # Verify SHA-256 & atomically self-update in-place (also -U / --update)
 mirrorgram update --check
 ```
 

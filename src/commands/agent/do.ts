@@ -1,30 +1,24 @@
 import * as p from '@clack/prompts';
 import type { Command } from 'commander';
 import readline from 'readline';
-import { Api, type TelegramClient } from 'telegram';
-import { accountDisplayName, findWorkingAccountForChannel } from '../../../server/telegramClient.ts';
-import { resolveAiConfig, type ResolvedAiConfig } from '../../core/ai_client.ts';
+import type { TelegramClient } from 'telegram';
+import { getActionByName } from '../../core/action_registry.ts';
 import {
-  DEFAULT_MAX_AGENT_TURNS,
   runAgentErrorRecovery,
-  runAgentLoop,
-  type AgentReadOnlyTools,
-  type AskUserDecision,
-  type ConfirmPlanDecision,
+  runTwoStageAgentLoop,
 } from '../../core/agent_loop.ts';
+import {
+  DEFAULT_MAX_AGENT_TURNS_V2,
+  type Stage2AskUserDecision,
+  type Stage2ConfirmPlanDecision,
+  type ValidatedPlanStep,
+} from '../../core/agent_router.ts';
+import { resolveAiConfig, type ResolvedAiConfig } from '../../core/ai_client.ts';
 import { db, initializeCoreStorage } from '../../core/db.ts';
 import {
-  buildDownloadPreflight,
-  compactVideoSummary,
-  extractVideoDurationSec,
   formatPreflightCard,
-  inspectFolderAccess,
-  normalizeRangeEndpoints,
-  parseMessageEndpoint,
   type DownloadPreflightResult,
-  type PreflightItem,
 } from '../../core/download_preflight.ts';
-import { extractFilterableFromTelegramMessage } from '../../core/filters.ts';
 import {
   CliCancelledError,
   CliExitError,
@@ -33,20 +27,22 @@ import {
   emitJson,
   resolveGlobalOptions,
   writeLog,
+  type Colorizer,
   type GlobalCliOptions,
 } from '../../core/output.ts';
-import { resolveChannelTarget } from '../../core/resolver.ts';
 import { runDownloadWithOptions } from '../download/run.ts';
 
 export interface AgentCmdOptions {
   maxTurns?: string;
   model?: string;
+  allowBeta?: boolean;
 }
 
 const CUSTOM_OPTION_VALUE = '__mg_custom__';
+const PRIVACY_SETTING_KEY = 'ai.privacy_note_shown';
 
 function parseMaxTurns(raw: string | undefined): number {
-  if (!raw || !raw.trim()) return DEFAULT_MAX_AGENT_TURNS;
+  if (!raw || !raw.trim()) return DEFAULT_MAX_AGENT_TURNS_V2;
   const n = Number(raw.trim());
   if (!Number.isInteger(n) || n < 1 || n > 20) {
     throw new CliExitError('--max-turns must be an integer between 1 and 20.', 2);
@@ -56,6 +52,29 @@ function parseMaxTurns(raw: string | undefined): number {
 
 function isLikelyDownloadRequest(text: string): boolean {
   return /\b(download|save|fetch|grab|video|videos|range|folder|dir|mp4|mkv)\b/i.test(text);
+}
+
+function buildMissingKeyMessage(): string {
+  return 'No Gemini API key is configured yet. Run `mirrorgram ai setup` to connect Gemini and enable AI Assistant mode.';
+}
+
+function showOneTimePrivacyNote(globalOpts: GlobalCliOptions, c: Colorizer): void {
+  if (globalOpts.json) return;
+  try {
+    if (db.getAiSetting(PRIVACY_SETTING_KEY) === '1') return;
+    writeLog(
+      globalOpts,
+      'info',
+      c.dim(
+        'Privacy note: Google AI Studio free-tier prompts outside the EU/UK/EEA may be used by Google to improve its products. Secrets (api_hash, StringSession, OTP, 2FA, AIza keys) are never sent.'
+      )
+    );
+    if (!globalOpts.dryRun) {
+      db.setAiSetting(PRIVACY_SETTING_KEY, '1');
+    }
+  } catch {
+    // Non-fatal if DB is read-only or unavailable
+  }
 }
 
 async function promptStdinLine(question: string): Promise<string | null> {
@@ -78,7 +97,7 @@ async function promptStdinLine(question: string): Promise<string | null> {
 }
 
 async function askUserInteractive(
-  decision: AskUserDecision,
+  decision: Stage2AskUserDecision,
   globalOpts: GlobalCliOptions
 ): Promise<string | null> {
   if (globalOpts.json) return null;
@@ -113,7 +132,6 @@ async function askUserInteractive(
     return String(free || '').trim() || null;
   }
 
-  // Plain stdin fallback when running piped/non-clack interactive mode (unless --yes)
   if (globalOpts.yes) return null;
 
   process.stderr.write(`\n${decision.question}\n`);
@@ -134,231 +152,411 @@ async function askUserInteractive(
   return trimmed;
 }
 
-function createReadOnlyAgentTools(
-  pool: Map<string, TelegramClient>,
-  onPreflightCaptured: (preflight: DownloadPreflightResult) => void
-): AgentReadOnlyTools {
-  return {
-    async list_channels(args) {
-      const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
-      const role = args.role === 'source' || args.role === 'dest' ? args.role : undefined;
-      let list = db.listChannelsDTO();
-      if (role) {
-        const mappedRole = role === 'dest' ? 'destination' : 'source';
-        list = list.filter((ch) => ch.channel_type === mappedRole);
-      }
-      if (query) {
-        list = list.filter(
-          (ch) =>
-            ch.title.toLowerCase().includes(query) ||
-            String(ch.channel_id).includes(query) ||
-            (ch.username || '').toLowerCase().includes(query)
-        );
-      }
-      return {
-        count: list.length,
-        channels: list.slice(0, 40).map((ch) => ({
-          id: String(ch.channel_id),
-          title: ch.title,
-          username: ch.username ? `@${ch.username.replace(/^@+/, '')}` : null,
-          role: ch.channel_type,
-        })),
-      };
-    },
+function renderPlanCard(
+  plan: Stage2ConfirmPlanDecision,
+  preflight: DownloadPreflightResult | null,
+  c: Colorizer,
+  heading = 'Proposed Plan'
+): string {
+  const lines: string[] = [];
+  if (preflight && plan.steps.length === 1 && plan.steps[0].tool === 'download.range') {
+    return formatPreflightCard(preflight, c, {
+      summary: plan.summary,
+      equivalentCommand: plan.steps[0].equivalent_command,
+    });
+  }
 
-    async list_saved_accounts() {
-      const accounts = db.listAccountsRaw();
-      return {
-        count: accounts.length,
-        accounts: accounts.map((a) => ({
-          display_name: accountDisplayName(a),
-          username: a.username ? `@${a.username.replace(/^@+/, '')}` : null,
-          status: a.account_status || 'unknown',
-          locked: Boolean(a.decryption_error),
-        })),
-      };
-    },
-
-    async inspect_folder(args) {
-      const dir = typeof args.dir === 'string' ? args.dir.trim() : '.';
-      return inspectFolderAccess(dir);
-    },
-
-    async search_channel_videos(args) {
-      const channelQuery = typeof args.channel === 'string' ? args.channel.trim() : '';
-      if (!channelQuery) {
-        return { error: true, message: 'Missing required "channel" argument.' };
-      }
-      const keyword = typeof args.keyword === 'string' ? args.keyword.trim().toLowerCase() : '';
-      const limitRaw = typeof args.limit === 'number' ? args.limit : 25;
-      const limit = Math.max(1, Math.min(50, Math.trunc(limitRaw)));
-
-      const res = resolveChannelTarget(channelQuery);
-      if (res.ambiguous) {
-        return {
-          ambiguous: true,
-          candidates: res.candidates.map((c) => ({
-            id: String(c.channel_id),
-            title: c.title,
-            username: c.username || null,
-            role: c.channel_type,
-          })),
-        };
-      }
-      const locator = res.matched ? String(res.channel.channel_id) : res.externalLocator;
-      if (!locator) {
-        return { found: false, message: `No saved channel matching "${channelQuery}".` };
-      }
-
-      const reader = await findWorkingAccountForChannel(locator, {
-        requireCanPost: false,
-        pool,
-        persist: false,
-      });
-
-      const matches: ReturnType<typeof compactVideoSummary>[] = [];
-      let scanned = 0;
-      for await (const msg of reader.client.iterMessages(reader.peer, {
-        reverse: false,
-        limit: 400,
-      })) {
-        if (!(msg instanceof Api.Message)) continue;
-        scanned++;
-        const meta = extractFilterableFromTelegramMessage(msg);
-        if (meta.type !== 'video') continue;
-        const durationSec = extractVideoDurationSec(msg);
-        const item: PreflightItem = {
-          id: msg.id,
-          type: meta.type,
-          sizeBytes: meta.sizeBytes,
-          dateEpochSec: meta.dateEpochSec,
-          filename: meta.filename,
-          caption: meta.caption,
-          durationSec,
-        };
-        if (keyword) {
-          const hay = `${item.filename || ''} ${item.caption || ''}`.toLowerCase();
-          if (!hay.includes(keyword)) continue;
-        }
-        matches.push(compactVideoSummary(item));
-        if (matches.length >= limit) break;
-      }
-
-      matches.reverse();
-      return {
-        channel: {
-          id: String(reader.channel.channel_id),
-          title: reader.channel.title,
-          username: reader.channel.username || null,
-        },
-        scanned,
-        matched_count: matches.length,
-        videos: matches,
-      };
-    },
-
-    async inspect_range_preflight(args) {
-      const channelQuery = typeof args.channel === 'string' ? args.channel.trim() : '';
-      if (!channelQuery) {
-        return { error: true, message: 'Missing required "channel" argument.' };
-      }
-      const targetDir =
-        typeof args.dir === 'string' && args.dir.trim() ? args.dir.trim() : './Downloads';
-
-      const res = resolveChannelTarget(channelQuery);
-      if (res.ambiguous) {
-        return {
-          ambiguous: true,
-          candidates: res.candidates.map((c) => ({
-            id: String(c.channel_id),
-            title: c.title,
-            role: c.channel_type,
-          })),
-        };
-      }
-      const locator = res.matched ? String(res.channel.channel_id) : res.externalLocator;
-      if (!locator) {
-        return { found: false, message: `No saved channel matching "${channelQuery}".` };
-      }
-
-      let fromId: number | null = null;
-      let toId: number | null = null;
-      let wasReversed = false;
-
-      try {
-        if (args.from !== undefined && args.from !== null && String(args.from).trim()) {
-          fromId = parseMessageEndpoint(String(args.from), 'from').id;
-        }
-        if (args.to !== undefined && args.to !== null && String(args.to).trim()) {
-          toId = parseMessageEndpoint(String(args.to), 'to').id;
-        }
-      } catch (err) {
-        return { error: true, message: err instanceof Error ? err.message : String(err) };
-      }
-
-      if (fromId !== null && toId !== null) {
-        const norm = normalizeRangeEndpoints(fromId, toId);
-        wasReversed = norm.wasReversed;
-        fromId = norm.startId;
-        toId = norm.endId;
-      }
-
-      const reader = await findWorkingAccountForChannel(locator, {
-        requireCanPost: false,
-        pool,
-        persist: false,
-      });
-
-      const items: PreflightItem[] = [];
-      const offsetId = fromId !== null ? Math.max(0, fromId - 1) : 0;
-      let scanned = 0;
-      for await (const msg of reader.client.iterMessages(reader.peer, {
-        offsetId,
-        reverse: true,
-        limit: 500,
-      })) {
-        if (!(msg instanceof Api.Message)) continue;
-        scanned++;
-        if (fromId !== null && msg.id < fromId) continue;
-        if (toId !== null && msg.id > toId) break;
-        const meta = extractFilterableFromTelegramMessage(msg);
-        items.push({
-          id: msg.id,
-          type: meta.type,
-          sizeBytes: meta.sizeBytes,
-          dateEpochSec: meta.dateEpochSec,
-          filename: meta.filename,
-          caption: meta.caption,
-          durationSec: meta.type === 'video' ? extractVideoDurationSec(msg) : null,
-        });
-      }
-
-      const preflight = buildDownloadPreflight({
-        channel: {
-          id: String(reader.channel.channel_id),
-          title: reader.channel.title,
-          username: reader.channel.username || null,
-          accessible: true,
-        },
-        fromId,
-        toId,
-        wasReversed,
-        items,
-        targetDir,
-        videosOnlyEstimate: Boolean(args.videos_only),
-      });
-
-      onPreflightCaptured(preflight);
-      return {
-        ...preflight,
-        scanned,
-      };
-    },
-  };
+  lines.push(c.bold(heading));
+  lines.push(`  Summary : ${plan.summary}`);
+  for (let i = 0; i < plan.steps.length; i++) {
+    const step = plan.steps[i];
+    const badge =
+      step.status === 'beta'
+        ? c.yellow(`[beta/${step.riskTier}]`)
+        : c.dim(`[${step.riskTier}]`);
+    lines.push(`  Step ${i + 1}  : ${c.cyan(step.tool)} ${badge}`);
+    lines.push(`            ${c.dim(step.equivalent_command)}`);
+    for (const w of step.warnings) {
+      lines.push(`            ${c.yellow(`! ${w}`)}`);
+    }
+  }
+  if (plan.notes.length > 0) {
+    lines.push(`  ${c.dim('Notes:')}`);
+    for (const note of plan.notes) {
+      lines.push(`    - ${c.dim(note)}`);
+    }
+  }
+  return lines.join('\n');
 }
 
-function buildMissingKeyMessage(): string {
-  return 'No Gemini API key is configured yet. Run `mirrorgram ai setup` to connect Gemini and enable Smart Employee Mode.';
+function parseHandoffArgv(command: string): string[] | null {
+  const clean = command.trim();
+  if (!clean.startsWith('mirrorgram ')) return null;
+  const parts = clean.slice('mirrorgram '.length).split(/\s+/).filter(Boolean);
+  const allowedHeads = new Set(['auth', 'ai']);
+  if (parts.length === 0 || !allowedHeads.has(parts[0])) return null;
+  return parts;
+}
+
+export interface ExecutePlanOptions {
+  plan: Stage2ConfirmPlanDecision;
+  globalOpts: GlobalCliOptions;
+  interactive: boolean;
+  allowBeta: boolean;
+  aiConfig: ResolvedAiConfig;
+  pool: Map<string, TelegramClient>;
+  onPreflightCaptured: (pf: DownloadPreflightResult) => void;
+  c: Colorizer;
+  confirmStep?: (message: string, defaultValue: boolean) => Promise<boolean>;
+}
+
+/**
+ * Executes a validated Stage-2 confirm_plan enforcing risk-tier guardrails:
+ * - Tier 2 (`confirm`, core): runs after confirmation (or immediately when `-y` was set).
+ * - Tier 3 (`beta`): runs a mandatory `dryRun: true` preview first.
+ * - Destructive (`riskTier === 'destructive'`): IGNORES `-y/--yes` in AI mode and requires
+ *   explicit interactive confirmation after previewing.
+ */
+export async function executeValidatedPlanSteps(
+  opts: ExecutePlanOptions
+): Promise<{ ok: boolean; executed: string[]; skipped: string[]; blocked?: string }> {
+  const { plan, globalOpts, interactive, allowBeta, pool, aiConfig, c } = opts;
+  const executed: string[] = [];
+  const skipped: string[] = [];
+
+  const askConfirm =
+    opts.confirmStep ??
+    (async (message: string, initialValue: boolean) => {
+      if (!interactive) return false;
+      const ok = await p.confirm({ message, initialValue });
+      return !p.isCancel(ok) && Boolean(ok);
+    });
+
+  for (const step of plan.steps) {
+    const action = getActionByName(step.tool);
+    if (!action) {
+      throw new CliExitError(`Refusing unknown action "${step.tool}".`, 2);
+    }
+    if (action.status === 'beta' && !allowBeta) {
+      return {
+        ok: false,
+        executed,
+        skipped,
+        blocked: `Experimental (beta) action "${action.name}" is disabled without --allow-beta. Direct dry-run command: ${step.equivalent_command}`,
+      };
+    }
+
+    // Tier 3 (beta) mandatory dry-run preview first
+    if (action.status === 'beta') {
+      if (!globalOpts.json) {
+        writeLog(globalOpts, 'info', `${c.yellow('[beta preview]')} Running dry-run preview for ${action.name}...`);
+      }
+      await action.run(step.params, {
+        globalOpts,
+        dryRun: true,
+        pool,
+        onPreflightCaptured: opts.onPreflightCaptured,
+      });
+
+      if (action.riskTier === 'destructive') {
+        if (!interactive) {
+          skipped.push(action.name);
+          return {
+            ok: false,
+            executed,
+            skipped,
+            blocked: `Destructive beta action "${action.name}" ignores --yes inside AI mode and requires interactive confirmation after dry-run preview.`,
+          };
+        }
+        const proceed = await askConfirm(
+          `Dry-run preview complete for destructive action "${action.name}". Execute for real now?`,
+          false
+        );
+        if (!proceed) {
+          skipped.push(action.name);
+          return { ok: false, executed, skipped };
+        }
+      }
+    }
+
+    // Run download actions with sanitized error recovery support
+    if (action.name === 'download.range' || action.name === 'download.filtered') {
+      const mutableParams: Record<string, unknown> = { ...step.params };
+      let stepDone = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await action.run(mutableParams, {
+            globalOpts,
+            dryRun: false,
+            pool,
+            onPreflightCaptured: opts.onPreflightCaptured,
+          });
+          executed.push(action.name);
+          stepDone = true;
+          break;
+        } catch (err) {
+          if (err instanceof CliCancelledError) throw err;
+          if (!interactive || globalOpts.json || attempt >= 1) throw err;
+
+          const recovery = await runAgentErrorRecovery({
+            err,
+            stateSummary: {
+              action: action.name,
+              channel: mutableParams.channel,
+              from: mutableParams.from,
+              to: mutableParams.to,
+              dir: mutableParams.dir,
+            },
+            config: aiConfig,
+          });
+          if (recovery.decision.type === 'abort') {
+            writeLog(globalOpts, 'warn', recovery.decision.reason);
+            return { ok: false, executed, skipped };
+          }
+          const choice = await askUserInteractive(recovery.decision, globalOpts);
+          if (!choice || /\b(stop|cancel|exit|abort|quit)\b/i.test(choice)) {
+            writeLog(globalOpts, 'warn', 'Stopped safely. Any completed .part blocks are preserved.');
+            return { ok: false, executed, skipped };
+          }
+          if (/\bfolder|dir\b/i.test(choice) && !/^(retry|wait)/i.test(choice)) {
+            const newDir = await p.text({
+              message: 'Enter new destination folder:',
+              initialValue: String(mutableParams.dir || './Downloads'),
+            });
+            if (p.isCancel(newDir) || !String(newDir || '').trim()) {
+              writeLog(globalOpts, 'warn', 'Stopped safely.');
+              return { ok: false, executed, skipped };
+            }
+            mutableParams.dir = String(newDir).trim();
+          }
+          writeLog(globalOpts, 'info', 'Retrying with updated recovery settings...');
+        }
+      }
+      if (!stepDone) return { ok: false, executed, skipped };
+      continue;
+    }
+
+    await action.run(step.params, {
+      globalOpts,
+      dryRun: false,
+      pool,
+      onPreflightCaptured: opts.onPreflightCaptured,
+    });
+    executed.push(action.name);
+  }
+
+  return { ok: true, executed, skipped };
+}
+
+function planContainsDestructive(plan: Stage2ConfirmPlanDecision): boolean {
+  return plan.steps.some((s: ValidatedPlanStep) => s.riskTier === 'destructive');
+}
+
+async function runSingleAgentRequest(params: {
+  userRequest: string;
+  aiConfig: ResolvedAiConfig;
+  globalOpts: GlobalCliOptions;
+  interactive: boolean;
+  allowBeta: boolean;
+  maxTurns: number;
+  pool: Map<string, TelegramClient>;
+  c: Colorizer;
+}): Promise<void> {
+  const { userRequest, aiConfig, globalOpts, interactive, allowBeta, maxTurns, pool, c } = params;
+  let lastPreflight: DownloadPreflightResult | null = null;
+
+  if (!globalOpts.json) {
+    writeLog(
+      globalOpts,
+      'info',
+      `AI Assistant (${c.cyan(aiConfig.chat.model)}) inspecting your request...`
+    );
+  }
+
+  const result = await runTwoStageAgentLoop({
+    userRequest,
+    config: aiConfig,
+    allowBeta,
+    dryRun: globalOpts.dryRun,
+    maxTurns,
+    runReadTool: async (toolName, args) => {
+      const def = getActionByName(toolName);
+      if (!def || def.riskTier !== 'read') {
+        throw new Error(`Disallowed read-only tool: ${toolName}`);
+      }
+      return def.run(args, {
+        globalOpts,
+        dryRun: globalOpts.dryRun,
+        pool,
+        onPreflightCaptured: (pf) => {
+          lastPreflight = pf;
+        },
+      });
+    },
+    onThought: (summary, tool) => {
+      writeLog(globalOpts, 'info', `${c.dim(`[${tool}]`)} ${summary}`);
+    },
+    askUser: async (decision) => askUserInteractive(decision, globalOpts),
+    confirmPlan: async (plan) => {
+      const hasDestructive = planContainsDestructive(plan);
+      if (!globalOpts.json) {
+        process.stdout.write(`\n${renderPlanCard(plan, lastPreflight, c)}\n\n`);
+      }
+
+      if (hasDestructive) {
+        if (!interactive) {
+          writeLog(
+            globalOpts,
+            'warn',
+            'Plan contains destructive action(s). --yes is ignored in AI mode; run interactively to review dry-run preview first.'
+          );
+          return false;
+        }
+        const ok = await p.confirm({
+          message: 'This plan includes beta/destructive step(s). Run dry-run preview first?',
+          initialValue: true,
+        });
+        return !p.isCancel(ok) && Boolean(ok);
+      }
+
+      if (globalOpts.yes) return true;
+      if (!interactive) return false;
+
+      const ok = await p.confirm({
+        message: 'Proceed with this plan?',
+        initialValue: true,
+      });
+      return !p.isCancel(ok) && Boolean(ok);
+    },
+  });
+
+  if (result.status === 'handoff' && result.handoff) {
+    if (globalOpts.json) {
+      emitJson({
+        ok: true,
+        status: 'handoff',
+        command: result.handoff.command,
+        reason: result.handoff.reason,
+      });
+      return;
+    }
+    writeLog(globalOpts, 'info', result.handoff.reason);
+    writeLog(globalOpts, 'info', `Run locally: ${c.cyan(result.handoff.command)}`);
+    const handoffArgv = parseHandoffArgv(result.handoff.command);
+    if (interactive && handoffArgv) {
+      const launchNow = await p.confirm({
+        message: `Launch \`${result.handoff.command}\` directly now?`,
+        initialValue: true,
+      });
+      if (!p.isCancel(launchNow) && launchNow) {
+        const { createCliProgram } = await import('../../cli.ts');
+        const subProg = createCliProgram(['node', 'mirrorgram', ...handoffArgv]);
+        await subProg.parseAsync(['node', 'mirrorgram', ...handoffArgv]);
+      }
+    }
+    return;
+  }
+
+  if (result.status === 'direct_reply') {
+    if (globalOpts.json) {
+      emitJson({ ok: true, status: 'direct_reply', message: result.directReply });
+    } else {
+      writeLog(globalOpts, 'info', result.directReply || 'No matching MirrorGram action found.');
+    }
+    return;
+  }
+
+  if (result.status === 'beta_blocked' && result.betaNotice) {
+    if (globalOpts.json) {
+      emitJson({
+        ok: false,
+        status: 'beta_blocked',
+        action: result.betaNotice.actionName,
+        dry_run_command: result.betaNotice.dryRunCommand,
+        message: result.betaNotice.message,
+      });
+    } else {
+      writeLog(globalOpts, 'warn', result.betaNotice.message);
+      writeLog(
+        globalOpts,
+        'info',
+        `Direct command: ${c.cyan(result.betaNotice.dryRunCommand)}`
+      );
+    }
+    return;
+  }
+
+  if (result.status === 'dry_run_plan' && result.plan) {
+    if (globalOpts.json) {
+      emitJson({
+        ok: true,
+        dry_run: true,
+        status: result.status,
+        domains: result.domains,
+        turns_used: result.turnsUsed,
+        tool_calls_made: result.toolCallsMade,
+        plan: result.plan,
+        preflight: lastPreflight,
+      });
+    } else {
+      process.stdout.write(
+        `\n${renderPlanCard(result.plan, lastPreflight, c, '[dry-run] Proposed Plan')}\n\n`
+      );
+      writeLog(
+        globalOpts,
+        'success',
+        '[dry-run] Plan prepared; no downloads or mutations executed.'
+      );
+    }
+    return;
+  }
+
+  if (result.status !== 'confirmed' || !result.plan) {
+    if (globalOpts.json) {
+      emitJson({
+        ok: result.status === 'cancelled' || result.status === 'aborted',
+        status: result.status,
+        domains: result.domains,
+        reason: result.reason,
+        turns_used: result.turnsUsed,
+        tool_calls_made: result.toolCallsMade,
+      });
+    } else if (result.status === 'cancelled' || result.status === 'aborted') {
+      writeLog(globalOpts, 'warn', result.reason || 'Operation cancelled.');
+    } else {
+      throw new CliExitError(result.reason || 'AI Assistant could not complete a plan.');
+    }
+    return;
+  }
+
+  const execOutcome = await executeValidatedPlanSteps({
+    plan: result.plan,
+    globalOpts,
+    interactive,
+    allowBeta,
+    aiConfig,
+    pool,
+    onPreflightCaptured: (pf) => {
+      lastPreflight = pf;
+    },
+    c,
+  });
+
+  if (execOutcome.blocked) {
+    if (globalOpts.json) {
+      emitJson({ ok: false, status: 'blocked', reason: execOutcome.blocked });
+    } else {
+      writeLog(globalOpts, 'warn', execOutcome.blocked);
+    }
+  } else if (globalOpts.json) {
+    emitJson({
+      ok: execOutcome.ok,
+      status: execOutcome.ok ? 'executed' : 'cancelled',
+      executed: execOutcome.executed,
+      skipped: execOutcome.skipped,
+      plan: result.plan,
+    });
+  }
 }
 
 export async function executeAgentAction(
@@ -370,10 +568,11 @@ export async function executeAgentAction(
   const c = createColorizer(globalOpts.color);
   const interactive = canPromptInteractively(globalOpts);
   const maxTurns = parseMaxTurns(cmdOpts.maxTurns);
+  const allowBeta = Boolean(cmdOpts.allowBeta);
 
   await initializeCoreStorage();
 
-  let userRequest = (requestParts || []).join(' ').trim();
+  const initialRequest = (requestParts || []).join(' ').trim();
   const aiConfig: ResolvedAiConfig = resolveAiConfig({
     model: cmdOpts.model,
     configPath: globalOpts.configPath,
@@ -393,7 +592,7 @@ export async function executeAgentAction(
     }
 
     writeLog(globalOpts, 'warn', note);
-    if (interactive && (!userRequest || isLikelyDownloadRequest(userRequest))) {
+    if (interactive && (!initialRequest || isLikelyDownloadRequest(initialRequest))) {
       const launchPick = await p.confirm({
         message: 'Launch the no-AI interactive video picker (`mirrorgram download --pick`) instead?',
         initialValue: true,
@@ -412,7 +611,12 @@ export async function executeAgentAction(
     return;
   }
 
-  if (!userRequest) {
+  showOneTimePrivacyNote(globalOpts, c);
+
+  const continuousMode = !initialRequest && interactive;
+  let currentRequest = initialRequest;
+
+  if (!currentRequest) {
     if (!interactive) {
       throw new CliExitError(
         'Provide a natural-language request, e.g. `mirrorgram do "download videos from Course Vault into ./videos"`.',
@@ -424,220 +628,33 @@ export async function executeAgentAction(
       placeholder: 'e.g. download videos from "Course Vault" from #10 to #35 into ./lectures',
     });
     if (p.isCancel(typed) || !String(typed || '').trim()) {
-      throw new CliCancelledError('Smart Employee Mode cancelled.');
+      throw new CliCancelledError('AI Assistant cancelled.');
     }
-    userRequest = String(typed).trim();
-  }
-
-  if (!globalOpts.json) {
-    writeLog(
-      globalOpts,
-      'info',
-      `Smart Employee (${c.cyan(`${aiConfig.chat.provider}/${aiConfig.chat.model}`)}) inspecting your request...`
-    );
+    currentRequest = String(typed).trim();
   }
 
   const pool = new Map<string, TelegramClient>();
-  let lastPreflight: DownloadPreflightResult | null = null;
-
   try {
-    const tools = createReadOnlyAgentTools(pool, (pf) => {
-      lastPreflight = pf;
-    });
-
-    const result = await runAgentLoop({
-      userRequest,
-      config: aiConfig,
-      tools,
-      maxTurns,
-      dryRun: globalOpts.dryRun,
-      onThought: (summary, tool) => {
-        writeLog(globalOpts, 'info', `${c.dim(`[${tool}]`)} ${summary}`);
-      },
-      askUser: async (decision) => askUserInteractive(decision, globalOpts),
-      confirmPlan: async (plan: ConfirmPlanDecision) => {
-        if (!globalOpts.json) {
-          process.stdout.write('\n');
-          if (lastPreflight && plan.action === 'download_range') {
-            process.stdout.write(
-              `${formatPreflightCard(lastPreflight, c, {
-                summary: plan.summary,
-                equivalentCommand: plan.equivalent_command,
-              })}\n`
-            );
-          } else {
-            process.stdout.write(`${c.bold('Proposed Plan')}\n`);
-            process.stdout.write(`  Summary : ${plan.summary}\n`);
-            if (plan.warnings.length > 0) {
-              process.stdout.write(`  ${c.yellow('Warnings:')}\n`);
-              for (const w of plan.warnings) {
-                process.stdout.write(`    - ${c.yellow(w)}\n`);
-              }
-            }
-            process.stdout.write(`  Command : ${c.dim(plan.equivalent_command)}\n`);
-          }
-          process.stdout.write('\n');
-        }
-
-        if (globalOpts.yes) return true;
-        if (!interactive) return false;
-
-        const ok = await p.confirm({
-          message: 'Proceed with this plan?',
-          initialValue: true,
-        });
-        if (p.isCancel(ok)) return false;
-        return Boolean(ok);
-      },
-    });
-
-    if (result.status === 'dry_run_plan' && result.plan) {
-      if (globalOpts.json) {
-        emitJson({
-          ok: true,
-          dry_run: true,
-          status: result.status,
-          turns_used: result.turnsUsed,
-          tool_calls_made: result.toolCallsMade,
-          plan: result.plan,
-          preflight: lastPreflight,
-        });
-      } else {
-        if (lastPreflight && result.plan.action === 'download_range') {
-          process.stdout.write(
-            `\n${formatPreflightCard(lastPreflight, c, {
-              summary: result.plan.summary,
-              equivalentCommand: result.plan.equivalent_command,
-            })}\n\n`
-          );
-        } else {
-          process.stdout.write(`\n${c.bold('[dry-run] Proposed Plan')}\n`);
-          process.stdout.write(`  Summary : ${result.plan.summary}\n`);
-          process.stdout.write(`  Command : ${c.dim(result.plan.equivalent_command)}\n\n`);
-        }
-        writeLog(globalOpts, 'success', '[dry-run] Plan prepared; no downloads or mutations executed.');
-      }
-      return;
-    }
-
-    if (result.status !== 'confirmed' || !result.plan) {
-      if (globalOpts.json) {
-        emitJson({
-          ok: result.status === 'cancelled' || result.status === 'aborted',
-          status: result.status,
-          reason: result.reason,
-          turns_used: result.turnsUsed,
-          tool_calls_made: result.toolCallsMade,
-        });
-      } else if (result.status === 'cancelled' || result.status === 'aborted') {
-        writeLog(globalOpts, 'warn', result.reason || 'Operation cancelled.');
-      } else {
-        throw new CliExitError(result.reason || 'Smart Employee could not complete a plan.');
-      }
-      return;
-    }
-
-    // Execute confirmed plan via MirrorGram's existing deterministic handlers
-    const plan = result.plan;
-    if (plan.action === 'download_range') {
-      const params = plan.params;
-      const runOpts = {
-        source: typeof params.channel === 'string' ? params.channel : undefined,
-        from: params.from !== undefined ? String(params.from) : undefined,
-        to: params.to !== undefined ? String(params.to) : undefined,
-        dir: typeof params.dir === 'string' ? params.dir : undefined,
-        types: typeof params.types === 'string' ? params.types : undefined,
-        threads: params.threads !== undefined ? String(params.threads) : undefined,
-        accounts: typeof params.accounts === 'string' ? params.accounts : undefined,
-      };
-
-      const execGlobalOpts: GlobalCliOptions = { ...globalOpts, yes: true };
-
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          await runDownloadWithOptions(runOpts, execGlobalOpts);
-          return;
-        } catch (err) {
-          if (err instanceof CliCancelledError) throw err;
-          if (!interactive || globalOpts.json || attempt >= 1) {
-            throw err;
-          }
-          const recovery = await runAgentErrorRecovery({
-            err,
-            stateSummary: {
-              action: plan.action,
-              channel: runOpts.source,
-              from: runOpts.from,
-              to: runOpts.to,
-              dir: runOpts.dir,
-            },
-            config: aiConfig,
-          });
-          if (recovery.decision.type === 'abort') {
-            writeLog(globalOpts, 'warn', recovery.decision.reason);
-            return;
-          }
-          const choice = await askUserInteractive(recovery.decision, globalOpts);
-          if (!choice || /\b(stop|cancel|exit|abort|quit)\b/i.test(choice)) {
-            writeLog(globalOpts, 'warn', 'Stopped safely. Any completed .part blocks are preserved.');
-            return;
-          }
-          if (/\bfolder|dir\b/i.test(choice) && !/^(retry|wait)/i.test(choice)) {
-            const newDir = await p.text({
-              message: 'Enter new destination folder:',
-              initialValue: runOpts.dir || './Downloads',
-            });
-            if (p.isCancel(newDir) || !String(newDir || '').trim()) {
-              writeLog(globalOpts, 'warn', 'Stopped safely.');
-              return;
-            }
-            runOpts.dir = String(newDir).trim();
-          }
-          writeLog(globalOpts, 'info', 'Retrying with updated recovery settings...');
-        }
-      }
-      return;
-    }
-
-    if (plan.action === 'backup_run') {
-      const { createCliProgram } = await import('../../cli.ts');
-      const args = ['backup', 'run'];
-      if (typeof plan.params.source === 'string' && plan.params.source) {
-        args.push('-s', plan.params.source);
-      }
-      if (typeof plan.params.dest === 'string' && plan.params.dest) {
-        args.push('-d', plan.params.dest);
-      }
-      if (typeof plan.params.range === 'string' && plan.params.range) {
-        args.push('--range', plan.params.range);
-      }
-      if (plan.params.relay_only === true) args.push('--relay-only');
-      if (plan.params.rebrand === true) args.push('--rebrand');
-      if (plan.params.sync_list === true) args.push('--sync-list');
-      if (globalOpts.yes) args.push('--yes');
-      if (globalOpts.json) args.push('--json');
-      if (!globalOpts.color) args.push('--no-color');
-
-      const subProgram = createCliProgram(['node', 'mirrorgram', ...args]);
-      await subProgram.parseAsync(['node', 'mirrorgram', ...args]);
-      return;
-    }
-
-    // For other_supported actions, show the exact equivalent command for safe user execution
-    if (globalOpts.json) {
-      emitJson({
-        ok: true,
-        status: 'confirmed',
-        delegated: false,
-        equivalent_command: plan.equivalent_command,
-        plan,
-      });
-    } else {
-      writeLog(
+    while (currentRequest) {
+      await runSingleAgentRequest({
+        userRequest: currentRequest,
+        aiConfig,
         globalOpts,
-        'info',
-        `Run the verified command directly: ${c.cyan(plan.equivalent_command)}`
-      );
+        interactive,
+        allowBeta,
+        maxTurns,
+        pool,
+        c,
+      });
+
+      if (!continuousMode) break;
+
+      const next = await p.text({
+        message: 'Anything else? (enter next request or press Enter to exit)',
+        placeholder: 'Press Enter to return',
+      });
+      if (p.isCancel(next)) break;
+      currentRequest = String(next || '').trim();
     }
   } finally {
     for (const client of pool.values()) {

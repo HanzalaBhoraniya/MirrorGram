@@ -1,0 +1,1759 @@
+import { Api, type TelegramClient } from 'telegram';
+import { readRecentLogs, redactText } from '../../server/paths.ts';
+import { accountDisplayName, findWorkingAccountForChannel } from '../../server/telegramClient.ts';
+import { parseStructuredLogLine } from '../commands/audit/logs.ts';
+import { runDownloadWithOptions } from '../commands/download/run.ts';
+import { getCachedGeminiStatus, resolveAiConfig } from './ai_client.ts';
+import { db } from './db.ts';
+import {
+  buildDownloadPreflight,
+  compactVideoSummary,
+  extractVideoDurationSec,
+  inspectFolderAccess,
+  normalizeRangeEndpoints,
+  parseMessageEndpoint,
+  type DownloadPreflightResult,
+  type PreflightItem,
+} from './download_preflight.ts';
+import { extractFilterableFromTelegramMessage } from './filters.ts';
+import type { GlobalCliOptions } from './output.ts';
+import { resolveChannelTarget } from './resolver.ts';
+
+export const ACTION_DOMAINS = [
+  'channel',
+  'backup',
+  'download',
+  'catalog',
+  'rebrand',
+  'export',
+  'watch',
+  'audit',
+  'inbox',
+  'launch',
+  'ai',
+  'clean',
+  'broadcast',
+  'away',
+  'schedule',
+  'note',
+] as const;
+
+export type ActionDomain = (typeof ACTION_DOMAINS)[number];
+export type RiskTier = 'read' | 'confirm' | 'destructive';
+export type ActionStatus = 'core' | 'beta';
+
+export interface ParamPropertySchema {
+  type: 'string' | 'number' | 'boolean';
+  description: string;
+  enum?: readonly string[];
+  default?: string | number | boolean;
+  minimum?: number;
+  maximum?: number;
+}
+
+export interface ParamsJsonSchema {
+  type: 'object';
+  properties: Record<string, ParamPropertySchema>;
+  required?: readonly string[];
+  additionalProperties: false;
+}
+
+export type ValidationResult =
+  | { ok: true; params: Record<string, unknown> }
+  | { ok: false; error: string };
+
+export interface ActionRunContext {
+  globalOpts: GlobalCliOptions;
+  dryRun: boolean;
+  signal?: AbortSignal;
+  pool: Map<string, TelegramClient>;
+  onPreflightCaptured?: (preflight: DownloadPreflightResult) => void;
+  onLog?: (level: 'info' | 'success' | 'warn' | 'error', message: string) => void;
+}
+
+export interface AgentActionDef {
+  name: string;
+  domain: ActionDomain;
+  riskTier: RiskTier;
+  status: ActionStatus;
+  summary: string;
+  paramsSchema: ParamsJsonSchema;
+  validate: (rawParams: unknown) => ValidationResult;
+  buildCommand: (params: Record<string, unknown>) => string;
+  run: (params: Record<string, unknown>, ctx: ActionRunContext) => Promise<unknown>;
+}
+
+export const UNIVERSAL_READ_ONLY_ACTIONS: readonly string[] = [
+  'channel.list',
+  'account.list',
+  'fs.inspect_folder',
+];
+
+export const HANDOFF_TOPICS: Readonly<
+  Record<string, { command: string; reason: string }>
+> = {
+  'auth.login': {
+    command: 'mirrorgram auth login',
+    reason: 'Phone numbers, OTP login codes, API hashes, and 2FA passwords are entered locally and never sent to Gemini.',
+  },
+  'auth.vault': {
+    command: 'mirrorgram auth vault --status',
+    reason: 'Vault encryption keys and credentials are managed strictly locally.',
+  },
+  'auth.logout': {
+    command: 'mirrorgram auth logout',
+    reason: 'Account sign-out and session removal must be performed directly in the terminal.',
+  },
+  'ai.setup': {
+    command: 'mirrorgram ai setup',
+    reason: 'Your Gemini API key is masked and stored locally — never pasted into AI chat.',
+  },
+  credentials: {
+    command: 'mirrorgram auth login',
+    reason: 'Sensitive credentials (api_hash, StringSession, OTP, 2FA, AIza keys) are never sent to Gemini.',
+  },
+};
+
+export interface DomainSummaryInfo {
+  domain: ActionDomain;
+  summary: string;
+  status: ActionStatus;
+}
+
+export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
+  { domain: 'channel', summary: 'List saved channels, inspect permission matrix, or repair/toggle role (repair is beta)', status: 'core' },
+  { domain: 'backup', summary: 'Adaptive forward/relay backups, Forum Topics, protected relay, and catch-up sync', status: 'core' },
+  { domain: 'download', summary: 'Search videos, preflight range/disk space, and download ranges or filtered media', status: 'core' },
+  { domain: 'catalog', summary: 'Build A4 Pure Photo Book / Visual Catalog PDFs and image list channels', status: 'core' },
+  { domain: 'rebrand', summary: 'Preview HTML caption rebranding rules and 1,024-char limits', status: 'core' },
+  { domain: 'export', summary: 'Export channel history to JSON, NDJSON, Markdown, or dark-mode HTML', status: 'core' },
+  { domain: 'watch', summary: 'Start real-time live mirroring daemon (with optional Gemini filter/translate)', status: 'core' },
+  { domain: 'audit', summary: 'Verify SQLite integrity and inspect redacted diagnostic logs', status: 'core' },
+  { domain: 'inbox', summary: 'List unread dialogs (core); bulk mark-read and mute/unmute (beta)', status: 'core' },
+  { domain: 'launch', summary: 'Preflight-check Telegram group rules, slowmode, permissions, and mod bots', status: 'core' },
+  { domain: 'ai', summary: 'Check cached Gemini connection status and local archive stats', status: 'core' },
+  { domain: 'clean', summary: '[beta] Delete own messages, service notices, or dead-account DMs', status: 'beta' },
+  { domain: 'broadcast', summary: '[beta] Send paced DM campaigns to contact groups', status: 'beta' },
+  { domain: 'away', summary: '[beta] Run cooldown-protected DM auto-responder', status: 'beta' },
+  { domain: 'schedule', summary: '[beta] Schedule native server-side messages', status: 'beta' },
+  { domain: 'note', summary: '[beta] Save a quick note or file to Saved Messages (me)', status: 'beta' },
+];
+
+const SHELL_META_RE = /[;&|`$<>]|\$\(|[\r\n\0]/;
+const SAFE_RANGE_RE = /^\d+\s*-\s*\d+$/;
+const SAFE_MSG_ENDPOINT_RE = /^(?:#?\d+|https?:\/\/(?:t\.me|telegram\.me)\/\S+)$/i;
+const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)?$/;
+const SAFE_DURATION_RE = /^\+?\d+\s*[smhdw]$/i;
+const SAFE_HUMAN_SIZE_RE = /^\d+(?:\.\d+)?\s*(?:b|k|kb|kib|m|mb|mib|g|gb|gib|t|tb|tib)?$/i;
+const SAFE_LIST_RE = /^[A-Za-z0-9_.@+,:\s-]+$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Safely quotes a CLI argument for display in `equivalent_command` strings.
+ * Strips CR/LF/NUL to avoid multi-line injection in displayed command previews.
+ */
+export function quoteCliArg(value: string): string {
+  const clean = String(value).replace(/[\r\n\0]/g, ' ');
+  if (/^[A-Za-z0-9_./:@=+-]+$/.test(clean)) {
+    return clean;
+  }
+  return `"${clean.replace(/(["\\`$])/g, '\\$1')}"`;
+}
+
+function rejectUnknownKeys(
+  raw: Record<string, unknown>,
+  allowedKeys: readonly string[]
+): string | null {
+  const allowed = new Set(allowedKeys);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      return `Unknown argument "${key}". Allowed arguments: ${allowedKeys.length > 0 ? allowedKeys.join(', ') : '(none)'}.`;
+    }
+  }
+  return null;
+}
+
+function hasControlOrShellMeta(val: string): boolean {
+  return SHELL_META_RE.test(val);
+}
+
+function validateSafeString(
+  raw: Record<string, unknown>,
+  key: string,
+  opts: {
+    required?: boolean;
+    allowShellMeta?: boolean;
+    maxLen?: number;
+    pattern?: RegExp;
+    patternHint?: string;
+    enumValues?: readonly string[];
+  } = {}
+): { ok: true; value: string | undefined } | { ok: false; error: string } {
+  const v = raw[key];
+  if (v === undefined || v === null || v === '') {
+    if (opts.required) {
+      return { ok: false, error: `Missing required string argument "${key}".` };
+    }
+    return { ok: true, value: undefined };
+  }
+  if (typeof v !== 'string') {
+    return { ok: false, error: `Argument "${key}" must be a string.` };
+  }
+  const trimmed = v.trim();
+  if (!trimmed) {
+    if (opts.required) {
+      return { ok: false, error: `Argument "${key}" cannot be empty.` };
+    }
+    return { ok: true, value: undefined };
+  }
+  const maxLen = opts.maxLen ?? 300;
+  if (trimmed.length > maxLen) {
+    return { ok: false, error: `Argument "${key}" exceeds maximum length (${maxLen}).` };
+  }
+  if (/[\r\n\0]/.test(trimmed)) {
+    return { ok: false, error: `Argument "${key}" contains disallowed control characters.` };
+  }
+  if (!opts.allowShellMeta && hasControlOrShellMeta(trimmed)) {
+    return { ok: false, error: `Argument "${key}" contains disallowed shell metacharacters.` };
+  }
+  if (opts.enumValues && !opts.enumValues.includes(trimmed)) {
+    return {
+      ok: false,
+      error: `Argument "${key}" must be one of: ${opts.enumValues.join(', ')}.`,
+    };
+  }
+  if (opts.pattern && !opts.pattern.test(trimmed)) {
+    return {
+      ok: false,
+      error: `Argument "${key}" has invalid format${opts.patternHint ? ` (${opts.patternHint})` : ''}.`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function validateSafeInt(
+  raw: Record<string, unknown>,
+  key: string,
+  opts: { required?: boolean; min?: number; max?: number } = {}
+): { ok: true; value: number | undefined } | { ok: false; error: string } {
+  const v = raw[key];
+  if (v === undefined || v === null || v === '') {
+    if (opts.required) {
+      return { ok: false, error: `Missing required integer argument "${key}".` };
+    }
+    return { ok: true, value: undefined };
+  }
+  if (typeof v !== 'number' || !Number.isInteger(v)) {
+    return { ok: false, error: `Argument "${key}" must be an integer.` };
+  }
+  if (opts.min !== undefined && v < opts.min) {
+    return { ok: false, error: `Argument "${key}" must be >= ${opts.min}.` };
+  }
+  if (opts.max !== undefined && v > opts.max) {
+    return { ok: false, error: `Argument "${key}" must be <= ${opts.max}.` };
+  }
+  return { ok: true, value: v };
+}
+
+function validateSafeBool(
+  raw: Record<string, unknown>,
+  key: string
+): { ok: true; value: boolean | undefined } | { ok: false; error: string } {
+  const v = raw[key];
+  if (v === undefined || v === null) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof v !== 'boolean') {
+    return { ok: false, error: `Argument "${key}" must be a boolean.` };
+  }
+  return { ok: true, value: v };
+}
+
+function validateEndpoint(
+  raw: Record<string, unknown>,
+  key: string,
+  required = false
+): { ok: true; value: string | undefined } | { ok: false; error: string } {
+  const v = raw[key];
+  if (v === undefined || v === null || v === '') {
+    if (required) return { ok: false, error: `Missing required endpoint "${key}".` };
+    return { ok: true, value: undefined };
+  }
+  if (typeof v === 'number') {
+    if (!Number.isInteger(v) || v <= 0) {
+      return { ok: false, error: `Argument "${key}" must be a positive message ID or t.me link.` };
+    }
+    return { ok: true, value: String(v) };
+  }
+  if (typeof v !== 'string') {
+    return { ok: false, error: `Argument "${key}" must be a message ID or t.me link.` };
+  }
+  const trimmed = v.trim();
+  if (!trimmed) {
+    if (required) return { ok: false, error: `Argument "${key}" cannot be empty.` };
+    return { ok: true, value: undefined };
+  }
+  if (hasControlOrShellMeta(trimmed) || !SAFE_MSG_ENDPOINT_RE.test(trimmed)) {
+    return {
+      ok: false,
+      error: `Argument "${key}" must be a positive message ID (e.g. 142) or t.me link.`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+interface FieldSpec {
+  type: 'string' | 'int' | 'boolean' | 'endpoint';
+  required?: boolean;
+  allowShellMeta?: boolean;
+  maxLen?: number;
+  pattern?: RegExp;
+  patternHint?: string;
+  enumValues?: readonly string[];
+  min?: number;
+  max?: number;
+}
+
+function buildValidator(specs: Record<string, FieldSpec>): (rawParams: unknown) => ValidationResult {
+  const keys = Object.keys(specs);
+  return (rawParams: unknown): ValidationResult => {
+    const obj = rawParams === undefined ? {} : rawParams;
+    if (!isPlainObject(obj)) {
+      return { ok: false, error: 'Arguments must be a JSON object.' };
+    }
+    const unknownErr = rejectUnknownKeys(obj, keys);
+    if (unknownErr) return { ok: false, error: unknownErr };
+
+    const out: Record<string, unknown> = {};
+    for (const [key, spec] of Object.entries(specs)) {
+      if (spec.type === 'string') {
+        const res = validateSafeString(obj, key, {
+          required: spec.required,
+          allowShellMeta: spec.allowShellMeta,
+          maxLen: spec.maxLen,
+          pattern: spec.pattern,
+          patternHint: spec.patternHint,
+          enumValues: spec.enumValues,
+        });
+        if (!res.ok) return res;
+        if (res.value !== undefined) out[key] = res.value;
+      } else if (spec.type === 'int') {
+        const res = validateSafeInt(obj, key, {
+          required: spec.required,
+          min: spec.min,
+          max: spec.max,
+        });
+        if (!res.ok) return res;
+        if (res.value !== undefined) out[key] = res.value;
+      } else if (spec.type === 'boolean') {
+        const res = validateSafeBool(obj, key);
+        if (!res.ok) return res;
+        if (res.value !== undefined) out[key] = res.value;
+      } else if (spec.type === 'endpoint') {
+        const res = validateEndpoint(obj, key, spec.required);
+        if (!res.ok) return res;
+        if (res.value !== undefined) out[key] = res.value;
+      }
+    }
+    return { ok: true, params: out };
+  };
+}
+
+function formatFlagPairs(base: string, flags: Array<string | null | undefined | false>): string {
+  const parts = [base];
+  for (const f of flags) {
+    if (f) parts.push(f);
+  }
+  return parts.join(' ');
+}
+
+function optFlag(flag: string, value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  return `${flag} ${quoteCliArg(String(value))}`;
+}
+
+function boolFlag(flag: string, value: unknown): string | null {
+  return value === true ? flag : null;
+}
+
+function appendGlobalArgv(argv: string[], ctx: ActionRunContext, forceDryRun?: boolean): string[] {
+  if (forceDryRun ?? ctx.dryRun) argv.push('--dry-run');
+  if (ctx.globalOpts.json) argv.push('--json');
+  if (ctx.globalOpts.yes && !forceDryRun) argv.push('--yes');
+  if (!ctx.globalOpts.color) argv.push('--no-color');
+  if (ctx.globalOpts.configPath) argv.push('--config', ctx.globalOpts.configPath);
+  if (ctx.globalOpts.ignoreConfig) argv.push('--ignore-config');
+  return argv;
+}
+
+async function runCliSubcommandInProcess(
+  subArgv: string[],
+  ctx: ActionRunContext,
+  options: { forceDryRun?: boolean } = {}
+): Promise<{ ok: true; command: string; argv: string[]; stdout?: string }> {
+  const fullArgv = appendGlobalArgv([...subArgv], ctx, options.forceDryRun);
+  const { createCliProgram } = await import('../cli.ts');
+  const program = createCliProgram(['node', 'mirrorgram', ...fullArgv]);
+  await program.parseAsync(['node', 'mirrorgram', ...fullArgv]);
+  return {
+    ok: true,
+    command: `mirrorgram ${fullArgv.map(quoteCliArg).join(' ')}`,
+    argv: fullArgv,
+  };
+}
+
+function pushFlag(argv: string[], flag: string, val: unknown): void {
+  if (val !== undefined && val !== null && String(val).trim() !== '') {
+    argv.push(flag, String(val));
+  }
+}
+
+export const ACTION_REGISTRY: readonly AgentActionDef[] = [
+  // =========================================================================
+  // TIER 1 — READ-ONLY (riskTier: 'read', status: 'core', auto-run)
+  // =========================================================================
+  {
+    name: 'channel.list',
+    domain: 'channel',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'List saved channels in SQLite with IDs, titles, usernames, and roles.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional substring filter on title, ID, or username' },
+        role: { type: 'string', description: 'Filter by channel role', enum: ['source', 'dest'] },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      query: { type: 'string', maxLen: 120 },
+      role: { type: 'string', enumValues: ['source', 'dest'] },
+    }),
+    buildCommand: (p) => formatFlagPairs('mirrorgram channel list', [optFlag('--role', p.role)]),
+    run: async (params) => {
+      const query = typeof params.query === 'string' ? params.query.trim().toLowerCase() : '';
+      const role = params.role === 'source' || params.role === 'dest' ? params.role : undefined;
+      let list = db.listChannelsDTO();
+      if (role) {
+        const mapped = role === 'dest' ? 'destination' : 'source';
+        list = list.filter((ch) => ch.channel_type === mapped);
+      }
+      if (query) {
+        list = list.filter(
+          (ch) =>
+            ch.title.toLowerCase().includes(query) ||
+            String(ch.channel_id).includes(query) ||
+            (ch.username || '').toLowerCase().includes(query)
+        );
+      }
+      return {
+        count: list.length,
+        truncated: list.length > 40,
+        channels: list.slice(0, 40).map((ch) => ({
+          id: String(ch.channel_id),
+          title: ch.title,
+          username: ch.username ? `@${ch.username.replace(/^@+/, '')}` : null,
+          role: ch.channel_type,
+        })),
+      };
+    },
+  },
+  {
+    name: 'channel.permissions',
+    domain: 'channel',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Inspect Account x Channel permission matrix (cached offline by default).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        offline: { type: 'boolean', description: 'Read cached matrix without contacting Telegram', default: true },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      offline: { type: 'boolean' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram channel permissions', [boolFlag('--offline', p.offline)]),
+    run: async (params, ctx) => {
+      const argv = ['channel', 'permissions'];
+      if (params.offline !== false) argv.push('--offline');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'account.list',
+    domain: 'channel',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'List saved Telegram accounts (display name, username, health status; zero secrets).',
+    paramsSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    validate: buildValidator({}),
+    buildCommand: () => 'mirrorgram auth status',
+    run: async () => {
+      const accounts = db.listAccountsRaw();
+      return {
+        count: accounts.length,
+        accounts: accounts.slice(0, 30).map((a) => ({
+          display_name: accountDisplayName(a),
+          username: a.username ? `@${a.username.replace(/^@+/, '')}` : null,
+          status: a.account_status || 'unknown',
+          locked: Boolean(a.decryption_error),
+        })),
+      };
+    },
+  },
+  {
+    name: 'fs.inspect_folder',
+    domain: 'download',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Check whether a local folder exists, is writable, and how much free disk space is available.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        dir: { type: 'string', description: 'Local folder path to inspect' },
+      },
+      required: ['dir'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      dir: { type: 'string', required: true, maxLen: 260 },
+    }),
+    buildCommand: (p) => `mirrorgram download --dir ${quoteCliArg(String(p.dir || '.'))} --dry-run`,
+    run: async (params) => inspectFolderAccess(String(params.dir || '.')),
+  },
+  {
+    name: 'download.search_videos',
+    domain: 'download',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Scan recent videos in a channel to locate message IDs, durations, and sizes.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        channel: { type: 'string', description: 'Channel title, ID, @username, or t.me link' },
+        keyword: { type: 'string', description: 'Optional keyword to filter filename or caption' },
+        limit: { type: 'number', description: 'Max matching videos to return (1-50)', default: 20, minimum: 1, maximum: 50 },
+      },
+      required: ['channel'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      channel: { type: 'string', required: true, maxLen: 200 },
+      keyword: { type: 'string', maxLen: 120 },
+      limit: { type: 'int', min: 1, max: 50 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram download --pick', [optFlag('-s', p.channel)]),
+    run: async (params, ctx) => {
+      const channelQuery = String(params.channel);
+      const keyword = typeof params.keyword === 'string' ? params.keyword.trim().toLowerCase() : '';
+      const limit = typeof params.limit === 'number' ? params.limit : 20;
+
+      const res = resolveChannelTarget(channelQuery);
+      if (res.ambiguous) {
+        return {
+          ambiguous: true,
+          candidates: res.candidates.slice(0, 10).map((c) => ({
+            id: String(c.channel_id),
+            title: c.title,
+            username: c.username || null,
+            role: c.channel_type,
+          })),
+        };
+      }
+      const locator = res.matched ? String(res.channel.channel_id) : res.externalLocator;
+      if (!locator) {
+        return { found: false, message: `No saved channel matching "${channelQuery}".` };
+      }
+
+      const reader = await findWorkingAccountForChannel(locator, {
+        requireCanPost: false,
+        pool: ctx.pool,
+        persist: false,
+      });
+
+      const matches: ReturnType<typeof compactVideoSummary>[] = [];
+      let scanned = 0;
+      for await (const msg of reader.client.iterMessages(reader.peer, {
+        reverse: false,
+        limit: 400,
+      })) {
+        if (!(msg instanceof Api.Message)) continue;
+        scanned++;
+        const meta = extractFilterableFromTelegramMessage(msg);
+        if (meta.type !== 'video') continue;
+        const item: PreflightItem = {
+          id: msg.id,
+          type: meta.type,
+          sizeBytes: meta.sizeBytes,
+          dateEpochSec: meta.dateEpochSec,
+          filename: meta.filename,
+          caption: meta.caption,
+          durationSec: extractVideoDurationSec(msg),
+        };
+        if (keyword) {
+          const hay = `${item.filename || ''} ${item.caption || ''}`.toLowerCase();
+          if (!hay.includes(keyword)) continue;
+        }
+        matches.push(compactVideoSummary(item));
+        if (matches.length >= limit) break;
+      }
+
+      matches.reverse();
+      return {
+        channel: {
+          id: String(reader.channel.channel_id),
+          title: reader.channel.title,
+          username: reader.channel.username || null,
+        },
+        scanned,
+        matched_count: matches.length,
+        videos: matches,
+      };
+    },
+  },
+  {
+    name: 'download.preflight',
+    domain: 'download',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Inspect a message ID range in a channel to count videos/non-videos, check reversed bounds, and verify disk space.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        channel: { type: 'string', description: 'Channel title, ID, @username, or t.me link' },
+        from: { type: 'string', description: 'Start message ID or t.me post link' },
+        to: { type: 'string', description: 'End message ID or t.me post link' },
+        dir: { type: 'string', description: 'Destination folder path', default: './Downloads' },
+        videos_only: { type: 'boolean', description: 'Estimate disk usage for videos only', default: false },
+      },
+      required: ['channel'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      channel: { type: 'string', required: true, maxLen: 200 },
+      from: { type: 'endpoint' },
+      to: { type: 'endpoint' },
+      dir: { type: 'string', maxLen: 260 },
+      videos_only: { type: 'boolean' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram download', [
+        optFlag('-s', p.channel),
+        optFlag('--from', p.from),
+        optFlag('--to', p.to),
+        optFlag('--dir', p.dir),
+        p.videos_only === true ? '--types video' : null,
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const channelQuery = String(params.channel);
+      const targetDir =
+        typeof params.dir === 'string' && params.dir.trim() ? params.dir.trim() : './Downloads';
+
+      const res = resolveChannelTarget(channelQuery);
+      if (res.ambiguous) {
+        return {
+          ambiguous: true,
+          candidates: res.candidates.slice(0, 10).map((c) => ({
+            id: String(c.channel_id),
+            title: c.title,
+            role: c.channel_type,
+          })),
+        };
+      }
+      const locator = res.matched ? String(res.channel.channel_id) : res.externalLocator;
+      if (!locator) {
+        return { found: false, message: `No saved channel matching "${channelQuery}".` };
+      }
+
+      let fromId: number | null = null;
+      let toId: number | null = null;
+      let wasReversed = false;
+
+      if (params.from !== undefined) {
+        fromId = parseMessageEndpoint(String(params.from), 'from').id;
+      }
+      if (params.to !== undefined) {
+        toId = parseMessageEndpoint(String(params.to), 'to').id;
+      }
+      if (fromId !== null && toId !== null) {
+        const norm = normalizeRangeEndpoints(fromId, toId);
+        wasReversed = norm.wasReversed;
+        fromId = norm.startId;
+        toId = norm.endId;
+      }
+
+      const reader = await findWorkingAccountForChannel(locator, {
+        requireCanPost: false,
+        pool: ctx.pool,
+        persist: false,
+      });
+
+      const items: PreflightItem[] = [];
+      const offsetId = fromId !== null ? Math.max(0, fromId - 1) : 0;
+      let scanned = 0;
+      for await (const msg of reader.client.iterMessages(reader.peer, {
+        offsetId,
+        reverse: true,
+        limit: 500,
+      })) {
+        if (!(msg instanceof Api.Message)) continue;
+        scanned++;
+        if (fromId !== null && msg.id < fromId) continue;
+        if (toId !== null && msg.id > toId) break;
+        const meta = extractFilterableFromTelegramMessage(msg);
+        items.push({
+          id: msg.id,
+          type: meta.type,
+          sizeBytes: meta.sizeBytes,
+          dateEpochSec: meta.dateEpochSec,
+          filename: meta.filename,
+          caption: meta.caption,
+          durationSec: meta.type === 'video' ? extractVideoDurationSec(msg) : null,
+        });
+      }
+
+      const preflight = buildDownloadPreflight({
+        channel: {
+          id: String(reader.channel.channel_id),
+          title: reader.channel.title,
+          username: reader.channel.username || null,
+          accessible: true,
+        },
+        fromId,
+        toId,
+        wasReversed,
+        items,
+        targetDir,
+        videosOnlyEstimate: Boolean(params.videos_only),
+      });
+
+      ctx.onPreflightCaptured?.(preflight);
+      return { ...preflight, scanned };
+    },
+  },
+  {
+    name: 'inbox.unread',
+    domain: 'inbox',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'List unread Telegram dialogs filtered by type (all, dm, group, channel, bot).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        type: { type: 'string', description: 'Dialog filter type', enum: ['all', 'dm', 'group', 'channel', 'bot'], default: 'all' },
+        limit: { type: 'number', description: 'Max dialogs to return (1-100)', default: 25, minimum: 1, maximum: 100 },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      type: { type: 'string', enumValues: ['all', 'dm', 'group', 'channel', 'bot'] },
+      limit: { type: 'int', min: 1, max: 100 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram inbox unread', [
+        optFlag('--type', p.type),
+        optFlag('--limit', p.limit),
+        optFlag('--account', p.account),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['inbox', 'unread'];
+      pushFlag(argv, '--type', params.type);
+      pushFlag(argv, '--limit', params.limit);
+      pushFlag(argv, '--account', params.account);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'launch.check',
+    domain: 'launch',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Preflight-check a Telegram group for rules, slowmode, permissions, and moderation bots.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        channel: { type: 'string', description: 'Group @username, t.me link, ID, or saved title' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['channel'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      channel: { type: 'string', required: true, maxLen: 200 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram launch check', [
+        optFlag('-c', p.channel),
+        optFlag('--account', p.account),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['launch', 'check'];
+      pushFlag(argv, '-c', params.channel);
+      pushFlag(argv, '--account', params.account);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'ai.status',
+    domain: 'ai',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Read cached Gemini connection status, active model ID, and local archive stats (offline).',
+    paramsSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    validate: buildValidator({}),
+    buildCommand: () => 'mirrorgram ai status --cached',
+    run: async (_params, ctx) => {
+      const cached = getCachedGeminiStatus({
+        configPath: ctx.globalOpts.configPath,
+        ignoreConfig: ctx.globalOpts.ignoreConfig,
+      });
+      const stats = db.getAiArchiveStats();
+      return {
+        state: cached.state,
+        model: cached.modelId,
+        display_name: cached.displayName,
+        key_source: cached.keySource,
+        last_latency_ms: cached.lastLatencyMs,
+        last_checked_at: cached.lastCheckedAt,
+        archive: stats,
+      };
+    },
+  },
+  {
+    name: 'audit.logs',
+    domain: 'audit',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Read recent redacted diagnostic log lines from backup.log.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        lines: { type: 'number', description: 'Number of lines (1-200)', default: 30, minimum: 1, maximum: 200 },
+        level: { type: 'string', description: 'Filter by level', enum: ['info', 'warn', 'error'] },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      lines: { type: 'int', min: 1, max: 200 },
+      level: { type: 'string', enumValues: ['info', 'warn', 'error'] },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram audit logs', [
+        optFlag('-n', p.lines),
+        optFlag('--level', p.level),
+      ]),
+    run: async (params) => {
+      const limit = typeof params.lines === 'number' ? params.lines : 30;
+      const level = typeof params.level === 'string' ? params.level.toUpperCase() : null;
+      const rawLines = readRecentLogs(level ? Math.min(800, limit * 6) : limit);
+      let entries = rawLines.map(parseStructuredLogLine);
+      if (level) entries = entries.filter((e) => e.level === level);
+      entries = entries.slice(-limit);
+      return {
+        count: entries.length,
+        entries: entries.map((e) => ({
+          timestamp: e.timestamp,
+          level: e.level,
+          event: e.event,
+          details: redactText(e.details).slice(0, 200),
+        })),
+      };
+    },
+  },
+  {
+    name: 'audit.db_verify',
+    domain: 'audit',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Run read-only SQLite PRAGMA integrity_check on tele_manager.db.',
+    paramsSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    validate: buildValidator({}),
+    buildCommand: () => 'mirrorgram audit db --verify',
+    run: async () => {
+      const integrity = db.verifyIntegrity();
+      return {
+        ok: integrity.ok,
+        detail: integrity.detail,
+        channels: db.listChannelsDTO().length,
+        accounts: db.listAccountsRaw().length,
+      };
+    },
+  },
+  {
+    name: 'rebrand.preview',
+    domain: 'rebrand',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Preview how current rebrand rules rewrite a sample caption and check Telegram length limits.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Sample caption text to preview' },
+        text_only: { type: 'boolean', description: 'Check against 4,096-char text limit instead of 1,024-char media caption limit' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      text: { type: 'string', required: true, allowShellMeta: true, maxLen: 2000 },
+      text_only: { type: 'boolean' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram rebrand preview', [
+        optFlag('-t', p.text),
+        boolFlag('--text-only', p.text_only),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['rebrand', 'preview', '-t', String(params.text)];
+      if (params.text_only === true) argv.push('--text-only');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+
+  // =========================================================================
+  // TIER 2 — CORE REVERSIBLE / HEAVY ACTIONS (riskTier: 'confirm', status: 'core')
+  // =========================================================================
+  {
+    name: 'download.range',
+    domain: 'download',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Download a specific message ID / t.me link range into a chosen folder (reuses parallel .part engine).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        channel: { type: 'string', description: 'Source channel title, ID, @username, or t.me link' },
+        from: { type: 'string', description: 'Start message ID or t.me post link' },
+        to: { type: 'string', description: 'End message ID or t.me post link' },
+        dir: { type: 'string', description: 'Destination folder path' },
+        types: { type: 'string', description: 'Optional media type filter (e.g. video, photo, doc)' },
+        threads: { type: 'number', description: 'Parallel DC worker threads (1-8)', minimum: 1, maximum: 8 },
+        accounts: { type: 'string', description: 'Optional multi-account striping (all or comma list)' },
+      },
+      required: ['channel'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      channel: { type: 'string', required: true, maxLen: 200 },
+      from: { type: 'endpoint' },
+      to: { type: 'endpoint' },
+      dir: { type: 'string', maxLen: 260 },
+      types: { type: 'string', pattern: SAFE_LIST_RE, patternHint: 'comma-separated types' },
+      threads: { type: 'int', min: 1, max: 8 },
+      accounts: { type: 'string', pattern: SAFE_LIST_RE, patternHint: 'all or comma-separated accounts' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram download', [
+        optFlag('-s', p.channel),
+        optFlag('--from', p.from),
+        optFlag('--to', p.to),
+        optFlag('--dir', p.dir),
+        optFlag('--types', p.types),
+        optFlag('--threads', p.threads),
+        optFlag('--accounts', p.accounts),
+      ]),
+    run: async (params, ctx) => {
+      await runDownloadWithOptions(
+        {
+          source: String(params.channel),
+          from: params.from !== undefined ? String(params.from) : undefined,
+          to: params.to !== undefined ? String(params.to) : undefined,
+          dir: typeof params.dir === 'string' ? params.dir : undefined,
+          types: typeof params.types === 'string' ? params.types : undefined,
+          threads: params.threads !== undefined ? String(params.threads) : undefined,
+          accounts: typeof params.accounts === 'string' ? params.accounts : undefined,
+        },
+        { ...ctx.globalOpts, dryRun: ctx.dryRun, yes: true }
+      );
+      return { ok: true, action: 'download.range' };
+    },
+  },
+  {
+    name: 'download.filtered',
+    domain: 'download',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Download media matching type, extension, size, date, or regex filters with custom output dir/template.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        channel: { type: 'string', description: 'Source channel title, ID, @username, or t.me link' },
+        types: { type: 'string', description: 'Comma-separated media types (photo,video,doc,audio,voice,animation)' },
+        ext: { type: 'string', description: 'Comma-separated file extensions (e.g. pdf,mp4,zip)' },
+        min_size: { type: 'string', description: 'Minimum file size (e.g. 5MB)' },
+        max_size: { type: 'string', description: 'Maximum file size (e.g. 500MB)' },
+        after: { type: 'string', description: 'Only messages on/after YYYY-MM-DD' },
+        before: { type: 'string', description: 'Only messages before YYYY-MM-DD' },
+        match: { type: 'string', description: 'Regex matching filename or caption' },
+        exclude_match: { type: 'string', description: 'Regex excluding filename or caption' },
+        dir: { type: 'string', description: 'Destination folder path' },
+        output: { type: 'string', description: 'yt-dlp-style output path template' },
+        range: { type: 'string', description: 'Inclusive ID range like 100-250' },
+        threads: { type: 'number', description: 'Parallel DC worker threads (1-8)', minimum: 1, maximum: 8 },
+      },
+      required: ['channel'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      channel: { type: 'string', required: true, maxLen: 200 },
+      types: { type: 'string', pattern: SAFE_LIST_RE },
+      ext: { type: 'string', pattern: SAFE_LIST_RE },
+      min_size: { type: 'string', pattern: SAFE_HUMAN_SIZE_RE, patternHint: 'e.g. 5MB' },
+      max_size: { type: 'string', pattern: SAFE_HUMAN_SIZE_RE, patternHint: 'e.g. 500MB' },
+      after: { type: 'string', pattern: SAFE_DATE_RE, patternHint: 'YYYY-MM-DD' },
+      before: { type: 'string', pattern: SAFE_DATE_RE, patternHint: 'YYYY-MM-DD' },
+      match: { type: 'string', allowShellMeta: true, maxLen: 200 },
+      exclude_match: { type: 'string', allowShellMeta: true, maxLen: 200 },
+      dir: { type: 'string', maxLen: 260 },
+      output: { type: 'string', maxLen: 260 },
+      range: { type: 'string', pattern: SAFE_RANGE_RE, patternHint: 'start-end' },
+      threads: { type: 'int', min: 1, max: 8 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram download', [
+        optFlag('-s', p.channel),
+        optFlag('--range', p.range),
+        optFlag('--types', p.types),
+        optFlag('--ext', p.ext),
+        optFlag('--min-size', p.min_size),
+        optFlag('--max-size', p.max_size),
+        optFlag('--after', p.after),
+        optFlag('--before', p.before),
+        optFlag('--match', p.match),
+        optFlag('--exclude-match', p.exclude_match),
+        optFlag('--dir', p.dir),
+        optFlag('-o', p.output),
+        optFlag('--threads', p.threads),
+      ]),
+    run: async (params, ctx) => {
+      await runDownloadWithOptions(
+        {
+          source: String(params.channel),
+          range: typeof params.range === 'string' ? params.range : undefined,
+          types: typeof params.types === 'string' ? params.types : undefined,
+          ext: typeof params.ext === 'string' ? params.ext : undefined,
+          minSize: typeof params.min_size === 'string' ? params.min_size : undefined,
+          maxSize: typeof params.max_size === 'string' ? params.max_size : undefined,
+          after: typeof params.after === 'string' ? params.after : undefined,
+          before: typeof params.before === 'string' ? params.before : undefined,
+          match: typeof params.match === 'string' ? params.match : undefined,
+          excludeMatch: typeof params.exclude_match === 'string' ? params.exclude_match : undefined,
+          dir: typeof params.dir === 'string' ? params.dir : undefined,
+          output: typeof params.output === 'string' ? params.output : undefined,
+          threads: params.threads !== undefined ? String(params.threads) : undefined,
+        },
+        { ...ctx.globalOpts, dryRun: ctx.dryRun, yes: true }
+      );
+      return { ok: true, action: 'download.filtered' };
+    },
+  },
+  {
+    name: 'backup.run',
+    domain: 'backup',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Mirror/backup a source channel into a destination channel (adaptive forward or protected relay).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Source channel title, ID, @username, or t.me link' },
+        dest: { type: 'string', description: 'Destination channel title, ID, @username, or t.me link' },
+        range: { type: 'string', description: 'Inclusive ID range like 100-500' },
+        topic: { type: 'number', description: 'Optional Forum Topic ID in destination supergroup', minimum: 1 },
+        relay_only: { type: 'boolean', description: 'Force download/re-upload relay mode' },
+        rebrand: { type: 'boolean', description: 'Enable caption rebranding rules' },
+        sync_list: { type: 'boolean', description: 'Sync linked Image List Channel after backup' },
+      },
+      required: ['source', 'dest'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      source: { type: 'string', required: true, maxLen: 200 },
+      dest: { type: 'string', required: true, maxLen: 200 },
+      range: { type: 'string', pattern: SAFE_RANGE_RE, patternHint: 'start-end' },
+      topic: { type: 'int', min: 1 },
+      relay_only: { type: 'boolean' },
+      rebrand: { type: 'boolean' },
+      sync_list: { type: 'boolean' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram backup run', [
+        optFlag('-s', p.source),
+        optFlag('-d', p.dest),
+        optFlag('--range', p.range),
+        optFlag('--topic', p.topic),
+        boolFlag('--relay-only', p.relay_only),
+        boolFlag('--rebrand', p.rebrand),
+        boolFlag('--sync-list', p.sync_list),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['backup', 'run'];
+      pushFlag(argv, '-s', params.source);
+      pushFlag(argv, '-d', params.dest);
+      pushFlag(argv, '--range', params.range);
+      pushFlag(argv, '--topic', params.topic);
+      if (params.relay_only === true) argv.push('--relay-only');
+      if (params.rebrand === true) argv.push('--rebrand');
+      if (params.sync_list === true) argv.push('--sync-list');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'backup.sync',
+    domain: 'backup',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Catch-up sync one or all completed backup destination channels.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        dest: { type: 'string', description: 'Specific destination channel to sync' },
+        all: { type: 'boolean', description: 'Sync all completed destination pairs' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      dest: { type: 'string', maxLen: 200 },
+      all: { type: 'boolean' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram backup sync', [
+        optFlag('-d', p.dest),
+        boolFlag('--all', p.all),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['backup', 'sync'];
+      pushFlag(argv, '-d', params.dest);
+      if (params.all === true) argv.push('--all');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'catalog.pdf',
+    domain: 'catalog',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Generate an A4 Pure Photo Book or Visual Catalog PDF from a channel.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Channel title, ID, @username, or t.me link' },
+        mode: { type: 'string', description: 'PDF layout mode', enum: ['photo-book', 'catalog'], default: 'catalog' },
+        photos_only: { type: 'boolean', description: 'Include only native Telegram photos' },
+        output: { type: 'string', description: 'Output directory for PDF (default: Resources/PDFs)' },
+      },
+      required: ['source'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      source: { type: 'string', required: true, maxLen: 200 },
+      mode: { type: 'string', enumValues: ['photo-book', 'catalog'] },
+      photos_only: { type: 'boolean' },
+      output: { type: 'string', maxLen: 260 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram catalog pdf', [
+        optFlag('-s', p.source),
+        optFlag('--mode', p.mode),
+        boolFlag('--photos-only', p.photos_only),
+        optFlag('-o', p.output),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['catalog', 'pdf'];
+      pushFlag(argv, '-s', params.source);
+      pushFlag(argv, '--mode', params.mode);
+      if (params.photos_only === true) argv.push('--photos-only');
+      pushFlag(argv, '-o', params.output);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'catalog.list_channel',
+    domain: 'catalog',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Populate or update a linked "<Channel> list" image index channel.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Source channel title, ID, @username, or t.me link' },
+        dest: { type: 'string', description: 'Optional existing list channel' },
+        photos_only: { type: 'boolean', description: 'Index only native Telegram photos' },
+        reset: { type: 'boolean', description: 'Reset saved cursor and re-index from post #1' },
+      },
+      required: ['source'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      source: { type: 'string', required: true, maxLen: 200 },
+      dest: { type: 'string', maxLen: 200 },
+      photos_only: { type: 'boolean' },
+      reset: { type: 'boolean' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram catalog list-channel', [
+        optFlag('-s', p.source),
+        optFlag('-d', p.dest),
+        boolFlag('--photos-only', p.photos_only),
+        boolFlag('--reset', p.reset),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['catalog', 'list-channel'];
+      pushFlag(argv, '-s', params.source);
+      pushFlag(argv, '-d', params.dest);
+      if (params.photos_only === true) argv.push('--photos-only');
+      if (params.reset === true) argv.push('--reset');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'export.chat',
+    domain: 'export',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Export chat history to JSON, NDJSON, Markdown, or dark-mode HTML.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Source channel/group title, ID, @username, or t.me link' },
+        format: { type: 'string', description: 'Output format', enum: ['json', 'ndjson', 'md', 'html'], default: 'json' },
+        range: { type: 'string', description: 'Inclusive ID range like 1-500' },
+        with_media: { type: 'boolean', description: 'Also download media attachments into output/media/' },
+        members: { type: 'boolean', description: 'Also export member directory' },
+        output: { type: 'string', description: 'Output directory' },
+        threads: { type: 'number', description: 'Parallel workers for --with-media (1-8)', minimum: 1, maximum: 8 },
+      },
+      required: ['source'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      source: { type: 'string', required: true, maxLen: 200 },
+      format: { type: 'string', enumValues: ['json', 'ndjson', 'md', 'html'] },
+      range: { type: 'string', pattern: SAFE_RANGE_RE, patternHint: 'start-end' },
+      with_media: { type: 'boolean' },
+      members: { type: 'boolean' },
+      output: { type: 'string', maxLen: 260 },
+      threads: { type: 'int', min: 1, max: 8 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram export run', [
+        optFlag('-s', p.source),
+        optFlag('--format', p.format),
+        optFlag('--range', p.range),
+        boolFlag('--with-media', p.with_media),
+        boolFlag('--members', p.members),
+        optFlag('-o', p.output),
+        optFlag('--threads', p.threads),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['export', 'run'];
+      pushFlag(argv, '-s', params.source);
+      pushFlag(argv, '--format', params.format);
+      pushFlag(argv, '--range', params.range);
+      if (params.with_media === true) argv.push('--with-media');
+      if (params.members === true) argv.push('--members');
+      pushFlag(argv, '-o', params.output);
+      pushFlag(argv, '--threads', params.threads);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'watch.start',
+    domain: 'watch',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Start real-time live mirroring daemon between a source and destination channel.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Source channel title, ID, @username, or t.me link' },
+        dest: { type: 'string', description: 'Destination channel title, ID, @username, or t.me link' },
+        topic: { type: 'number', description: 'Optional Forum Topic ID', minimum: 1 },
+        rebrand: { type: 'boolean', description: 'Apply caption rebranding rules' },
+        sync_list: { type: 'boolean', description: 'Sync linked list channel after each post' },
+        ai_filter: { type: 'string', description: 'Optional natural-language Gemini post filter criteria' },
+        translate: { type: 'string', description: 'Optional target language to translate captions into' },
+      },
+      required: ['source', 'dest'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      source: { type: 'string', required: true, maxLen: 200 },
+      dest: { type: 'string', required: true, maxLen: 200 },
+      topic: { type: 'int', min: 1 },
+      rebrand: { type: 'boolean' },
+      sync_list: { type: 'boolean' },
+      ai_filter: { type: 'string', allowShellMeta: true, maxLen: 240 },
+      translate: { type: 'string', maxLen: 40 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram watch start', [
+        optFlag('-s', p.source),
+        optFlag('-d', p.dest),
+        optFlag('--topic', p.topic),
+        boolFlag('--rebrand', p.rebrand),
+        boolFlag('--sync-list', p.sync_list),
+        optFlag('--ai-filter', p.ai_filter),
+        optFlag('--translate', p.translate),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['watch', 'start'];
+      pushFlag(argv, '-s', params.source);
+      pushFlag(argv, '-d', params.dest);
+      pushFlag(argv, '--topic', params.topic);
+      if (params.rebrand === true) argv.push('--rebrand');
+      if (params.sync_list === true) argv.push('--sync-list');
+      pushFlag(argv, '--ai-filter', params.ai_filter);
+      pushFlag(argv, '--translate', params.translate);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+
+  // =========================================================================
+  // TIER 3 — BETA / HIGH-RISK ACTIONS (disabled unless --allow-beta)
+  // =========================================================================
+  {
+    name: 'clean.my_messages',
+    domain: 'clean',
+    riskTier: 'destructive',
+    status: 'beta',
+    summary: '[beta] Delete your own messages in a chat before a date or matching a regex (dry-run preview mandatory).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        chat: { type: 'string', description: 'Target chat title, ID, @username, or "me"' },
+        before: { type: 'string', description: 'Delete messages strictly before YYYY-MM-DD' },
+        match: { type: 'string', description: 'Only match messages matching regex' },
+        limit: { type: 'number', description: 'Max messages to scan (1-2000)', default: 500, minimum: 1, maximum: 2000 },
+      },
+      required: ['chat'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      chat: { type: 'string', required: true, maxLen: 200 },
+      before: { type: 'string', pattern: SAFE_DATE_RE, patternHint: 'YYYY-MM-DD' },
+      match: { type: 'string', allowShellMeta: true, maxLen: 200 },
+      limit: { type: 'int', min: 1, max: 2000 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram clean my-messages', [
+        optFlag('-c', p.chat),
+        optFlag('--before', p.before),
+        optFlag('--match', p.match),
+        optFlag('--limit', p.limit),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['clean', 'my-messages'];
+      pushFlag(argv, '-c', params.chat);
+      pushFlag(argv, '--before', params.before);
+      pushFlag(argv, '--match', params.match);
+      pushFlag(argv, '--limit', params.limit);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'clean.service',
+    domain: 'clean',
+    riskTier: 'destructive',
+    status: 'beta',
+    summary: '[beta] Remove join/leave/pin service notices in a group or channel (dry-run preview mandatory).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        channel: { type: 'string', description: 'Target channel or group' },
+        limit: { type: 'number', description: 'Max messages to scan (1-2000)', default: 500, minimum: 1, maximum: 2000 },
+      },
+      required: ['channel'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      channel: { type: 'string', required: true, maxLen: 200 },
+      limit: { type: 'int', min: 1, max: 2000 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram clean service', [
+        optFlag('-c', p.channel),
+        optFlag('--limit', p.limit),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['clean', 'service'];
+      pushFlag(argv, '-c', params.channel);
+      pushFlag(argv, '--limit', params.limit);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'clean.deleted_accounts',
+    domain: 'clean',
+    riskTier: 'destructive',
+    status: 'beta',
+    summary: '[beta] Purge dead DMs with deleted Telegram accounts (dry-run preview mandatory).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        remove_from_groups: { type: 'boolean', description: 'Also remove deleted users from saved contact groups' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      remove_from_groups: { type: 'boolean' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram clean deleted-accounts', [
+        boolFlag('--remove-from-groups', p.remove_from_groups),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['clean', 'deleted-accounts'];
+      if (params.remove_from_groups === true) argv.push('--remove-from-groups');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'broadcast.run',
+    domain: 'broadcast',
+    riskTier: 'destructive',
+    status: 'beta',
+    summary: '[beta] Send paced, spintax-personalized DM campaign (dry-run preview mandatory).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        group: { type: 'string', description: 'Comma-separated saved contact group names' },
+        to: { type: 'string', description: 'Comma-separated @usernames or numeric user IDs' },
+        message: { type: 'string', description: 'Message template' },
+        limit: { type: 'number', description: 'Max recipients to send to', minimum: 1, maximum: 500 },
+      },
+      required: ['message'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      group: { type: 'string', pattern: SAFE_LIST_RE },
+      to: { type: 'string', pattern: SAFE_LIST_RE },
+      message: { type: 'string', required: true, allowShellMeta: true, maxLen: 2000 },
+      limit: { type: 'int', min: 1, max: 500 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram broadcast run', [
+        optFlag('-g', p.group),
+        optFlag('--to', p.to),
+        optFlag('-m', p.message),
+        optFlag('--limit', p.limit),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['broadcast', 'run'];
+      pushFlag(argv, '-g', params.group);
+      pushFlag(argv, '--to', params.to);
+      pushFlag(argv, '-m', params.message);
+      pushFlag(argv, '--limit', params.limit);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'away.start',
+    domain: 'away',
+    riskTier: 'confirm',
+    status: 'beta',
+    summary: '[beta] Start cooldown-protected incoming DM auto-responder.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        message: { type: 'string', description: 'Auto-reply template' },
+        cooldown: { type: 'number', description: 'Cooldown hours per user (1-168)', minimum: 1, maximum: 168 },
+        until: { type: 'string', description: 'Auto-stop duration (e.g. 2h) or timestamp' },
+        contacts_only: { type: 'boolean', description: 'Reply only to saved contacts' },
+      },
+      required: ['message'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      message: { type: 'string', required: true, allowShellMeta: true, maxLen: 1000 },
+      cooldown: { type: 'int', min: 1, max: 168 },
+      until: { type: 'string', maxLen: 40 },
+      contacts_only: { type: 'boolean' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram away start', [
+        optFlag('-m', p.message),
+        optFlag('--cooldown', p.cooldown),
+        optFlag('--until', p.until),
+        boolFlag('--contacts-only', p.contacts_only),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['away', 'start'];
+      pushFlag(argv, '-m', params.message);
+      pushFlag(argv, '--cooldown', params.cooldown);
+      pushFlag(argv, '--until', params.until);
+      if (params.contacts_only === true) argv.push('--contacts-only');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'schedule.add',
+    domain: 'schedule',
+    riskTier: 'confirm',
+    status: 'beta',
+    summary: '[beta] Queue a native server-side scheduled message.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'Target chat (@username, title, ID, or "me")' },
+        at: { type: 'string', description: 'Delivery time (e.g. +30m, +2h, 2026-12-30 09:00)' },
+        message: { type: 'string', description: 'Message text to schedule' },
+      },
+      required: ['target', 'at', 'message'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      target: { type: 'string', required: true, maxLen: 200 },
+      at: { type: 'string', required: true, maxLen: 40 },
+      message: { type: 'string', required: true, allowShellMeta: true, maxLen: 2000 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram schedule add', [
+        optFlag('-t', p.target),
+        optFlag('--at', p.at),
+        optFlag('-m', p.message),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['schedule', 'add'];
+      pushFlag(argv, '-t', params.target);
+      pushFlag(argv, '--at', params.at);
+      pushFlag(argv, '-m', params.message);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'note.add',
+    domain: 'note',
+    riskTier: 'confirm',
+    status: 'beta',
+    summary: '[beta] Push a quick note or file straight to Saved Messages (me).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Note text to save' },
+        file: { type: 'string', description: 'Optional local file path to attach' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      text: { type: 'string', allowShellMeta: true, maxLen: 2000 },
+      file: { type: 'string', maxLen: 260 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram note', [
+        p.text ? quoteCliArg(String(p.text)) : null,
+        optFlag('--file', p.file),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['note'];
+      if (typeof params.text === 'string' && params.text.trim()) argv.push(params.text.trim());
+      pushFlag(argv, '--file', params.file);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'inbox.read',
+    domain: 'inbox',
+    riskTier: 'destructive',
+    status: 'beta',
+    summary: '[beta] Bulk mark channels, bots, groups, DMs, or a specific chat as read.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        channels: { type: 'boolean', description: 'Mark all unread channels as read' },
+        bots: { type: 'boolean', description: 'Mark all unread bot chats as read' },
+        groups: { type: 'boolean', description: 'Mark all unread groups as read' },
+        dms: { type: 'boolean', description: 'Mark all unread private DMs as read' },
+        chat: { type: 'string', description: 'Mark a specific chat as read' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      channels: { type: 'boolean' },
+      bots: { type: 'boolean' },
+      groups: { type: 'boolean' },
+      dms: { type: 'boolean' },
+      chat: { type: 'string', maxLen: 200 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram inbox read', [
+        boolFlag('--channels', p.channels),
+        boolFlag('--bots', p.bots),
+        boolFlag('--groups', p.groups),
+        boolFlag('--dms', p.dms),
+        optFlag('-c', p.chat),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['inbox', 'read'];
+      if (params.channels === true) argv.push('--channels');
+      if (params.bots === true) argv.push('--bots');
+      if (params.groups === true) argv.push('--groups');
+      if (params.dms === true) argv.push('--dms');
+      pushFlag(argv, '-c', params.chat);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'inbox.mute',
+    domain: 'inbox',
+    riskTier: 'confirm',
+    status: 'beta',
+    summary: '[beta] Mute or unmute inactive chats or a specific chat.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        inactive: { type: 'string', description: 'Mute chats inactive longer than duration (e.g. 30d, 12h)' },
+        chat: { type: 'string', description: 'Specific chat title, ID, @username, or t.me link' },
+        unmute: { type: 'boolean', description: 'Unmute instead of muting' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      inactive: { type: 'string', pattern: SAFE_DURATION_RE, patternHint: 'e.g. 30d, 12h' },
+      chat: { type: 'string', maxLen: 200 },
+      unmute: { type: 'boolean' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram inbox mute', [
+        optFlag('--inactive', p.inactive),
+        optFlag('-c', p.chat),
+        boolFlag('--unmute', p.unmute),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['inbox', 'mute'];
+      pushFlag(argv, '--inactive', params.inactive);
+      pushFlag(argv, '-c', params.chat);
+      if (params.unmute === true) argv.push('--unmute');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'channel.repair',
+    domain: 'channel',
+    riskTier: 'destructive',
+    status: 'beta',
+    summary: '[beta] Repair saved channel entity metadata or toggle SOURCE/DESTINATION role.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        channel: { type: 'string', description: 'Saved channel title, ID, or @username' },
+        toggle_role: { type: 'boolean', description: 'Switch role between SOURCE and DESTINATION' },
+      },
+      required: ['channel'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      channel: { type: 'string', required: true, maxLen: 200 },
+      toggle_role: { type: 'boolean' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram channel repair', [
+        quoteCliArg(String(p.channel || '')),
+        boolFlag('--toggle-role', p.toggle_role),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['channel', 'repair', String(params.channel)];
+      if (params.toggle_role === true) argv.push('--toggle-role');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+];
+
+const ACTION_MAP = new Map<string, AgentActionDef>(
+  ACTION_REGISTRY.map((a) => [a.name, a])
+);
+
+export function getActionByName(name: string): AgentActionDef | undefined {
+  return ACTION_MAP.get(name);
+}
+
+/**
+ * Returns the scoped subset of actions for Stage 2:
+ * - All actions belonging to the selected domains
+ * - Plus universal read-only helpers (channel.list, account.list, fs.inspect_folder)
+ * - Beta actions are included in `availableActions` ONLY when `allowBeta` is true;
+ *   otherwise they are returned in `disabledBetaInfo` so the LLM can politely explain
+ *   the `--dry-run` manual command and `--allow-beta` flag without being allowed to invoke them.
+ */
+export function getScopedActionsForDomains(
+  domains: readonly string[],
+  options: { allowBeta?: boolean } = {}
+): {
+  readTools: AgentActionDef[];
+  planActions: AgentActionDef[];
+  disabledBetaActions: AgentActionDef[];
+  allAllowedNames: Set<string>;
+} {
+  const domainSet = new Set<string>(domains);
+  const universalSet = new Set<string>(UNIVERSAL_READ_ONLY_ACTIONS);
+  const allowBeta = Boolean(options.allowBeta);
+
+  const readTools: AgentActionDef[] = [];
+  const planActions: AgentActionDef[] = [];
+  const disabledBetaActions: AgentActionDef[] = [];
+  const allAllowedNames = new Set<string>();
+
+  for (const action of ACTION_REGISTRY) {
+    const inScope = domainSet.has(action.domain) || universalSet.has(action.name);
+    if (!inScope) continue;
+
+    if (action.status === 'beta' && !allowBeta) {
+      disabledBetaActions.push(action);
+      continue;
+    }
+
+    allAllowedNames.add(action.name);
+    if (action.riskTier === 'read') {
+      readTools.push(action);
+    } else {
+      planActions.push(action);
+    }
+  }
+
+  return { readTools, planActions, disabledBetaActions, allAllowedNames };
+}
+
+/**
+ * Validates that a confirmed Gemini API key exists (used before invoking AI flows).
+ */
+export function isGeminiReadyForAgent(): boolean {
+  try {
+    return resolveAiConfig().configured;
+  } catch {
+    return false;
+  }
+}
