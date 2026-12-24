@@ -4,8 +4,7 @@ import { executeAgentAction, type AgentCmdOptions } from './do.ts';
 function attachAgentOptions(cmd: Command): Command {
   return cmd
     .option('--max-turns <n>', 'Maximum clarification turns before stopping (1-20, default 6)')
-    .option('--provider <name>', 'Override AI provider for this run (gemini, groq, openrouter, ollama, custom)')
-    .option('--model <model>', 'Override AI model ID for this run');
+    .option('--model <model>', 'Override Gemini model ID for this run');
 }
 
 export function registerAgentCommands(program: Command): void {

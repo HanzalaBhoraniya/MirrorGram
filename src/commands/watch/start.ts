@@ -172,7 +172,7 @@ export async function executeWatchAction(
     });
     if (!globalOpts.dryRun && !aiConfig.configured) {
       throw new CliExitError(
-        'Watch AI flags (--ai-filter, --translate, --ai-rename) require an AI provider. Run `mirrorgram ai setup` or set MIRRORGRAM_AI_KEY.',
+        'Watch AI flags (--ai-filter, --translate, --ai-rename) require a Gemini API key. Run `mirrorgram ai setup` or set GEMINI_API_KEY.',
         2
       );
     }

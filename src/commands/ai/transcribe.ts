@@ -41,10 +41,7 @@ interface AiTranscribeCmdOptions {
   format?: string;
   saveToNotes?: boolean;
   force?: boolean;
-  sttProvider?: string;
-  sttKey?: string;
-  sttModel?: string;
-  localSttCmd?: string;
+  model?: string;
   account?: string;
 }
 
@@ -140,10 +137,7 @@ export function registerAiTranscribeCommand(aiCmd: Command): void {
     .option('--format <fmt>', 'Output format: text, srt, or json', 'text')
     .option('--save-to-notes', 'Send formatted transcripts to Saved Messages (me)')
     .option('--force', 'Bypass local ai_transcripts cache and re-transcribe')
-    .option('--stt-provider <name>', 'Override STT provider: groq, custom, or local')
-    .option('--stt-key <key>', 'Override STT API key')
-    .option('--stt-model <model>', 'Override STT model ID')
-    .option('--local-stt-cmd <cmd>', 'Override local STT CLI command template')
+    .option('--model <model>', 'Override Gemini model ID for this transcription')
     .option('--account <id>', 'Account phone, @username, or name')
     .action(async (cmdOpts: AiTranscribeCmdOptions, command: Command) => {
       const globalOpts = resolveGlobalOptions(command);
@@ -154,10 +148,7 @@ export function registerAiTranscribeCommand(aiCmd: Command): void {
       await initializeCoreStorage();
 
       const aiConfig = resolveAiConfig({
-        sttProvider: cmdOpts.sttProvider,
-        sttKey: cmdOpts.sttKey,
-        sttModel: cmdOpts.sttModel,
-        localSttCmd: cmdOpts.localSttCmd,
+        model: cmdOpts.model,
         configPath: globalOpts.configPath,
         ignoreConfig: globalOpts.ignoreConfig,
       });
@@ -188,10 +179,9 @@ export function registerAiTranscribeCommand(aiCmd: Command): void {
             mode: 'local_file',
             file: localFile,
             size_bytes: st.size,
-            exceeds_25mb_cloud_limit:
-              aiConfig.stt.provider !== 'local' && st.size > DEFAULT_MAX_STT_UPLOAD_BYTES,
-            stt_provider: aiConfig.stt.provider,
-            stt_model: aiConfig.stt.model,
+            exceeds_inline_limit: st.size > DEFAULT_MAX_STT_UPLOAD_BYTES,
+            provider: 'gemini',
+            model: aiConfig.chat.model,
             cached: Boolean(cached),
           };
           if (globalOpts.json || format === 'json') emitJson(payload);
@@ -199,7 +189,7 @@ export function registerAiTranscribeCommand(aiCmd: Command): void {
             writeLog(
               globalOpts,
               'info',
-              `[dry-run] Would transcribe local file ${path.basename(localFile)} (${st.size} bytes) via ${aiConfig.stt.provider} (${aiConfig.stt.model}).`
+              `[dry-run] Would transcribe local file ${path.basename(localFile)} (${st.size} bytes) via Gemini (${aiConfig.chat.model}).`
             );
           }
           return;
@@ -271,8 +261,8 @@ export function registerAiTranscribeCommand(aiCmd: Command): void {
           target_id: specificId,
           range,
           limit,
-          stt_provider: aiConfig.stt.provider,
-          stt_model: aiConfig.stt.model,
+          provider: 'gemini',
+          model: aiConfig.chat.model,
           cached_transcripts_in_chat: stats.transcripts,
           save_to_notes: Boolean(cmdOpts.saveToNotes),
         };
@@ -281,7 +271,7 @@ export function registerAiTranscribeCommand(aiCmd: Command): void {
           writeLog(
             globalOpts,
             'info',
-            `[dry-run] Would scan up to ${limit} voice/audio message(s) in "${chatTitle}" via ${aiConfig.stt.provider} (${aiConfig.stt.model}). Cached: ${stats.transcripts}.`
+            `[dry-run] Would scan up to ${limit} voice/audio message(s) in "${chatTitle}" via Gemini (${aiConfig.chat.model}). Cached: ${stats.transcripts}.`
           );
         }
         return;
@@ -379,13 +369,11 @@ export function registerAiTranscribeCommand(aiCmd: Command): void {
             continue;
           }
 
-          if (
-            aiConfig.stt.provider !== 'local' &&
-            meta.sizeBytes > DEFAULT_MAX_STT_UPLOAD_BYTES
-          ) {
+          if (meta.sizeBytes > DEFAULT_MAX_STT_UPLOAD_BYTES) {
             const mb = (meta.sizeBytes / (1024 * 1024)).toFixed(2);
+            const limitMb = Math.round(DEFAULT_MAX_STT_UPLOAD_BYTES / (1024 * 1024));
             throw new CliExitError(
-              `Message #${msg.id} (${mb} MB) exceeds the 25 MB cloud Whisper upload cap. Configure \`--local-stt-cmd\` in \`mirrorgram ai setup\` for large audio files.`,
+              `Message #${msg.id} (${mb} MB) exceeds Gemini's ${limitMb} MB inline audio limit. Compress or split the audio file before transcribing.`,
               2
             );
           }

@@ -40,7 +40,6 @@ import { runDownloadWithOptions } from '../download/run.ts';
 
 export interface AgentCmdOptions {
   maxTurns?: string;
-  provider?: string;
   model?: string;
 }
 
@@ -359,7 +358,7 @@ function createReadOnlyAgentTools(
 }
 
 function buildMissingKeyMessage(): string {
-  return 'No BYOK AI provider is configured yet. Run `mirrorgram ai setup` (Gemini, Groq, OpenRouter, Ollama, or custom OpenAI-compatible) to enable Smart Employee Mode.';
+  return 'No Gemini API key is configured yet. Run `mirrorgram ai setup` to connect Gemini and enable Smart Employee Mode.';
 }
 
 export async function executeAgentAction(
@@ -376,7 +375,6 @@ export async function executeAgentAction(
 
   let userRequest = (requestParts || []).join(' ').trim();
   const aiConfig: ResolvedAiConfig = resolveAiConfig({
-    provider: cmdOpts.provider,
     model: cmdOpts.model,
     configPath: globalOpts.configPath,
     ignoreConfig: globalOpts.ignoreConfig,

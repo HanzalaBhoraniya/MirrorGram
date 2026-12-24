@@ -1,4 +1,3 @@
-import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { db } from '../../server/db.ts';
@@ -7,58 +6,21 @@ import { sliceUtf16Safe } from '../../server/rebrand.ts';
 import type { AiProviderName, SttProviderName } from '../types.ts';
 import { getConfigString, loadMirrorGramConfig } from './config.ts';
 
-export const DEFAULT_MAX_STT_UPLOAD_BYTES = 25 * 1024 * 1024;
+export const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+/** Safe raw audio byte cap (~15 MB raw ≈ 20 MB base64) for Gemini inlineData requests. */
+export const DEFAULT_MAX_STT_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const DEFAULT_AI_TIMEOUT_MS = 45_000;
+export const DEFAULT_GEMINI_PROBE_TIMEOUT_MS = 15_000;
 
 export const PROVIDER_DEFAULTS: Record<
   AiProviderName,
   { baseUrl: string; model: string; requiresKey: boolean }
 > = {
   gemini: {
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.5-flash',
+    baseUrl: GEMINI_API_BASE_URL,
+    model: DEFAULT_GEMINI_MODEL,
     requiresKey: true,
-  },
-  groq: {
-    baseUrl: 'https://api.groq.com/openai/v1',
-    model: 'llama-3.3-70b-versatile',
-    requiresKey: true,
-  },
-  openrouter: {
-    baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'meta-llama/llama-3.3-70b-instruct:free',
-    requiresKey: true,
-  },
-  ollama: {
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    model: 'llama3.2',
-    requiresKey: false,
-  },
-  custom: {
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    requiresKey: true,
-  },
-};
-
-export const STT_DEFAULTS: Record<
-  SttProviderName,
-  { baseUrl: string; model: string; requiresKey: boolean }
-> = {
-  groq: {
-    baseUrl: 'https://api.groq.com/openai/v1',
-    model: 'whisper-large-v3-turbo',
-    requiresKey: true,
-  },
-  custom: {
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'whisper-1',
-    requiresKey: true,
-  },
-  local: {
-    baseUrl: '',
-    model: 'local-cli',
-    requiresKey: false,
   },
 };
 
@@ -74,37 +36,25 @@ export interface SttProfile {
   model: string;
   baseUrl: string;
   apiKey: string;
-  localCmd: string;
 }
 
 export interface ResolvedAiConfig {
   chat: AiChatProfile;
-  fallback: AiChatProfile | null;
+  fallback: null;
   stt: SttProfile;
   configured: boolean;
   sttConfigured: boolean;
   sources: {
     provider: string;
     apiKey: string;
-    sttProvider: string;
-    sttKey: string;
+    model: string;
   };
 }
 
 export interface ResolveAiConfigOptions {
-  provider?: string;
   model?: string;
   baseUrl?: string;
   apiKey?: string;
-  fallbackProvider?: string;
-  fallbackModel?: string;
-  fallbackBaseUrl?: string;
-  fallbackApiKey?: string;
-  sttProvider?: string;
-  sttModel?: string;
-  sttBaseUrl?: string;
-  sttKey?: string;
-  localSttCmd?: string;
   configPath?: string;
   ignoreConfig?: boolean;
   skipDb?: boolean;
@@ -140,31 +90,37 @@ export interface AiChatResponse {
   };
 }
 
-export function normalizeAiProvider(raw: string | null | undefined): AiProviderName | null {
-  const v = String(raw || '').trim().toLowerCase();
-  if (v === 'gemini' || v === 'google') return 'gemini';
-  if (v === 'groq') return 'groq';
-  if (v === 'openrouter') return 'openrouter';
-  if (v === 'ollama') return 'ollama';
-  if (v === 'custom' || v === 'openai') return 'custom';
-  return null;
+export interface GeminiModelInfo {
+  id: string;
+  displayName: string;
+  description: string;
+  inputTokenLimit: number;
+  outputTokenLimit: number;
 }
 
-export function normalizeSttProvider(raw: string | null | undefined): SttProviderName | null {
-  const v = String(raw || '').trim().toLowerCase();
-  if (v === 'groq') return 'groq';
-  if (v === 'custom' || v === 'openai') return 'custom';
-  if (v === 'local') return 'local';
-  return null;
+export interface GeminiConnectionStatus {
+  connected: boolean;
+  modelId: string;
+  displayName?: string;
+  latencyMs: number | null;
+  checkedAt: string;
+  availableModelCount?: number;
+  errorCode?: number | string;
+  errorMessage?: string;
 }
 
-export function inferProviderFromKey(apiKey: string): AiProviderName | null {
-  const k = String(apiKey || '').trim();
-  if (!k) return null;
-  if (k.startsWith('AIza')) return 'gemini';
-  if (k.startsWith('gsk_')) return 'groq';
-  if (k.startsWith('sk-or-')) return 'openrouter';
-  return null;
+export interface CachedGeminiStatus {
+  state: 'connected' | 'error' | 'configured' | 'not_configured' | 'locked';
+  modelId: string;
+  displayName: string;
+  maskedKey: string;
+  keySource: string;
+  lastStatus: string | null;
+  lastConnectedAt: string | null;
+  lastCheckedAt: string | null;
+  lastLatencyMs: number | null;
+  lastError: string | null;
+  availableModelCount: number | null;
 }
 
 export function maskSecret(secret: string | null | undefined): string {
@@ -172,6 +128,20 @@ export function maskSecret(secret: string | null | undefined): string {
   if (!val) return '(not set)';
   if (val.length <= 8) return '****';
   return `${val.slice(0, 4)}...${val.slice(-4)}`;
+}
+
+export function formatTokenLimit(tokens: number | null | undefined): string {
+  const n = Number(tokens || 0);
+  if (!Number.isFinite(n) || n <= 0) return 'unknown context';
+  if (n >= 1_000_000) {
+    const m = (n / 1_000_000).toFixed(1).replace(/\.0$/, '');
+    return `${m}M tokens`;
+  }
+  if (n >= 1_000) {
+    const k = Math.round(n / 1_000);
+    return `${k}K tokens`;
+  }
+  return `${Math.round(n)} tokens`;
 }
 
 export function estimateTokenCount(text: string): number {
@@ -234,249 +204,166 @@ export function resolveAiConfig(options: ResolveAiConfigOptions = {}): ResolvedA
     return { value: '', source: 'default' };
   };
 
-  const explicitProvider = pick(
-    options.provider,
-    ['MIRRORGRAM_AI_PROVIDER'],
-    ['ai-provider'],
-    'ai.provider'
-  );
-
-  const explicitKey = pick(
+  const keyPick = pick(
     options.apiKey,
-    ['MIRRORGRAM_AI_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'OPENROUTER_API_KEY', 'OPENAI_API_KEY'],
-    ['ai-api-key', 'ai-key'],
+    ['GEMINI_API_KEY', 'MIRRORGRAM_AI_KEY'],
+    ['gemini-api-key', 'ai-api-key', 'ai-key'],
     'ai.api_key'
   );
 
-  let provider = normalizeAiProvider(explicitProvider.value);
-  let providerSource = explicitProvider.source;
-  if (!provider) {
-    if (explicitKey.source === 'env:GEMINI_API_KEY') {
-      provider = 'gemini';
-      providerSource = explicitKey.source;
-    } else if (explicitKey.source === 'env:GROQ_API_KEY') {
-      provider = 'groq';
-      providerSource = explicitKey.source;
-    } else if (explicitKey.source === 'env:OPENROUTER_API_KEY') {
-      provider = 'openrouter';
-      providerSource = explicitKey.source;
-    } else if (explicitKey.source === 'env:OPENAI_API_KEY') {
-      provider = 'custom';
-      providerSource = explicitKey.source;
-    } else {
-      provider = inferProviderFromKey(explicitKey.value) ?? 'gemini';
-      if (explicitKey.value) providerSource = explicitKey.source;
-    }
-  }
-
-  // Match key specifically to chosen provider if env has multiple provider keys
-  let resolvedApiKey = explicitKey.value;
-  let apiKeySource = explicitKey.source;
-  if (
-    explicitProvider.value &&
-    !options.apiKey &&
-    !env.MIRRORGRAM_AI_KEY &&
-    !getConfigString(confValues, 'ai-api-key') &&
-    !readDbAiSettingSafe('ai.api_key', options.skipDb)
-  ) {
-    const providerSpecificEnv =
-      provider === 'gemini'
-        ? env.GEMINI_API_KEY
-        : provider === 'groq'
-          ? env.GROQ_API_KEY
-          : provider === 'openrouter'
-            ? env.OPENROUTER_API_KEY
-            : provider === 'custom'
-              ? env.OPENAI_API_KEY
-              : '';
-    if (providerSpecificEnv && providerSpecificEnv.trim()) {
-      resolvedApiKey = providerSpecificEnv.trim();
-      apiKeySource = `env:${provider.toUpperCase()}_API_KEY`;
-    }
-  }
-
-  const defaults = PROVIDER_DEFAULTS[provider];
   const modelPick = pick(
     options.model,
-    ['MIRRORGRAM_AI_MODEL'],
-    ['ai-model'],
+    ['GEMINI_MODEL', 'MIRRORGRAM_AI_MODEL'],
+    ['gemini-model', 'ai-model'],
     'ai.model'
   );
-  const baseUrlPick = pick(
-    options.baseUrl,
-    ['MIRRORGRAM_AI_BASE_URL'],
-    ['ai-base-url'],
-    'ai.base_url'
-  );
+
+  const baseUrl = (options.baseUrl || '').trim() || GEMINI_API_BASE_URL;
+  const model = (modelPick.value || DEFAULT_GEMINI_MODEL).replace(/^models\//, '');
+  const apiKey = keyPick.value;
+
+  if (apiKey) {
+    registerActiveSecretForRedaction(apiKey);
+  }
 
   const chat: AiChatProfile = {
-    provider,
-    model: modelPick.value || defaults.model,
-    baseUrl: baseUrlPick.value || defaults.baseUrl,
-    apiKey: resolvedApiKey,
+    provider: 'gemini',
+    model,
+    baseUrl,
+    apiKey,
   };
 
-  if (chat.apiKey) {
-    registerActiveSecretForRedaction(chat.apiKey);
-  }
-
-  // Fallback profile resolution
-  const fbProviderPick = pick(
-    options.fallbackProvider,
-    ['MIRRORGRAM_AI_FALLBACK_PROVIDER'],
-    ['ai-fallback-provider'],
-    'ai.fallback_provider'
-  );
-  const fbModelPick = pick(
-    options.fallbackModel,
-    ['MIRRORGRAM_AI_FALLBACK_MODEL'],
-    ['ai-fallback-model'],
-    'ai.fallback_model'
-  );
-  const fbBaseUrlPick = pick(
-    options.fallbackBaseUrl,
-    ['MIRRORGRAM_AI_FALLBACK_BASE_URL'],
-    ['ai-fallback-base-url'],
-    'ai.fallback_base_url'
-  );
-  const fbKeyPick = pick(
-    options.fallbackApiKey,
-    ['MIRRORGRAM_AI_FALLBACK_KEY'],
-    ['ai-fallback-key'],
-    'ai.fallback_key'
-  );
-
-  let fallback: AiChatProfile | null = null;
-  if (fbProviderPick.value || fbModelPick.value) {
-    const fbProv = normalizeAiProvider(fbProviderPick.value) || chat.provider;
-    const fbDefaults = PROVIDER_DEFAULTS[fbProv];
-    const fbKey =
-      fbKeyPick.value ||
-      (fbProv === 'gemini'
-        ? env.GEMINI_API_KEY || ''
-        : fbProv === 'groq'
-          ? env.GROQ_API_KEY || ''
-          : fbProv === 'openrouter'
-            ? env.OPENROUTER_API_KEY || ''
-            : fbProv === chat.provider
-              ? chat.apiKey
-              : '');
-    if (fbKey) registerActiveSecretForRedaction(fbKey);
-    fallback = {
-      provider: fbProv,
-      model: fbModelPick.value || (fbProv === chat.provider ? chat.model : fbDefaults.model),
-      baseUrl: fbBaseUrlPick.value || (fbProv === chat.provider ? chat.baseUrl : fbDefaults.baseUrl),
-      apiKey: fbKey,
-    };
-  }
-
-  // STT profile resolution
-  const sttProvPick = pick(
-    options.sttProvider,
-    ['MIRRORGRAM_STT_PROVIDER'],
-    ['stt-provider'],
-    'ai.stt_provider'
-  );
-  const localCmdPick = pick(
-    options.localSttCmd,
-    ['MIRRORGRAM_LOCAL_STT_CMD'],
-    ['local-stt-cmd'],
-    'ai.local_stt_cmd'
-  );
-  const sttKeyPick = pick(
-    options.sttKey,
-    ['MIRRORGRAM_STT_KEY', 'GROQ_API_KEY'],
-    ['stt-key'],
-    'ai.stt_key'
-  );
-  const sttBaseUrlPick = pick(
-    options.sttBaseUrl,
-    ['MIRRORGRAM_STT_BASE_URL'],
-    ['stt-base-url'],
-    'ai.stt_base_url'
-  );
-  const sttModelPick = pick(
-    options.sttModel,
-    ['MIRRORGRAM_STT_MODEL'],
-    ['stt-model'],
-    'ai.stt_model'
-  );
-
-  let sttProvider = normalizeSttProvider(sttProvPick.value);
-  let sttProviderSource = sttProvPick.source;
-  if (!sttProvider) {
-    if (localCmdPick.value) {
-      sttProvider = 'local';
-      sttProviderSource = localCmdPick.source;
-    } else if (sttKeyPick.value || chat.provider === 'groq') {
-      sttProvider = 'groq';
-      sttProviderSource = sttKeyPick.value ? sttKeyPick.source : providerSource;
-    } else if (sttBaseUrlPick.value) {
-      sttProvider = 'custom';
-      sttProviderSource = sttBaseUrlPick.source;
-    } else {
-      sttProvider = 'groq';
-    }
-  }
-
-  const resolvedSttKey =
-    sttKeyPick.value || (sttProvider === 'groq' && chat.provider === 'groq' ? chat.apiKey : '');
-  const resolvedSttKeySource = sttKeyPick.value
-    ? sttKeyPick.source
-    : sttProvider === 'groq' && chat.provider === 'groq'
-      ? apiKeySource
-      : 'default';
-
-  if (resolvedSttKey) {
-    registerActiveSecretForRedaction(resolvedSttKey);
-  }
-
-  const sttDef = STT_DEFAULTS[sttProvider];
   const stt: SttProfile = {
-    provider: sttProvider,
-    model: sttModelPick.value || sttDef.model,
-    baseUrl: sttBaseUrlPick.value || sttDef.baseUrl,
-    apiKey: resolvedSttKey,
-    localCmd: localCmdPick.value,
+    provider: 'gemini',
+    model,
+    baseUrl,
+    apiKey,
   };
 
-  const configured = defaults.requiresKey
-    ? Boolean(chat.apiKey)
-    : Boolean(explicitProvider.value || modelPick.value || baseUrlPick.value || chat.apiKey);
-  const sttConfigured =
-    stt.provider === 'local'
-      ? Boolean(stt.localCmd)
-      : Boolean(stt.apiKey || (!sttDef.requiresKey && stt.baseUrl));
+  const configured = Boolean(apiKey);
 
   return {
     chat,
-    fallback,
+    fallback: null,
     stt,
     configured,
-    sttConfigured,
+    sttConfigured: configured,
     sources: {
-      provider: providerSource,
-      apiKey: apiKeySource,
-      sttProvider: sttProviderSource,
-      sttKey: resolvedSttKeySource,
+      provider: 'gemini',
+      apiKey: keyPick.source,
+      model: modelPick.source,
     },
+  };
+}
+
+export function saveGeminiVerificationStatus(
+  status: GeminiConnectionStatus,
+  extra?: { displayName?: string; availableModelCount?: number }
+): void {
+  db.setAiSetting('ai.provider', 'gemini');
+  db.setAiSetting('ai.last_status', status.connected ? 'connected' : 'error');
+  db.setAiSetting('ai.last_checked_at', status.checkedAt);
+  if (status.connected) {
+    db.setAiSetting('ai.last_connected_at', status.checkedAt);
+    db.setAiSetting('ai.last_error', '');
+  } else {
+    db.setAiSetting('ai.last_error', redactText(status.errorMessage || 'Connection failed.'));
+  }
+  if (typeof status.latencyMs === 'number' && Number.isFinite(status.latencyMs)) {
+    db.setAiSetting('ai.last_latency_ms', String(Math.max(0, Math.round(status.latencyMs))));
+  }
+  const displayName = extra?.displayName ?? status.displayName;
+  if (displayName) {
+    db.setAiSetting('ai.model_display_name', displayName);
+  }
+  const modelCount = extra?.availableModelCount ?? status.availableModelCount;
+  if (typeof modelCount === 'number' && Number.isFinite(modelCount) && modelCount >= 0) {
+    db.setAiSetting('ai.available_models_count', String(Math.round(modelCount)));
+  }
+}
+
+export function getCachedGeminiStatus(options: ResolveAiConfigOptions = {}): CachedGeminiStatus {
+  const safeRead = (key: string): string | null => {
+    if (options.skipDb) return null;
+    try {
+      return db.getAiSetting(key);
+    } catch {
+      return null;
+    }
+  };
+
+  let resolved: ResolvedAiConfig;
+  try {
+    resolved = resolveAiConfig(options);
+  } catch (err) {
+    const rawModel = safeRead('ai.model') || DEFAULT_GEMINI_MODEL;
+    const rawDisplay = safeRead('ai.model_display_name') || rawModel;
+    const errMsg = err instanceof Error ? err.message : 'Vault is locked.';
+    return {
+      state: 'locked',
+      modelId: rawModel.replace(/^models\//, ''),
+      displayName: rawDisplay,
+      maskedKey: '(vault locked)',
+      keySource: 'db',
+      lastStatus: 'locked',
+      lastConnectedAt: safeRead('ai.last_connected_at'),
+      lastCheckedAt: safeRead('ai.last_checked_at'),
+      lastLatencyMs: null,
+      lastError: redactText(errMsg),
+      availableModelCount: null,
+    };
+  }
+
+  const lastStatus = safeRead('ai.last_status');
+  const lastConnectedAt = safeRead('ai.last_connected_at');
+  const lastCheckedAt = safeRead('ai.last_checked_at');
+  const rawLatency = safeRead('ai.last_latency_ms');
+  const lastLatencyMs = rawLatency && Number.isFinite(Number(rawLatency)) ? Number(rawLatency) : null;
+  const lastError = safeRead('ai.last_error') || null;
+  const displayName = safeRead('ai.model_display_name') || resolved.chat.model;
+  const rawCount = safeRead('ai.available_models_count');
+  const availableModelCount =
+    rawCount && Number.isFinite(Number(rawCount)) ? Number(rawCount) : null;
+
+  let state: CachedGeminiStatus['state'];
+  if (!resolved.configured) {
+    state = 'not_configured';
+  } else if (lastStatus === 'connected') {
+    state = 'connected';
+  } else if (lastStatus === 'error') {
+    state = 'error';
+  } else {
+    state = 'configured';
+  }
+
+  return {
+    state,
+    modelId: resolved.chat.model,
+    displayName,
+    maskedKey: maskSecret(resolved.chat.apiKey),
+    keySource: resolved.sources.apiKey,
+    lastStatus,
+    lastConnectedAt,
+    lastCheckedAt,
+    lastLatencyMs,
+    lastError,
+    availableModelCount,
   };
 }
 
 class AiHttpError extends Error {
   status: number;
   retryAfterMs: number | null;
-  provider: AiProviderName | SttProviderName;
+  provider: AiProviderName;
 
   constructor(
     message: string,
     status: number,
-    provider: AiProviderName | SttProviderName,
     retryAfterMs: number | null = null
   ) {
     super(redactText(message));
     this.status = status;
-    this.provider = provider;
+    this.provider = 'gemini';
     this.retryAfterMs = retryAfterMs;
   }
 }
@@ -505,7 +392,321 @@ async function sleepMs(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function invokeSingleProfile(
+function extractGeminiErrorDetail(rawText: string): string {
+  try {
+    const parsed = JSON.parse(rawText) as { error?: { message?: string; status?: string } };
+    if (parsed.error?.message) return parsed.error.message;
+    if (parsed.error?.status) return parsed.error.status;
+  } catch {
+    // keep raw text
+  }
+  return rawText;
+}
+
+export function formatGeminiErrorReason(
+  status: number | string | undefined,
+  rawDetail = ''
+): string {
+  const detail = redactText(String(rawDetail || '').trim()).slice(0, 220);
+  if (status === 400) {
+    if (/api[_ ]?key|invalid|not valid|expired/i.test(detail) || !detail) {
+      return 'Invalid Gemini API key — double-check your key from Google AI Studio (aistudio.google.com/apikey).';
+    }
+    return `Gemini rejected the request (HTTP 400): ${detail}`;
+  }
+  if (status === 403) {
+    return 'Gemini API key rejected or lacks permission (HTTP 403) — verify the key is active and enabled for the Gemini API.';
+  }
+  if (status === 404) {
+    return "Selected Gemini model is unavailable for this API key (HTTP 404) — run 'mirrorgram ai model' to pick a live model.";
+  }
+  if (status === 429) {
+    return "Gemini rate limit or quota exceeded (HTTP 429) — wait briefly or switch models with 'mirrorgram ai model'.";
+  }
+  if (typeof status === 'number' && status >= 500) {
+    return `Gemini service is temporarily unavailable (HTTP ${status}) — please retry in a moment.`;
+  }
+  if (status === 'TIMEOUT') {
+    return 'Connection timed out while contacting Gemini — check your internet connection and retry.';
+  }
+  if (status === 'NETWORK_ERROR') {
+    return detail
+      ? `Could not reach Gemini API: ${detail}`
+      : 'Could not reach Gemini API — check your internet connection and retry.';
+  }
+  return detail || 'Unable to connect to Gemini API.';
+}
+
+function modelSortRank(id: string): number {
+  const lower = id.toLowerCase();
+  const isGemini = lower.startsWith('gemini-');
+  const isSpecialized =
+    /\b(tts|image|audio|robotics|computer-use|embedding|aqa|veo|imagen|learnlm|live|transcribe|dialog)\b/i.test(
+      lower
+    ) || /-(tts|image|audio)\b/i.test(lower);
+
+  if (isGemini && !isSpecialized) {
+    if (lower.includes('flash') && !lower.includes('lite')) return 0;
+    if (lower.includes('flash')) return 1;
+    if (lower.includes('pro')) return 2;
+    return 3;
+  }
+  if (isGemini) return 4;
+  return 5;
+}
+
+interface RawGeminiModelEntry {
+  name?: string;
+  displayName?: string;
+  description?: string;
+  inputTokenLimit?: number;
+  outputTokenLimit?: number;
+  supportedGenerationMethods?: string[];
+}
+
+/**
+ * Fetches live models available to the provided Gemini API key, following pagination
+ * and filtering strictly to models supporting `generateContent`.
+ * The API key is sent strictly via the `x-goog-api-key` HTTP header.
+ */
+export async function listGeminiModels(
+  apiKey: string,
+  options: { fetchImpl?: FetchLike; timeoutMs?: number; baseUrl?: string } = {}
+): Promise<GeminiModelInfo[]> {
+  const cleanKey = String(apiKey || '').trim();
+  if (!cleanKey) {
+    throw new Error("No Gemini API key provided. Run 'mirrorgram ai setup' to configure one.");
+  }
+  registerActiveSecretForRedaction(cleanKey);
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_GEMINI_PROBE_TIMEOUT_MS;
+  const base = (options.baseUrl || GEMINI_API_BASE_URL).replace(/\/+$/, '');
+
+  const seenIds = new Set<string>();
+  const models: GeminiModelInfo[] = [];
+  let pageToken = '';
+  const maxPages = 10;
+
+  for (let page = 0; page < maxPages; page++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const qs = new URLSearchParams({ pageSize: '100' });
+      if (pageToken) qs.set('pageToken', pageToken);
+      const url = `${base}/models?${qs.toString()}`;
+
+      const res = await fetchImpl(url, {
+        method: 'GET',
+        headers: {
+          'x-goog-api-key': cleanKey,
+        },
+        signal: controller.signal,
+      });
+
+      const rawText = await res.text();
+      if (!res.ok) {
+        const detail = extractGeminiErrorDetail(rawText);
+        throw new AiHttpError(
+          formatGeminiErrorReason(res.status, detail),
+          res.status,
+          parseRetryAfterMs(res.headers)
+        );
+      }
+
+      const data = JSON.parse(rawText) as {
+        models?: RawGeminiModelEntry[];
+        nextPageToken?: string;
+      };
+
+      for (const m of data.models || []) {
+        const methods = Array.isArray(m.supportedGenerationMethods)
+          ? m.supportedGenerationMethods
+          : [];
+        if (!methods.includes('generateContent')) continue;
+        const rawName = String(m.name || '').trim();
+        if (!rawName) continue;
+        const id = rawName.replace(/^models\//, '');
+        if (!id || seenIds.has(id)) continue;
+        seenIds.add(id);
+        models.push({
+          id,
+          displayName: String(m.displayName || id).trim(),
+          description: String(m.description || '').trim(),
+          inputTokenLimit: Number(m.inputTokenLimit || 0),
+          outputTokenLimit: Number(m.outputTokenLimit || 0),
+        });
+      }
+
+      const nextToken = typeof data.nextPageToken === 'string' ? data.nextPageToken.trim() : '';
+      if (!nextToken || nextToken === pageToken) break;
+      pageToken = nextToken;
+    } catch (err) {
+      if (err instanceof AiHttpError) throw err;
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error(formatGeminiErrorReason('TIMEOUT'));
+      }
+      throw new Error(
+        formatGeminiErrorReason(
+          'NETWORK_ERROR',
+          err instanceof Error ? err.message : String(err)
+        )
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  models.sort((a, b) => {
+    const rankDiff = modelSortRank(a.id) - modelSortRank(b.id);
+    if (rankDiff !== 0) return rankDiff;
+    return a.id.localeCompare(b.id);
+  });
+
+  return models;
+}
+
+/**
+ * Performs a lightweight `generateContent` ping against the selected Gemini model
+ * and returns structured connection status and round-trip latency.
+ */
+export async function verifyGeminiConnection(
+  apiKey: string,
+  modelId: string,
+  options: {
+    fetchImpl?: FetchLike;
+    timeoutMs?: number;
+    baseUrl?: string;
+    availableModelCount?: number;
+    displayName?: string;
+  } = {}
+): Promise<GeminiConnectionStatus> {
+  const cleanKey = String(apiKey || '').trim();
+  const cleanModel = String(modelId || DEFAULT_GEMINI_MODEL)
+    .trim()
+    .replace(/^models\//, '');
+  const checkedAt = new Date().toISOString();
+
+  if (!cleanKey) {
+    return {
+      connected: false,
+      modelId: cleanModel,
+      displayName: options.displayName,
+      latencyMs: null,
+      checkedAt,
+      availableModelCount: options.availableModelCount,
+      errorCode: 'MISSING_KEY',
+      errorMessage: "No Gemini API key configured. Run 'mirrorgram ai setup' to connect Gemini.",
+    };
+  }
+  registerActiveSecretForRedaction(cleanKey);
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_GEMINI_PROBE_TIMEOUT_MS;
+  const base = (options.baseUrl || GEMINI_API_BASE_URL).replace(/\/+$/, '');
+  const url = `${base}/models/${encodeURIComponent(cleanModel)}:generateContent`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = Date.now();
+
+  try {
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey,
+      },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
+        generationConfig: {
+          temperature: 0,
+          maxOutputTokens: 32,
+        },
+      }),
+      signal: controller.signal,
+    });
+
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    const rawText = await res.text();
+
+    if (!res.ok) {
+      const detail = extractGeminiErrorDetail(rawText);
+      return {
+        connected: false,
+        modelId: cleanModel,
+        displayName: options.displayName,
+        latencyMs,
+        checkedAt,
+        availableModelCount: options.availableModelCount,
+        errorCode: res.status,
+        errorMessage: formatGeminiErrorReason(res.status, detail),
+      };
+    }
+
+    const data = JSON.parse(rawText) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }>;
+    };
+    const hasCandidate = Array.isArray(data.candidates) && data.candidates.length > 0;
+    const textReply = (data.candidates?.[0]?.content?.parts || [])
+      .map((p) => p.text || '')
+      .join('')
+      .trim();
+
+    if (!hasCandidate && !textReply) {
+      return {
+        connected: false,
+        modelId: cleanModel,
+        displayName: options.displayName,
+        latencyMs,
+        checkedAt,
+        availableModelCount: options.availableModelCount,
+        errorCode: 'EMPTY_RESPONSE',
+        errorMessage: 'Gemini returned an empty response. Try selecting another model with `mirrorgram ai model`.',
+      };
+    }
+
+    return {
+      connected: true,
+      modelId: cleanModel,
+      displayName: options.displayName,
+      latencyMs,
+      checkedAt,
+      availableModelCount: options.availableModelCount,
+    };
+  } catch (err) {
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        connected: false,
+        modelId: cleanModel,
+        displayName: options.displayName,
+        latencyMs,
+        checkedAt,
+        availableModelCount: options.availableModelCount,
+        errorCode: 'TIMEOUT',
+        errorMessage: formatGeminiErrorReason('TIMEOUT'),
+      };
+    }
+    return {
+      connected: false,
+      modelId: cleanModel,
+      displayName: options.displayName,
+      latencyMs,
+      checkedAt,
+      availableModelCount: options.availableModelCount,
+      errorCode: 'NETWORK_ERROR',
+      errorMessage: formatGeminiErrorReason(
+        'NETWORK_ERROR',
+        err instanceof Error ? err.message : String(err)
+      ),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function invokeGeminiChat(
   profile: AiChatProfile,
   opts: AiChatRequestOptions,
   fetchImpl: FetchLike
@@ -513,9 +714,9 @@ async function invokeSingleProfile(
   text: string;
   usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
 }> {
-  if (PROVIDER_DEFAULTS[profile.provider].requiresKey && !profile.apiKey) {
+  if (!profile.apiKey) {
     throw new Error(
-      `No API key configured for ${profile.provider}. Run \`mirrorgram ai setup\` or set MIRRORGRAM_AI_KEY / ${profile.provider.toUpperCase()}_API_KEY.`
+      "No Gemini API key configured. Run 'mirrorgram ai setup' or set GEMINI_API_KEY."
     );
   }
 
@@ -525,158 +726,83 @@ async function invokeSingleProfile(
 
   try {
     const base = profile.baseUrl.replace(/\/+$/, '');
-    if (profile.provider === 'gemini') {
-      const systemMsgs = opts.messages
-        .filter((m) => m.role === 'system')
-        .map((m) => m.content.trim())
-        .filter(Boolean)
-        .join('\n\n');
-      const contents = opts.messages
-        .filter((m) => m.role !== 'system')
-        .map((m) => ({
-          role: m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.content }],
-        }));
+    const systemMsgs = opts.messages
+      .filter((m) => m.role === 'system')
+      .map((m) => m.content.trim())
+      .filter(Boolean)
+      .join('\n\n');
+    const contents = opts.messages
+      .filter((m) => m.role !== 'system')
+      .map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }],
+      }));
 
-      const generationConfig: Record<string, unknown> = {
-        temperature: opts.temperature ?? 0.2,
-      };
-      if (opts.maxTokens) generationConfig.maxOutputTokens = opts.maxTokens;
-      if (opts.jsonMode) generationConfig.responseMimeType = 'application/json';
-
-      const body: Record<string, unknown> = {
-        contents: contents.length > 0 ? contents : [{ role: 'user', parts: [{ text: '' }] }],
-        generationConfig,
-      };
-      if (systemMsgs) {
-        body.systemInstruction = { parts: [{ text: systemMsgs }] };
-      }
-
-      const url = `${base}/models/${encodeURIComponent(profile.model)}:generateContent`;
-      const res = await fetchImpl(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': profile.apiKey,
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-
-      const rawText = await res.text();
-      if (!res.ok) {
-        let detail = rawText;
-        try {
-          const parsed = JSON.parse(rawText) as { error?: { message?: string } };
-          if (parsed.error?.message) detail = parsed.error.message;
-        } catch {
-          // keep raw text
-        }
-        throw new AiHttpError(
-          `Gemini API error (HTTP ${res.status}): ${detail.slice(0, 300)}`,
-          res.status,
-          'gemini',
-          parseRetryAfterMs(res.headers)
-        );
-      }
-
-      const data = JSON.parse(rawText) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        usageMetadata?: {
-          promptTokenCount?: number;
-          candidatesTokenCount?: number;
-          totalTokenCount?: number;
-        };
-      };
-      const text = (data.candidates?.[0]?.content?.parts || [])
-        .map((p) => p.text || '')
-        .join('')
-        .trim();
-
-      if (!text) {
-        throw new Error('Gemini returned an empty response.');
-      }
-
-      return {
-        text,
-        usage: data.usageMetadata
-          ? {
-              inputTokens: data.usageMetadata.promptTokenCount,
-              outputTokens: data.usageMetadata.candidatesTokenCount,
-              totalTokens: data.usageMetadata.totalTokenCount,
-            }
-          : undefined,
-      };
-    }
-
-    // OpenAI-compatible chat completions (groq, openrouter, ollama, custom)
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (profile.apiKey) {
-      headers.Authorization = `Bearer ${profile.apiKey}`;
-    }
-    if (profile.provider === 'openrouter') {
-      headers['HTTP-Referer'] = 'https://mirrorgram.vercel.app';
-      headers['X-Title'] = 'MirrorGram CLI';
-    }
-
-    const body: Record<string, unknown> = {
-      model: profile.model,
-      messages: opts.messages.map((m) => ({ role: m.role, content: m.content })),
+    const generationConfig: Record<string, unknown> = {
       temperature: opts.temperature ?? 0.2,
     };
-    if (opts.maxTokens) body.max_tokens = opts.maxTokens;
-    if (opts.jsonMode && profile.provider !== 'ollama') {
-      body.response_format = { type: 'json_object' };
+    if (opts.maxTokens) generationConfig.maxOutputTokens = opts.maxTokens;
+    if (opts.jsonMode) generationConfig.responseMimeType = 'application/json';
+
+    const body: Record<string, unknown> = {
+      contents: contents.length > 0 ? contents : [{ role: 'user', parts: [{ text: '' }] }],
+      generationConfig,
+    };
+    if (systemMsgs) {
+      body.systemInstruction = { parts: [{ text: systemMsgs }] };
     }
 
-    const url = `${base}/chat/completions`;
+    const url = `${base}/models/${encodeURIComponent(profile.model)}:generateContent`;
     const res = await fetchImpl(url, {
       method: 'POST',
-      headers,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': profile.apiKey,
+      },
       body: JSON.stringify(body),
       signal: controller.signal,
     });
 
     const rawText = await res.text();
     if (!res.ok) {
-      let detail = rawText;
-      try {
-        const parsed = JSON.parse(rawText) as { error?: { message?: string }; message?: string };
-        detail = parsed.error?.message || parsed.message || detail;
-      } catch {
-        // keep raw text
-      }
+      const detail = extractGeminiErrorDetail(rawText);
       throw new AiHttpError(
-        `${profile.provider} API error (HTTP ${res.status}): ${detail.slice(0, 300)}`,
+        formatGeminiErrorReason(res.status, detail),
         res.status,
-        profile.provider,
         parseRetryAfterMs(res.headers)
       );
     }
 
     const data = JSON.parse(rawText) as {
-      choices?: Array<{ message?: { content?: string } }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+      };
     };
-    const text = String(data.choices?.[0]?.message?.content || '').trim();
+    const text = (data.candidates?.[0]?.content?.parts || [])
+      .map((p) => p.text || '')
+      .join('')
+      .trim();
+
     if (!text) {
-      throw new Error(`${profile.provider} returned an empty response.`);
+      throw new Error('Gemini returned an empty response.');
     }
+
     return {
       text,
-      usage: data.usage
+      usage: data.usageMetadata
         ? {
-            inputTokens: data.usage.prompt_tokens,
-            outputTokens: data.usage.completion_tokens,
-            totalTokens: data.usage.total_tokens,
+            inputTokens: data.usageMetadata.promptTokenCount,
+            outputTokens: data.usageMetadata.candidatesTokenCount,
+            totalTokens: data.usageMetadata.totalTokenCount,
           }
         : undefined,
     };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error(`AI request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+      throw new Error(`Gemini request timed out after ${Math.round(timeoutMs / 1000)}s.`);
     }
     if (err instanceof AiHttpError) {
       throw err;
@@ -687,13 +813,9 @@ async function invokeSingleProfile(
   }
 }
 
-function formatFriendlyAiError(err: unknown, provider: AiProviderName | SttProviderName): Error {
-  if (err instanceof AiHttpError && err.status === 429) {
-    return new Error(
-      redactText(
-        `AI provider "${provider}" rate-limited requests (HTTP 429). Wait briefly, lower batch frequency, or configure a fallback provider with \`mirrorgram ai setup\`.`
-      )
-    );
+function formatFriendlyAiError(err: unknown): Error {
+  if (err instanceof AiHttpError) {
+    return new Error(redactText(err.message));
   }
   return new Error(redactText(err instanceof Error ? err.message : String(err)));
 }
@@ -702,163 +824,80 @@ export async function callAiChat(opts: AiChatRequestOptions): Promise<AiChatResp
   const cfg = opts.config ?? resolveAiConfig();
   const fetchImpl = opts.fetchImpl ?? fetch;
 
-  const tryProfileWithBackoff = async (profile: AiChatProfile) => {
-    const maxAttempts = 3;
-    let lastErr: unknown;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        return await invokeSingleProfile(profile, opts, fetchImpl);
-      } catch (err) {
-        lastErr = err;
-        const retryable = err instanceof AiHttpError && isRetryableStatus(err.status);
-        if (!retryable || attempt >= maxAttempts) {
-          throw err;
-        }
-        const backoff =
-          (err instanceof AiHttpError && err.retryAfterMs) ||
-          Math.min(4_000, 350 * 2 ** (attempt - 1));
-        await sleepMs(backoff);
+  const maxAttempts = 3;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await invokeGeminiChat(cfg.chat, opts, fetchImpl);
+      return {
+        text: res.text,
+        provider: 'gemini',
+        model: cfg.chat.model,
+        usedFallback: false,
+        usage: res.usage,
+      };
+    } catch (err) {
+      lastErr = err;
+      const retryable = err instanceof AiHttpError && isRetryableStatus(err.status);
+      if (!retryable || attempt >= maxAttempts) {
+        throw formatFriendlyAiError(err);
       }
+      const backoff =
+        (err instanceof AiHttpError && err.retryAfterMs) ||
+        Math.min(4_000, 350 * 2 ** (attempt - 1));
+      await sleepMs(backoff);
     }
-    throw lastErr;
-  };
-
-  try {
-    const res = await tryProfileWithBackoff(cfg.chat);
-    return {
-      text: res.text,
-      provider: cfg.chat.provider,
-      model: cfg.chat.model,
-      usedFallback: false,
-      usage: res.usage,
-    };
-  } catch (primaryErr) {
-    const shouldFallback =
-      cfg.fallback &&
-      (primaryErr instanceof AiHttpError ? isRetryableStatus(primaryErr.status) : false);
-    if (shouldFallback && cfg.fallback) {
-      try {
-        const fbRes = await tryProfileWithBackoff(cfg.fallback);
-        return {
-          text: fbRes.text,
-          provider: cfg.fallback.provider,
-          model: cfg.fallback.model,
-          usedFallback: true,
-          usage: fbRes.usage,
-        };
-      } catch (fbErr) {
-        throw formatFriendlyAiError(fbErr, cfg.fallback.provider);
-      }
-    }
-    throw formatFriendlyAiError(primaryErr, cfg.chat.provider);
   }
+  throw formatFriendlyAiError(lastErr);
 }
 
 export async function testAiConnection(
   config: ResolvedAiConfig,
   fetchImpl: FetchLike = fetch
-): Promise<{ ok: boolean; provider: AiProviderName; model: string; reply: string }> {
-  const res = await callAiChat({
-    config,
+): Promise<{ ok: boolean; provider: AiProviderName; model: string; latencyMs: number | null }> {
+  const status = await verifyGeminiConnection(config.chat.apiKey, config.chat.model, {
     fetchImpl,
-    messages: [{ role: 'user', content: 'Reply with OK' }],
-    temperature: 0,
-    maxTokens: 16,
-    timeoutMs: 15_000,
+    baseUrl: config.chat.baseUrl,
   });
+  if (!status.connected) {
+    throw new Error(status.errorMessage || 'Gemini connection failed.');
+  }
   return {
     ok: true,
-    provider: res.provider,
-    model: res.model,
-    reply: res.text.slice(0, 60),
+    provider: 'gemini',
+    model: status.modelId,
+    latencyMs: status.latencyMs,
   };
 }
 
-export function parseCommandTemplateArgs(cmdTemplate: string): string[] {
-  const tokens: string[] = [];
-  let current = '';
-  let inSingle = false;
-  let inDouble = false;
-
-  for (let i = 0; i < cmdTemplate.length; i++) {
-    const ch = cmdTemplate[i];
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-      continue;
-    }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-      continue;
-    }
-    if (/\s/.test(ch) && !inSingle && !inDouble) {
-      if (current) {
-        tokens.push(current);
-        current = '';
-      }
-      continue;
-    }
-    current += ch;
+function guessAudioMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  switch (ext) {
+    case '.mp3':
+      return 'audio/mp3';
+    case '.wav':
+      return 'audio/wav';
+    case '.m4a':
+    case '.aac':
+      return 'audio/aac';
+    case '.flac':
+      return 'audio/flac';
+    case '.mp4':
+      return 'video/mp4';
+    case '.webm':
+      return 'audio/webm';
+    case '.ogg':
+    case '.oga':
+    case '.opus':
+    default:
+      return 'audio/ogg';
   }
-  if (current) tokens.push(current);
-  return tokens;
 }
 
-async function runLocalSttCommand(params: {
-  cmdTemplate: string;
-  filePath: string;
-  language?: string;
-}): Promise<string> {
-  const tokens = parseCommandTemplateArgs(params.cmdTemplate);
-  if (tokens.length === 0) {
-    throw new Error('Local STT command is empty. Configure `--local-stt-cmd` in `mirrorgram ai setup`.');
-  }
-  const [bin, ...rawArgs] = tokens;
-  let substitutedFile = false;
-  const args = rawArgs.map((tok) => {
-    let next = tok;
-    if (next.includes('{file}')) {
-      next = next.split('{file}').join(params.filePath);
-      substitutedFile = true;
-    }
-    if (next.includes('{language}')) {
-      next = next.split('{language}').join(params.language || '');
-    }
-    return next;
-  });
-  if (!substitutedFile) {
-    args.push(params.filePath);
-  }
-
-  return await new Promise<string>((resolve, reject) => {
-    const child = spawn(bin, args, {
-      shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    child.stdout?.on('data', (chunk) => {
-      stdout += String(chunk);
-    });
-    child.stderr?.on('data', (chunk) => {
-      stderr += String(chunk);
-    });
-    child.on('error', (err) => {
-      reject(new Error(`Failed to start local STT executable "${bin}": ${err.message}`));
-    });
-    child.on('close', (code) => {
-      if (code !== 0) {
-        reject(
-          new Error(
-            `Local STT command exited with status ${code}: ${redactText(stderr || stdout).slice(0, 300)}`
-          )
-        );
-        return;
-      }
-      resolve(stdout.trim());
-    });
-  });
-}
-
+/**
+ * Transcribes an audio/voice file using Gemini's multimodal `generateContent` API
+ * with the same saved Gemini API key (enforcing a safe inline size cap).
+ */
 export async function transcribeAudioFile(params: {
   filePath: string;
   mimeType?: string;
@@ -879,129 +918,112 @@ export async function transcribeAudioFile(params: {
   const fetchImpl = params.fetchImpl ?? fetch;
   const maxBytes = params.maxUploadBytes ?? DEFAULT_MAX_STT_UPLOAD_BYTES;
 
+  if (!cfg.chat.apiKey) {
+    throw new Error(
+      "No Gemini API key configured. Run 'mirrorgram ai setup' or set GEMINI_API_KEY."
+    );
+  }
+
   if (!fs.existsSync(params.filePath)) {
     throw new Error(`Audio file does not exist: ${params.filePath}`);
   }
   const st = fs.statSync(params.filePath);
-  if (cfg.stt.provider !== 'local' && st.size > maxBytes) {
+  if (st.size > maxBytes) {
     const sizeMb = (st.size / (1024 * 1024)).toFixed(2);
     const limitMb = (maxBytes / (1024 * 1024)).toFixed(0);
     throw new Error(
-      `Audio file (${sizeMb} MB) exceeds the ${limitMb} MB cloud Whisper upload limit. Use \`mirrorgram ai setup --local-stt-cmd ...\` for unlimited local transcription.`
+      `Audio file (${sizeMb} MB) exceeds Gemini's ${limitMb} MB inline audio limit. Compress or split the audio file before transcribing.`
     );
   }
 
-  if (cfg.stt.provider === 'local') {
-    if (!cfg.stt.localCmd) {
-      throw new Error(
-        'Local STT is selected but no command template is configured. Run `mirrorgram ai setup --stt-provider local --local-stt-cmd "whisper {file}"`.'
-      );
-    }
-    const text = await runLocalSttCommand({
-      cmdTemplate: cfg.stt.localCmd,
-      filePath: params.filePath,
-      language: params.language,
-    });
-    return {
-      text,
-      language: params.language || null,
-      durationSec: null,
-      model: cfg.stt.model || 'local-cli',
-      provider: 'local',
-    };
-  }
-
-  if (STT_DEFAULTS[cfg.stt.provider].requiresKey && !cfg.stt.apiKey) {
-    throw new Error(
-      `No STT API key configured for ${cfg.stt.provider}. Run \`mirrorgram ai setup --stt-provider ${cfg.stt.provider} --stt-key <key>\` or set MIRRORGRAM_STT_KEY / GROQ_API_KEY.`
-    );
-  }
-
-  const fileBuf = fs.readFileSync(params.filePath);
-  const fileName = path.basename(params.filePath);
-  const mime = params.mimeType || 'audio/ogg';
-  const form = new FormData();
-  const blob = new Blob([fileBuf], { type: mime });
-  form.append('file', blob, fileName);
-  form.append('model', cfg.stt.model);
-  if (params.language) {
-    form.append('language', params.language);
-  }
-  const reqFormat = params.responseFormat === 'srt' ? 'srt' : 'verbose_json';
-  form.append('response_format', reqFormat);
+  const audioBase64 = fs.readFileSync(params.filePath).toString('base64');
+  const mime = params.mimeType || guessAudioMimeType(params.filePath);
+  const wantSrt = params.responseFormat === 'srt';
+  const langHint = params.language
+    ? ` The primary spoken language is likely "${params.language}".`
+    : '';
+  const prompt = wantSrt
+    ? `Transcribe this audio verbatim into valid SubRip (.srt) subtitle format with accurate timestamps.${langHint} Return ONLY the SRT content without markdown fences or commentary.`
+    : `Transcribe this audio verbatim with accurate punctuation.${langHint} Return ONLY the spoken transcript without commentary.`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90_000);
 
   try {
-    const base = cfg.stt.baseUrl.replace(/\/+$/, '');
-    const headers: Record<string, string> = {};
-    if (cfg.stt.apiKey) {
-      headers.Authorization = `Bearer ${cfg.stt.apiKey}`;
-    }
-
-    const res = await fetchImpl(`${base}/audio/transcriptions`, {
+    const base = cfg.chat.baseUrl.replace(/\/+$/, '');
+    const url = `${base}/models/${encodeURIComponent(cfg.chat.model)}:generateContent`;
+    const res = await fetchImpl(url, {
       method: 'POST',
-      headers,
-      body: form,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cfg.chat.apiKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: prompt },
+              {
+                inline_data: {
+                  mime_type: mime,
+                  data: audioBase64,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0,
+        },
+      }),
       signal: controller.signal,
     });
 
     const rawText = await res.text();
     if (!res.ok) {
+      const detail = extractGeminiErrorDetail(rawText);
       throw new AiHttpError(
-        `STT API error (HTTP ${res.status}): ${rawText.slice(0, 300)}`,
+        formatGeminiErrorReason(res.status, detail),
         res.status,
-        cfg.stt.provider,
         parseRetryAfterMs(res.headers)
       );
     }
 
-    if (reqFormat === 'srt') {
-      return {
-        text: rawText.trim(),
-        srt: rawText.trim(),
-        language: params.language || null,
-        durationSec: null,
-        model: cfg.stt.model,
-        provider: cfg.stt.provider,
-      };
+    const data = JSON.parse(rawText) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const transcript = (data.candidates?.[0]?.content?.parts || [])
+      .map((p) => p.text || '')
+      .join('')
+      .trim()
+      .replace(/^```(?:srt|text)?\s*|\s*```$/gi, '')
+      .trim();
+
+    if (!transcript) {
+      throw new Error('Gemini returned an empty transcription.');
     }
 
-    try {
-      const parsed = JSON.parse(rawText) as {
-        text?: string;
-        language?: string;
-        duration?: number;
-      };
-      return {
-        text: String(parsed.text || '').trim(),
-        language: parsed.language ? String(parsed.language) : params.language || null,
-        durationSec: typeof parsed.duration === 'number' ? parsed.duration : null,
-        model: cfg.stt.model,
-        provider: cfg.stt.provider,
-      };
-    } catch {
-      return {
-        text: rawText.trim(),
-        language: params.language || null,
-        durationSec: null,
-        model: cfg.stt.model,
-        provider: cfg.stt.provider,
-      };
-    }
+    return {
+      text: transcript,
+      ...(wantSrt ? { srt: transcript } : {}),
+      language: params.language || null,
+      durationSec: null,
+      model: cfg.chat.model,
+      provider: 'gemini',
+    };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('STT transcription request timed out.');
+      throw new Error('Gemini audio transcription timed out.');
     }
-    throw formatFriendlyAiError(err, cfg.stt.provider);
+    throw formatFriendlyAiError(err);
   } finally {
     clearTimeout(timer);
   }
 }
 
 /**
- * Evaluates a watch post against natural-language criteria via BYOK LLM.
+ * Evaluates a watch post against natural-language criteria via Gemini.
  */
 export async function evaluateAiWatchFilter(params: {
   criteria: string;

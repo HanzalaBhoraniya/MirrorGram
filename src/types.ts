@@ -273,8 +273,8 @@ export interface AwayLogDTO {
   replied_at: string;
 }
 
-export type AiProviderName = 'gemini' | 'groq' | 'openrouter' | 'ollama' | 'custom';
-export type SttProviderName = 'groq' | 'custom' | 'local';
+export type AiProviderName = 'gemini';
+export type SttProviderName = 'gemini';
 
 export interface AiTranscriptDTO {
   chat_id: string;

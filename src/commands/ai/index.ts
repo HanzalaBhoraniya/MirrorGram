@@ -21,7 +21,9 @@ import type { AiArchiveMessageDTO } from '../../types.ts';
 import { parseMessageRange } from '../backup/run.ts';
 import { registerAiAskCommand } from './ask.ts';
 import { registerAiDigestCommand } from './digest.ts';
+import { registerAiModelCommand } from './model.ts';
 import { registerAiSetupCommand } from './setup.ts';
+import { registerAiStatusCommand } from './status.ts';
 import { registerAiTranscribeCommand } from './transcribe.ts';
 
 interface AiIndexCmdOptions {
@@ -199,10 +201,12 @@ export function registerAiCommands(program: Command): void {
   const aiCmd = program
     .command('ai')
     .description(
-      'BYOK AI workflows: setup providers, transcribe voice notes, digest chats, index & ask archive'
+      'Optional Gemini AI workflows: setup, model picker, status, audio transcription, digests, index & cited Q&A'
     );
 
   registerAiSetupCommand(aiCmd);
+  registerAiModelCommand(aiCmd);
+  registerAiStatusCommand(aiCmd);
   registerAiTranscribeCommand(aiCmd);
   registerAiDigestCommand(aiCmd);
   registerAiIndexCommand(aiCmd);

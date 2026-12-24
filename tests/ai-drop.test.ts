@@ -81,7 +81,7 @@ test('Unconfigured AI has zero impact on existing CLI commands and exposes all 1
     assert.equal(status.status, 0, status.stderr);
     const statusJson = JSON.parse(status.stdout);
     assert.equal(statusJson.configured, false);
-    assert.equal(statusJson.chat.api_key_masked, '(not set)');
+    assert.equal(statusJson.api_key_masked, '(not set)');
 
     const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
     assert.match(readme, /mcpServers/);
@@ -91,13 +91,13 @@ test('Unconfigured AI has zero impact on existing CLI commands and exposes all 1
   }
 });
 
-test('AI config precedence, vault enc:v1: encryption for ai_settings, and log/error secret redaction', () => {
+test('Gemini config precedence, vault enc:v1: encryption for ai_settings, and log/error secret redaction', () => {
   const tmpDir = createTempDir('mirrorgram-ai-config-vault-');
   try {
     const confPath = path.join(tmpDir, 'mirrorgram.conf');
     fs.writeFileSync(
       confPath,
-      ['ai-provider = openrouter', 'ai-model = meta-llama/llama-3.3-70b-instruct:free', 'ai-api-key = sk-or-v1-configkey999999999999'].join('\n'),
+      ['gemini-model = gemini-2.5-pro', 'gemini-api-key = AIzaSyConfigTestKey9999999999999999'].join('\n'),
       'utf8'
     );
 
@@ -139,32 +139,32 @@ test('AI config precedence, vault enc:v1: encryption for ai_settings, and log/er
 
       // Config file overrides DB; Env overrides Config; CLI overrides Env
       const fromConf = resolveAiConfig({ configPath: ${JSON.stringify(confPath)}, env: {} });
-      assert.equal(fromConf.chat.provider, 'openrouter');
+      assert.equal(fromConf.chat.provider, 'gemini');
+      assert.equal(fromConf.chat.model, 'gemini-2.5-pro');
       assert.equal(fromConf.sources.apiKey, 'config');
 
       const fromEnv = resolveAiConfig({
         configPath: ${JSON.stringify(confPath)},
-        env: { MIRRORGRAM_AI_PROVIDER: 'groq', MIRRORGRAM_AI_KEY: 'gsk_envoverridekey1234567890abc' },
+        env: { GEMINI_API_KEY: 'AIzaSyEnvOverrideKey1234567890abcdef' },
       });
-      assert.equal(fromEnv.chat.provider, 'groq');
-      assert.equal(fromEnv.sources.apiKey, 'env:MIRRORGRAM_AI_KEY');
+      assert.equal(fromEnv.chat.provider, 'gemini');
+      assert.equal(fromEnv.sources.apiKey, 'env:GEMINI_API_KEY');
 
       const fromCli = resolveAiConfig({
-        provider: 'ollama',
-        model: 'qwen2.5:7b',
+        apiKey: 'AIzaSyCliOverrideKey1234567890abcdef',
+        model: 'gemini-2.0-flash',
         configPath: ${JSON.stringify(confPath)},
-        env: { MIRRORGRAM_AI_PROVIDER: 'groq', MIRRORGRAM_AI_KEY: 'gsk_envoverridekey1234567890abc' },
+        env: { GEMINI_API_KEY: 'AIzaSyEnvOverrideKey1234567890abcdef' },
       });
-      assert.equal(fromCli.chat.provider, 'ollama');
-      assert.equal(fromCli.chat.model, 'qwen2.5:7b');
+      assert.equal(fromCli.chat.provider, 'gemini');
+      assert.equal(fromCli.chat.model, 'gemini-2.0-flash');
+      assert.equal(fromCli.sources.apiKey, 'cli');
       assert.equal(maskSecret('AIzaSyTestSecretKey1234567890abcdef'), 'AIza...cdef');
 
       // Redaction checks
-      const leaked = 'Request failed with x-goog-api-key=AIzaSyTestSecretKey1234567890abcdef and Authorization: Bearer gsk_AnotherSecret1234567890 and sk-proj-OpenAiSecret1234567890';
+      const leaked = 'Request failed with x-goog-api-key=AIzaSyTestSecretKey1234567890abcdef';
       const redacted = redactText(leaked);
       assert.equal(redacted.includes('AIzaSy'), false);
-      assert.equal(redacted.includes('gsk_Another'), false);
-      assert.equal(redacted.includes('sk-proj-'), false);
 
       const logSanitized = sanitizeLogOutput(JSON.stringify({ api_key: 'AIzaSySecretInLog12345678901234', note: 'ok' }));
       assert.equal(logSanitized.includes('AIzaSySecret'), false);
@@ -177,7 +177,7 @@ test('AI config precedence, vault enc:v1: encryption for ai_settings, and log/er
   }
 });
 
-test('BYOK HTTP adapters (Gemini + OpenAI-compatible) handle retries and 429 fallback without leaking keys', () => {
+test('Gemini HTTP adapter uses x-goog-api-key header, retries 429, and never leaks keys', () => {
   const tmpDir = createTempDir('mirrorgram-ai-http-');
   try {
     const out = runIsolatedScript(tmpDir, `
@@ -185,38 +185,30 @@ test('BYOK HTTP adapters (Gemini + OpenAI-compatible) handle retries and 429 fal
       import { callAiChat, resolveAiConfig } from './src/core/ai_client.ts';
 
       const secretGemini = 'AIzaSyMockGeminiSecretKey9876543210';
-      const secretGroq = 'gsk_MockGroqFallbackSecretKey12345678';
       let calls = 0;
 
       const mockFetch = async (url, init) => {
         calls++;
         const u = String(url);
-        if (u.includes('generativelanguage.googleapis.com')) {
-          assert.equal(init.headers['x-goog-api-key'], secretGemini);
-          // Simulate rate limit (429) on Gemini to trigger fallback to Groq
+        assert.match(u, /generativelanguage\\.googleapis\\.com/);
+        assert.equal(u.includes(secretGemini), false, 'API key must not appear in URL');
+        assert.equal(init.headers['x-goog-api-key'], secretGemini);
+        if (calls === 1) {
           return new Response(JSON.stringify({ error: { message: 'Quota exceeded for ' + secretGemini } }), {
             status: 429,
             headers: { 'retry-after': '0' },
           });
         }
-        if (u.includes('api.groq.com')) {
-          assert.equal(init.headers['Authorization'], 'Bearer ' + secretGroq);
-          return new Response(JSON.stringify({
-            choices: [{ message: { content: 'Fallback Groq OK' } }],
-            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-          }), { status: 200 });
-        }
-        throw new Error('Unexpected URL: ' + u);
+        return new Response(JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'Gemini retry OK' }] } }],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
+        }), { status: 200 });
       };
 
       const cfg = resolveAiConfig({
         skipDb: true,
         ignoreConfig: true,
-        provider: 'gemini',
         apiKey: secretGemini,
-        fallbackProvider: 'groq',
-        fallbackModel: 'llama-3.1-8b-instant',
-        fallbackApiKey: secretGroq,
       });
 
       const res = await callAiChat({
@@ -224,36 +216,37 @@ test('BYOK HTTP adapters (Gemini + OpenAI-compatible) handle retries and 429 fal
         fetchImpl: mockFetch,
         messages: [{ role: 'user', content: 'Say hello' }],
       });
-      assert.equal(res.text, 'Fallback Groq OK');
-      assert.equal(res.provider, 'groq');
-      assert.equal(res.usedFallback, true);
-      assert.ok(calls >= 2);
+      assert.equal(res.text, 'Gemini retry OK');
+      assert.equal(res.provider, 'gemini');
+      assert.equal(res.usedFallback, false);
+      assert.equal(calls, 2);
 
-      // Verify rate-limit error without fallback gives friendly message and redacts secret
-      const cfgNoFallback = resolveAiConfig({
-        skipDb: true,
-        ignoreConfig: true,
-        provider: 'gemini',
-        apiKey: secretGemini,
-      });
+      // Verify persistent 429 error gives friendly message and redacts secret
       await assert.rejects(
-        () => callAiChat({ config: cfgNoFallback, fetchImpl: mockFetch, messages: [{ role: 'user', content: 'Hi' }] }),
+        () => callAiChat({
+          config: cfg,
+          fetchImpl: async () => new Response(JSON.stringify({ error: { message: 'Quota exceeded for ' + secretGemini } }), {
+            status: 429,
+            headers: { 'retry-after': '0' },
+          }),
+          messages: [{ role: 'user', content: 'Hi' }],
+        }),
         (err) => {
-          assert.match(err.message, /429|rate-limit/i);
+          assert.match(err.message, /429|rate limit|quota/i);
           assert.equal(err.message.includes(secretGemini), false);
           return true;
         }
       );
 
-      console.log('AI_HTTP_FALLBACK_OK');
+      console.log('AI_HTTP_GEMINI_OK');
     `);
-    assert.equal(out, 'AI_HTTP_FALLBACK_OK');
+    assert.equal(out, 'AI_HTTP_GEMINI_OK');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('Transcription enforces 25 MB limit, caches in ai_transcripts, runs local STT safely, and formats SRT', () => {
+test('Gemini multimodal transcription enforces inline size limit, uses x-goog-api-key, caches in ai_transcripts, and formats SRT', () => {
   const tmpDir = createTempDir('mirrorgram-ai-stt-');
   try {
     const out = runIsolatedScript(tmpDir, `
@@ -266,48 +259,50 @@ test('Transcription enforces 25 MB limit, caches in ai_transcripts, runs local S
 
       await initializeCoreStorage();
 
-      // 1. 25 MB cap check before remote upload
+      // 1. Inline size cap check before upload
       const bigFile = path.join(${JSON.stringify(tmpDir)}, 'huge.ogg');
       fs.writeFileSync(bigFile, Buffer.alloc(1024));
       let uploadCalled = false;
-      const cfgCloud = resolveAiConfig({
+      const secretKey = 'AIzaSyGeminiAudioTestKey1234567890';
+      const cfgGemini = resolveAiConfig({
         skipDb: true,
         ignoreConfig: true,
-        sttProvider: 'groq',
-        sttKey: 'gsk_whisper_test_1234567890',
+        apiKey: secretKey,
       });
       await assert.rejects(
         () => transcribeAudioFile({
           filePath: bigFile,
-          config: cfgCloud,
+          config: cfgGemini,
           maxUploadBytes: 512,
           fetchImpl: async () => {
             uploadCalled = true;
             return new Response('{}', { status: 200 });
           },
         }),
-        /25 MB|upload limit/i
+        /inline audio limit/i
       );
       assert.equal(uploadCalled, false, 'Must reject oversized file before fetch upload');
 
-      // 2. Successful Groq Whisper upload + SQLite cache check
+      // 2. Successful Gemini multimodal transcription + SQLite cache check
       const smallFile = path.join(${JSON.stringify(tmpDir)}, 'voice.ogg');
       fs.writeFileSync(smallFile, Buffer.from('OggS-mock-audio-payload'));
       const res = await transcribeAudioFile({
         filePath: smallFile,
-        config: cfgCloud,
+        config: cfgGemini,
         fetchImpl: async (url, init) => {
-          assert.match(String(url), /audio\\/transcriptions$/);
-          assert.ok(init.body instanceof FormData);
+          const u = String(url);
+          assert.match(u, /:generateContent$/);
+          assert.equal(u.includes(secretKey), false);
+          assert.equal(init.headers['x-goog-api-key'], secretKey);
+          const body = JSON.parse(String(init.body));
+          assert.equal(body.contents[0].parts[1].inline_data.mime_type, 'audio/ogg');
           return new Response(JSON.stringify({
-            text: 'Meet at 4pm to ship v1.2',
-            language: 'en',
-            duration: 12.4,
+            candidates: [{ content: { parts: [{ text: 'Meet at 4pm to ship v1.2' }] } }],
           }), { status: 200 });
         },
       });
       assert.equal(res.text, 'Meet at 4pm to ship v1.2');
-      assert.equal(res.durationSec, 12.4);
+      assert.equal(res.provider, 'gemini');
 
       db.upsertAiTranscript({
         chat_id: '-100123',
@@ -316,7 +311,7 @@ test('Transcription enforces 25 MB limit, caches in ai_transcripts, runs local S
         language: res.language ?? 'en',
         model: res.model,
         transcript: res.text,
-        duration_sec: res.durationSec ?? null,
+        duration_sec: 12.4,
         created_at: new Date().toISOString(),
       });
       const cached = db.getAiTranscript('-100123', 77);
@@ -325,18 +320,6 @@ test('Transcription enforces 25 MB limit, caches in ai_transcripts, runs local S
       // 3. SRT formatting
       const srt = toSrtOutput(cached.transcript, cached.duration_sec);
       assert.match(srt, /^1\\n00:00:00,000 --> 00:00:12,400\\nMeet at 4pm/m);
-
-      // 4. Local STT CLI execution via spawn (shell: false) using node -e
-      const nodeCmd = process.execPath + ' -e "console.log(\\'LOCAL:\\'+process.argv[1])" {file}';
-      const cfgLocal = resolveAiConfig({
-        skipDb: true,
-        ignoreConfig: true,
-        sttProvider: 'local',
-        localSttCmd: nodeCmd,
-      });
-      const localRes = await transcribeAudioFile({ filePath: smallFile, config: cfgLocal });
-      assert.equal(localRes.provider, 'local');
-      assert.match(localRes.text, /LOCAL:.*voice\\.ogg/);
 
       console.log('STT_AND_CACHE_OK');
     `);
@@ -391,7 +374,7 @@ test('Map-reduce digest, local archive search (FTS5 + transcript), and honest gr
         msg_id: 103,
         source_type: 'voice',
         language: 'en',
-        model: 'whisper-large-v3-turbo',
+        model: 'gemini-2.5-flash',
         transcript: 'Reminder: rotate webhook secrets before January release.',
         duration_sec: 8,
         created_at: '2026-12-15T10:00:00Z',
@@ -424,15 +407,14 @@ test('Map-reduce digest, local archive search (FTS5 + transcript), and honest gr
       const hitAns = await answerArchiveQuestion({
         question: 'Why did we disable SQLite WAL?',
         chatId: '-100999',
-        provider: 'groq',
-        model: 'llama-3.3-70b-versatile',
+        model: 'gemini-2.5-flash',
         configPath: undefined,
         ignoreConfig: true,
         fetchImpl: async (_url, init) => {
           const body = JSON.parse(String(init.body));
-          assert.match(body.messages[1].content, /#101/);
+          assert.match(body.contents[0].parts[0].text, /#101/);
           return new Response(JSON.stringify({
-            choices: [{ message: { content: 'To keep tele_manager.db a single portable file [1] (#101).' } }],
+            candidates: [{ content: { parts: [{ text: 'To keep tele_manager.db a single portable file [1] (#101).' }] } }],
           }), { status: 200 });
         },
       });
@@ -442,7 +424,7 @@ test('Map-reduce digest, local archive search (FTS5 + transcript), and honest gr
 
       // Map-reduce chunking check (small maxChunkChars forces multi-chunk map + final reduce)
       let mapReduceCalls = 0;
-      const cfg = resolveAiConfig({ skipDb: true, ignoreConfig: true, provider: 'ollama' });
+      const cfg = resolveAiConfig({ skipDb: true, ignoreConfig: true, apiKey: 'AIzaSyTestDigestKey1234567890abcdef' });
       const digest = await summarizeMessagesMapReduce({
         maxChunkChars: 90,
         config: cfg,
@@ -454,7 +436,7 @@ test('Map-reduce digest, local archive search (FTS5 + transcript), and honest gr
         fetchImpl: async () => {
           mapReduceCalls++;
           return new Response(JSON.stringify({
-            choices: [{ message: { content: 'Summary step ' + mapReduceCalls } }],
+            candidates: [{ content: { parts: [{ text: 'Summary step ' + mapReduceCalls }] } }],
           }), { status: 200 });
         },
       });
@@ -463,7 +445,7 @@ test('Map-reduce digest, local archive search (FTS5 + transcript), and honest gr
 
       console.log('RAG_AND_DIGEST_OK');
     `, {
-      MIRRORGRAM_AI_KEY: 'gsk_test_ask_key_1234567890',
+      GEMINI_API_KEY: 'AIzaSyTestAskKey1234567890abcdefgh',
     });
     assert.equal(out, 'RAG_AND_DIGEST_OK');
   } finally {
@@ -485,7 +467,7 @@ test('Watch AI helpers: filter fail-modes, URL/@handle-safe 1024-char translatio
       import { db, initializeCoreStorage } from './src/core/db.ts';
 
       await initializeCoreStorage();
-      const cfg = resolveAiConfig({ skipDb: true, ignoreConfig: true, provider: 'ollama' });
+      const cfg = resolveAiConfig({ skipDb: true, ignoreConfig: true, apiKey: 'AIzaSyWatchTestKey1234567890abcdef' });
 
       // 1. AI Filter fail-mode skip vs allow on error
       const failFetch = async () => new Response('Server error', { status: 500 });
@@ -517,13 +499,15 @@ test('Watch AI helpers: filter fail-modes, URL/@handle-safe 1024-char translatio
         config: cfg,
         fetchImpl: async (_url, init) => {
           const body = JSON.parse(String(init.body));
-          const userContent = body.messages[1].content;
+          const userContent = body.contents[0].parts[0].text;
           assert.match(userContent, /\\[\\[MG_TOKEN_0\\]\\]/);
           assert.match(userContent, /\\[\\[MG_TOKEN_1\\]\\]/);
           return new Response(JSON.stringify({
-            choices: [{
-              message: {
-                content: 'Nuevo lanzamiento de [[MG_TOKEN_0]] en [[MG_TOKEN_1]] ' + 'palabra '.repeat(250),
+            candidates: [{
+              content: {
+                parts: [{
+                  text: 'Nuevo lanzamiento de [[MG_TOKEN_0]] en [[MG_TOKEN_1]] ' + 'palabra '.repeat(250),
+                }],
               },
             }],
           }), { status: 200 });
@@ -539,7 +523,7 @@ test('Watch AI helpers: filter fail-modes, URL/@handle-safe 1024-char translatio
         caption: 'Q4 Security Audit Report',
         config: cfg,
         fetchImpl: async () => new Response(JSON.stringify({
-          choices: [{ message: { content: '../../CON/Q4: Security? *Audit* Report.pdf' } }],
+          candidates: [{ content: { parts: [{ text: '../../CON/Q4: Security? *Audit* Report.pdf' }] } }],
         }), { status: 200 }),
       });
       assert.equal(renamed.endsWith('.pdf'), true);

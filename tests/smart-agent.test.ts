@@ -46,19 +46,17 @@ function makeFakeAiConfig(): ResolvedAiConfig {
     },
     fallback: null,
     stt: {
-      provider: 'groq',
-      model: 'whisper-large-v3-turbo',
-      baseUrl: 'https://api.groq.com/openai/v1',
-      apiKey: '',
-      localCmd: '',
+      provider: 'gemini',
+      model: 'gemini-2.5-flash',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: 'AIzaSyFakeTestKeyForUnitTests123456',
     },
     configured: true,
-    sttConfigured: false,
+    sttConfigured: true,
     sources: {
-      provider: 'test',
+      provider: 'gemini',
       apiKey: 'test',
-      sttProvider: 'default',
-      sttKey: 'default',
+      model: 'test',
     },
   };
 }

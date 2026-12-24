@@ -37,7 +37,6 @@ interface AiDigestCmdOptions {
   limit?: string;
   toSaved?: boolean;
   lang?: string;
-  aiProvider?: string;
   aiModel?: string;
   account?: string;
 }
@@ -225,8 +224,7 @@ export function registerAiDigestCommand(aiCmd: Command): void {
     .option('--limit <n>', 'Maximum messages to include', '150')
     .option('--to-saved', 'Send the generated brief into your Telegram Saved Messages (me)')
     .option('--lang <language>', 'Translate/output digest in a target language')
-    .option('--ai-provider <name>', 'Override AI provider')
-    .option('--ai-model <model>', 'Override AI model')
+    .option('--ai-model <model>', 'Override Gemini model ID')
     .option('--account <id>', 'Account phone, @username, or name')
     .action(async (cmdOpts: AiDigestCmdOptions, command: Command) => {
       const globalOpts = resolveGlobalOptions(command);
@@ -246,7 +244,6 @@ export function registerAiDigestCommand(aiCmd: Command): void {
 
       await initializeCoreStorage();
       const aiConfig = resolveAiConfig({
-        provider: cmdOpts.aiProvider,
         model: cmdOpts.aiModel,
         configPath: globalOpts.configPath,
         ignoreConfig: globalOpts.ignoreConfig,

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'url';
 import packageJson from '../package.json' with { type: 'json' };
 import { registerAgentCommands, registerDoAliasCommand } from './commands/agent/index.ts';
 import { registerAiCommands } from './commands/ai/index.ts';
+import { formatGeminiHeaderBadge } from './commands/ai/status.ts';
 import { registerAuditCommands } from './commands/audit/index.ts';
 import { registerAuthCommands } from './commands/auth/index.ts';
 import { registerAwayCommands } from './commands/away/index.ts';
@@ -26,6 +27,7 @@ import { registerMcpCommands } from './commands/mcp/index.ts';
 import { registerRebrandCommands } from './commands/rebrand/index.ts';
 import { registerScheduleCommands } from './commands/schedule/index.ts';
 import { registerWatchCommands } from './commands/watch/index.ts';
+import { getCachedGeminiStatus } from './core/ai_client.ts';
 import { loadMirrorGramConfig } from './core/config.ts';
 import { closeCoreStorage, initializeCoreStorage } from './core/db.ts';
 import {
@@ -43,6 +45,8 @@ import {
   readUpdateCache,
   runSelfUpdate,
   UPDATE_CACHE_TTL_MS,
+  writeUpdateCache,
+  type UpdateResult,
 } from './core/updater.ts';
 
 interface CommandDomain {
@@ -66,7 +70,7 @@ export const ALL_DOMAINS: readonly CommandDomain[] = [
   { name: 'clean', description: 'Safely delete self-authored messages, service notices, and dead-account DMs', implemented: true },
   { name: 'schedule', description: 'Queue native server-side scheduled messages and quick Saved Messages notes', implemented: true },
   { name: 'away', description: 'Run a cooldown-protected auto-responder for incoming private DMs', implemented: true },
-  { name: 'ai', description: 'BYOK AI setup, voice transcription, unread digests, archive indexing & cited Q&A', implemented: true },
+  { name: 'ai', description: 'Optional Gemini AI: setup, live model picker, status, transcribe, digest, index & ask', implemented: true },
   { name: 'agent', description: 'Smart Assistant (BYOK AI) — inspect, clarify, confirm plan & execute safely', implemented: true },
   { name: 'mcp', description: 'Run local stdio JSON-RPC 2.0 MCP server for Claude Desktop, Cursor & Codex', implemented: true },
   { name: 'launch', description: 'Run preflight rule, slowmode, permission & mod-bot checks on a group', implemented: true },
@@ -234,7 +238,7 @@ function startCliPreviewServer(version: string, port: number, host: string): voi
       <div><span class="prompt">$</span> mirrorgram watch [-s &lt;src&gt; -d &lt;dest&gt;] [--ai-filter &quot;...&quot;] [--translate es] [--rebrand]</div>
       <div><span class="prompt">$</span> mirrorgram download --pick &nbsp;|&nbsp; --from &lt;id|url&gt; --to &lt;id|url&gt; --dir &lt;folder&gt;</div>
       <div><span class="prompt">$</span> mirrorgram do &quot;download videos from ... into ...&quot; &nbsp;|&nbsp; mirrorgram agent</div>
-      <div><span class="prompt">$</span> mirrorgram ai setup | transcribe | digest | index | ask &quot;...&quot;</div>
+      <div><span class="prompt">$</span> mirrorgram ai setup | model | status | transcribe | digest | index | ask &quot;...&quot;</div>
       <div><span class="prompt">$</span> mirrorgram launch check -c &lt;group&gt; &nbsp;|&nbsp; mirrorgram mcp [--allow-send]</div>
       <div><span class="prompt">$</span> mirrorgram group create | add [--from-dialogs] | broadcast run [-g &lt;groups&gt;]</div>
       <div><span class="prompt">$</span> mirrorgram inbox unread | clean my-messages | schedule add | away -m &quot;...&quot;</div>
@@ -287,6 +291,14 @@ async function handleSelfUpdateCommand(
     force: Boolean(opts.force),
   });
 
+  if (!globalOpts.dryRun) {
+    writeUpdateCache({
+      checked_at: Date.now(),
+      latest_version: result.latest_version,
+      release_url: result.release_url,
+    });
+  }
+
   if (globalOpts.json) {
     emitJson(result);
     return;
@@ -301,9 +313,89 @@ async function handleSelfUpdateCommand(
         ? c.cyan(result.message)
         : result.message
   );
-  if (result.release_url && !result.updated) {
+  if (result.updated) {
+    writeLog(globalOpts, 'info', `Restart MirrorGram to run v${result.latest_version}.`);
+  } else if (result.release_url) {
     writeLog(globalOpts, 'info', `Release page: ${c.dim(result.release_url)}`);
   }
+}
+
+export async function runInteractiveUpdateFlow(params: {
+  version: string;
+  installImmediately?: boolean;
+  confirmInstall?: (checkResult: UpdateResult) => Promise<boolean>;
+  runUpdate?: typeof runSelfUpdate;
+  onCacheWrite?: typeof writeUpdateCache;
+  onStatus?: (level: 'info' | 'success' | 'error', msg: string) => void;
+}): Promise<{
+  updated: boolean;
+  updateNotice: { update_available: boolean; latest_version: string } | null;
+  latestVersion?: string;
+}> {
+  const execUpdate = params.runUpdate ?? runSelfUpdate;
+  const persistCache = params.onCacheWrite ?? writeUpdateCache;
+  const report = params.onStatus ?? (() => {});
+
+  const installNow = async (): Promise<{
+    updated: boolean;
+    updateNotice: { update_available: boolean; latest_version: string } | null;
+    latestVersion?: string;
+  }> => {
+    const installed = await execUpdate({ currentVersion: params.version });
+    persistCache({
+      checked_at: Date.now(),
+      latest_version: installed.latest_version,
+      release_url: installed.release_url,
+    });
+    if (installed.updated) {
+      report('success', installed.message);
+      return {
+        updated: true,
+        updateNotice: null,
+        latestVersion: installed.latest_version,
+      };
+    }
+    report('info', installed.message);
+    return {
+      updated: false,
+      updateNotice: installed.update_available
+        ? { update_available: true, latest_version: installed.latest_version }
+        : null,
+      latestVersion: installed.latest_version,
+    };
+  };
+
+  if (params.installImmediately) {
+    return await installNow();
+  }
+
+  const check = await execUpdate({ currentVersion: params.version, checkOnly: true });
+  persistCache({
+    checked_at: Date.now(),
+    latest_version: check.latest_version,
+    release_url: check.release_url,
+  });
+
+  if (!check.update_available) {
+    report('success', check.message);
+    return { updated: false, updateNotice: null, latestVersion: check.latest_version };
+  }
+
+  report('info', check.message);
+  if (check.release_url) {
+    report('info', `Release page: ${check.release_url}`);
+  }
+
+  const confirmed = params.confirmInstall ? await params.confirmInstall(check) : false;
+  if (!confirmed) {
+    return {
+      updated: false,
+      updateNotice: { update_available: true, latest_version: check.latest_version },
+      latestVersion: check.latest_version,
+    };
+  }
+
+  return await installNow();
 }
 
 export function createCliProgram(argv: string[] = process.argv): Command {
@@ -416,6 +508,8 @@ async function runInteractiveLauncher(version: string): Promise<void> {
   const c = createColorizer(useColor);
 
   p.intro(c.bgCyanBlack(` MirrorGram CLI v${version} `));
+  const initialGeminiBadge = formatGeminiHeaderBadge(getCachedGeminiStatus(), c);
+  p.log.message(initialGeminiBadge);
 
   let updateNotice = await checkForCachedUpdate({ currentVersion: version }).catch(() => null);
   if (updateNotice?.update_available) {
@@ -439,9 +533,71 @@ async function runInteractiveLauncher(version: string): Promise<void> {
 
     let subArgs: string[] | null = null;
 
-    if (selectedDomain === '__self_update__') {
-      subArgs = ['-U'];
-      updateNotice = null;
+    if (selectedDomain === '__self_update__' || selectedDomain === '__update__') {
+      const sp = p.spinner();
+      const installImmediately = selectedDomain === '__self_update__';
+      sp.start(
+        installImmediately
+          ? 'Downloading latest MirrorGram release & verifying SHA-256...'
+          : 'Checking GitHub Releases for updates...'
+      );
+      try {
+        let spinnerStopped = false;
+        const stopSpinner = (msg?: string) => {
+          if (!spinnerStopped) {
+            sp.stop(msg);
+            spinnerStopped = true;
+          }
+        };
+
+        const outcome = await runInteractiveUpdateFlow({
+          version,
+          installImmediately,
+          onStatus: (level, msg) => {
+            stopSpinner();
+            if (level === 'success') p.log.success(c.green(msg));
+            else if (level === 'error') p.log.error(msg);
+            else p.log.info(c.cyan(msg));
+          },
+          confirmInstall: async (check) => {
+            stopSpinner(`Update available: v${version} -> v${check.latest_version}`);
+            const yes = await p.confirm({
+              message: `Download, verify SHA-256, and install MirrorGram v${check.latest_version} now?`,
+              initialValue: true,
+            });
+            if (p.isCancel(yes) || !yes) return false;
+            sp.start(`Downloading v${check.latest_version} & verifying SHA-256...`);
+            spinnerStopped = false;
+            return true;
+          },
+        });
+        stopSpinner();
+
+        if (outcome.updateNotice) {
+          updateNotice = {
+            current_version: version,
+            latest_version: outcome.updateNotice.latest_version,
+            update_available: true,
+            release_url: updateNotice?.release_url ?? null,
+            from_cache: false,
+          };
+        } else {
+          updateNotice = null;
+        }
+
+        if (outcome.updated) {
+          p.outro(
+            c.green(
+              `Restart MirrorGram to run v${outcome.latestVersion || 'latest'}.`
+            )
+          );
+          return;
+        }
+      } catch (err) {
+        sp.stop('Update failed');
+        p.log.error(err instanceof Error ? err.message : String(err));
+      }
+      continue;
     } else if (selectedDomain === '__smart_assistant__') {
       const req = await p.text({
         message: 'What would you like MirrorGram to do?',
@@ -450,8 +606,6 @@ async function runInteractiveLauncher(version: string): Promise<void> {
       if (p.isCancel(req)) continue;
       const trimmedReq = String(req || '').trim();
       subArgs = trimmedReq ? ['agent', trimmedReq] : ['agent'];
-    } else if (selectedDomain === '__update__') {
-      subArgs = ['update', '--check'];
     } else if (selectedDomain === 'auth') {
       const sub = await p.select({
         message: 'Choose an auth command:',
@@ -632,13 +786,15 @@ async function runInteractiveLauncher(version: string): Promise<void> {
       if (p.isCancel(sub) || sub === '__back__') continue;
       subArgs = sub === 'dry-run' ? ['away', 'start', '--dry-run'] : ['away', 'start'];
     } else if (selectedDomain === 'ai') {
+      const aiBadge = formatGeminiHeaderBadge(getCachedGeminiStatus(), c);
       const sub = await p.select({
-        message: 'Choose an AI command:',
+        message: `Choose a Gemini AI command — ${aiBadge}:`,
         options: [
-          { value: 'setup', label: 'setup', hint: 'Configure BYOK LLM & Speech-to-Text provider' },
-          { value: 'setup:--status', label: 'setup --status', hint: 'Inspect configured AI models & archive stats' },
+          { value: 'setup', label: 'setup', hint: 'Connect Gemini API key & pick a live model' },
+          { value: 'model', label: 'Change Gemini Model', hint: 'Switch live model (reuses saved key)' },
+          { value: 'status', label: 'Check Gemini Status', hint: 'Test live connection & measure latency' },
           { value: 'digest', label: 'digest', hint: 'Summarize unread dialogs or a channel (--since 24h)' },
-          { value: 'transcribe', label: 'transcribe', hint: 'Transcribe voice/audio notes (Whisper / local CLI)' },
+          { value: 'transcribe', label: 'transcribe', hint: 'Transcribe voice/audio notes via Gemini' },
           { value: 'index', label: 'index', hint: 'Index channel messages into local FTS5 archive' },
           { value: 'ask', label: 'ask', hint: 'Ask questions across indexed archive with citations' },
           { value: '__back__', label: 'Back', hint: 'Return to domain menu' },
@@ -650,8 +806,7 @@ async function runInteractiveLauncher(version: string): Promise<void> {
         if (p.isCancel(q) || !String(q || '').trim()) continue;
         subArgs = ['ai', 'ask', String(q).trim()];
       } else {
-        const [subName, subFlag] = String(sub).split(':');
-        subArgs = subFlag ? ['ai', subName, subFlag] : ['ai', subName];
+        subArgs = ['ai', String(sub)];
       }
     } else if (selectedDomain === 'launch') {
       const groupTarget = await p.text({

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { buildLauncherDomainOptions } from '../src/cli.ts';
+import { buildLauncherDomainOptions, runInteractiveUpdateFlow } from '../src/cli.ts';
 import {
   cleanupOldWindowsBinaries,
   getWindowsInstallBinDir,
@@ -306,6 +306,57 @@ test('24-hour update cache respects TTL, strict timeout on slow/offline networks
       latest_version: '2.2.0',
     });
     assert.equal(optsUpToDate[0].value, 'auth');
+
+    // 6. Interactive update menu offers install confirmation when update is available
+    const cacheWrites: Array<{ latest_version: string }> = [];
+    const calls: Array<boolean> = [];
+    const mockRunUpdate = async (opts: { currentVersion: string; checkOnly?: boolean }) => {
+      calls.push(Boolean(opts.checkOnly));
+      return {
+        ok: true,
+        current_version: opts.currentVersion,
+        latest_version: '1.0.4',
+        update_available: true,
+        updated: !opts.checkOnly,
+        check_only: Boolean(opts.checkOnly),
+        dry_run: false,
+        asset_name: 'mirrorgram-windows-x64.exe',
+        download_url: 'https://example.com/mirrorgram-windows-x64.exe',
+        release_url: 'https://github.com/HanzalaBhoraniya/MirrorGram/releases/tag/v1.0.4',
+        sha256_verified: !opts.checkOnly,
+        exec_path: 'mirrorgram.exe',
+        message: opts.checkOnly
+          ? 'Update available: v1.0.3 → v1.0.4 (mirrorgram-windows-x64.exe).'
+          : 'Updated MirrorGram v1.0.3 → v1.0.4 (SHA-256 verified).',
+      };
+    };
+
+    // Declining keeps updateNotice active so top-level "Update MirrorGram" appears
+    const declined = await runInteractiveUpdateFlow({
+      version: '1.0.3',
+      runUpdate: mockRunUpdate,
+      onCacheWrite: (entry) => cacheWrites.push(entry),
+      confirmInstall: async () => false,
+    });
+    assert.equal(declined.updated, false);
+    assert.equal(declined.updateNotice?.update_available, true);
+    assert.equal(declined.updateNotice?.latest_version, '1.0.4');
+    assert.deepEqual(calls, [true]);
+    assert.equal(buildLauncherDomainOptions('1.0.3', declined.updateNotice)[0].value, '__self_update__');
+
+    // Confirming downloads and installs in-place, clearing updateNotice
+    calls.length = 0;
+    const accepted = await runInteractiveUpdateFlow({
+      version: '1.0.3',
+      runUpdate: mockRunUpdate,
+      onCacheWrite: (entry) => cacheWrites.push(entry),
+      confirmInstall: async () => true,
+    });
+    assert.equal(accepted.updated, true);
+    assert.equal(accepted.updateNotice, null);
+    assert.equal(accepted.latestVersion, '1.0.4');
+    assert.deepEqual(calls, [true, false]);
+    assert.equal(cacheWrites.length, 3);
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }

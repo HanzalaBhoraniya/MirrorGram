@@ -89,7 +89,7 @@ mirrorgram download --from https://t.me/c/123456789/10 --to https://t.me/c/12345
 | `clean` | `my-messages`, `service`, `deleted-accounts` | Safely delete self-authored messages (`--before`, `--match`), remove join/pin service notices, and purge dead-account DMs |
 | `schedule` | `add`, `list`, `remove`, `note` (+ `mirrorgram note`) | Queue native server-side scheduled messages (`--at +2h`, `YYYY-MM-DD HH:mm`) and push quick notes/files straight to Saved Messages (`me`) |
 | `away` | `away`, `away start` | Cooldown-protected incoming DM auto-responder with `{first_name}`/spintax, `--until`, `--contacts-only`, and bot/`777000` guards |
-| `ai` | `setup`, `transcribe`, `digest`, `index`, `ask` | Optional BYOK AI workflows: Gemini/Groq/OpenRouter/Ollama setup, Whisper/local STT transcription, unread digests, and FTS5 cited Q&A |
+| `ai` | `setup`, `model`, `status`, `transcribe`, `digest`, `index`, `ask` | Optional Gemini AI workflows: masked key setup, live model picker, status checks, audio transcription, unread digests, and FTS5 cited Q&A |
 | `agent` | `agent`, `do` | BYOK Smart Employee Mode — inspects real state via read-only tools, asks clarifying questions, confirms an exact plan, and runs MirrorGram safely |
 | `mcp` | `mcp`, `mcp serve` | Stdio JSON-RPC 2.0 MCP server for Claude Desktop, Cursor, and Codex (read/draft tools default; `--allow-send` opt-in) |
 | `launch` | `check` | Pre-post group readiness check inspecting slowmode, hidden members, default member permissions, rule keywords, and moderation bots |
@@ -147,25 +147,34 @@ echo "Quick stdin note" | mirrorgram note --file ./report.pdf
 mirrorgram away -m "{Hi|Hello} {first_name}, OOO right now — back soon!" --cooldown 12 --until 4h --contacts-only
 ```
 
-### Optional BYOK AI Workflows, Stdio MCP & Group Preflight (`ai`, `watch`, `mcp`, `launch`)
+### Optional Gemini AI Workflows, Stdio MCP & Group Preflight (`ai`, `watch`, `mcp`, `launch`)
 
-Everything AI-related in MirrorGram is strictly **Bring-Your-Own-Key (BYOK)** and completely dormant until you configure a provider:
-- **Free-tier cloud & offline providers supported:** Google Gemini (`gemini-2.5-flash`), Groq (`llama-3.3-70b-versatile` + `whisper-large-v3-turbo` STT), OpenRouter (`:free` & paid models), Ollama (`http://127.0.0.1:11434/v1`, no key required), or any custom OpenAI-compatible endpoint.
-- **Privacy overview:** Google Gemini's free tier may be used by Google to improve its products under Google's API terms; use **Ollama + `--stt-provider local`** (`whisper {file}`) to run 100% locally with zero third-party requests. Keys stored via `mirrorgram ai setup` are protected at rest (`mgenc:v1:` or `enc:v1:` when vault is active) and redacted from logs.
+Everything AI-related in MirrorGram is strictly optional and powered by a single **Google Gemini API key** (from `tele_manager.db`, `mirrorgram.conf`, or `GEMINI_API_KEY`). Non-AI commands work completely unchanged when no key is saved:
+- **Live model selection (no manual typing):** `mirrorgram ai setup` and `mirrorgram ai model` fetch the live list of `generateContent` models available to your key (sent securely via `x-goog-api-key` header), let you pick with arrow keys, and run a live connectivity check showing latency and a green `● Connected & Live` indicator.
+- **Privacy overview:** Google AI Studio free-tier prompts outside the EU/UK/EEA may be used by Google to improve its products under Google's API terms. Keys stored via `mirrorgram ai setup` are encrypted at rest (`enc:v1:` when vault is active, `mgenc:v1:` otherwise) and redacted (`AIza...`) from logs and JSON output.
 
 ```bash
-# 1. Configure BYOK Chat + Whisper / Local STT (or check status)
-mirrorgram ai setup --provider gemini --api-key "AIza..." --stt-provider groq --stt-key "gsk_..."
-mirrorgram ai setup --status
+# 1. Connect your Gemini API key with the interactive live model picker
+mirrorgram ai setup
 
-# 2. Voice & video-note transcription (cached in tele_manager.db; 25 MB cloud cap, unlimited via --local-stt-cmd)
+# Or script setup non-interactively
+mirrorgram ai setup --api-key "AIza..." --model gemini-2.5-flash
+
+# 2. Switch live models anytime (reuses your saved key) or check connection health
+mirrorgram ai model
+mirrorgram ai model --list --json
+mirrorgram ai model --set gemini-2.5-flash
+mirrorgram ai status
+mirrorgram ai status --cached
+
+# 3. Voice & video-note transcription via Gemini multimodal API (cached locally; 15 MB inline cap)
 mirrorgram ai transcribe -s "Team Chat" --limit 5 --format srt --save-to-notes
 
-# 3. Unread / channel digest (--since 24h) + token estimate dry-run
+# 4. Unread / channel digest (--since 24h) + token estimate dry-run
 mirrorgram ai digest --since 24h --dry-run
 mirrorgram ai digest -s "AI Research" --since 7d --to-saved
 
-# 4. Local FTS5 archive indexing & cited Q&A
+# 5. Local FTS5 archive indexing & cited Q&A
 mirrorgram ai index -s "Engineering Feed" --limit 500
 mirrorgram ai ask -s "Engineering Feed" "What did we decide on database migrations?"
 

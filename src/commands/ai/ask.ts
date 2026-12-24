@@ -14,7 +14,6 @@ import type { AiSearchHitDTO } from '../../types.ts';
 interface AiAskCmdOptions {
   source?: string;
   topK?: string;
-  aiProvider?: string;
   aiModel?: string;
 }
 
@@ -55,7 +54,6 @@ export async function answerArchiveQuestion(params: {
   topK?: number;
   dryRun?: boolean;
   fetchImpl?: FetchLike;
-  provider?: string;
   model?: string;
   configPath?: string;
   ignoreConfig?: boolean;
@@ -107,7 +105,6 @@ export async function answerArchiveQuestion(params: {
   }
 
   const aiConfig = resolveAiConfig({
-    provider: params.provider,
     model: params.model,
     configPath: params.configPath,
     ignoreConfig: params.ignoreConfig,
@@ -143,8 +140,7 @@ export function registerAiAskCommand(aiCmd: Command): void {
     .description('Ask natural-language questions over locally indexed messages & transcripts with citations')
     .option('-s, --source <channel>', 'Restrict search to a specific saved channel or chat')
     .option('--top-k <n>', 'Maximum retrieved excerpts to pass to AI', '12')
-    .option('--ai-provider <name>', 'Override AI provider')
-    .option('--ai-model <model>', 'Override AI model')
+    .option('--ai-model <model>', 'Override Gemini model ID')
     .action(async (questionParts: string[], cmdOpts: AiAskCmdOptions, command: Command) => {
       const globalOpts = resolveGlobalOptions(command);
       const c = createColorizer(globalOpts.color);
@@ -177,7 +173,6 @@ export function registerAiAskCommand(aiCmd: Command): void {
         chatId: chatIdFilter,
         topK,
         dryRun: globalOpts.dryRun,
-        provider: cmdOpts.aiProvider,
         model: cmdOpts.aiModel,
         configPath: globalOpts.configPath,
         ignoreConfig: globalOpts.ignoreConfig,
