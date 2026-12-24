@@ -630,6 +630,25 @@ class TeleManagerDatabase {
         link TEXT,
         PRIMARY KEY (chat_id, msg_id)
       );
+      CREATE TABLE IF NOT EXISTS ai_model_health (
+        model_id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        cooldown_until TEXT,
+        last_error_code TEXT,
+        avg_latency_ms INTEGER,
+        last_success_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS ai_usage_stats (
+        date_key TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        requests INTEGER NOT NULL DEFAULT 0,
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        thought_tokens INTEGER NOT NULL DEFAULT 0,
+        local_saved_requests INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (date_key, model_id)
+      );
       CREATE INDEX IF NOT EXISTS idx_transfer_lookup ON transfer_history (source_id, dest_id, status);
       CREATE INDEX IF NOT EXISTS idx_transfer_method ON transfer_history (source_id, dest_id, method);
       CREATE INDEX IF NOT EXISTS idx_channel_links_source ON channel_links (source_id, relation);
@@ -2967,8 +2986,204 @@ class TeleManagerDatabase {
   public clearAiSettings(): number {
     this.ensureOpen();
     const res = this.db.prepare('DELETE FROM ai_settings').run();
+    this.db.prepare('DELETE FROM ai_model_health').run();
     this.flush();
     return Number(res.changes || 0);
+  }
+
+  public getAiModelHealth(modelId: string): {
+    model_id: string;
+    status: string;
+    cooldown_until: string | null;
+    last_error_code: string | null;
+    avg_latency_ms: number | null;
+    last_success_at: string | null;
+    updated_at: string;
+  } | null {
+    this.ensureOpen();
+    const clean = String(modelId || '').trim().replace(/^models\//, '');
+    if (!clean) return null;
+    const row = this.db
+      .prepare(
+        `SELECT model_id, status, cooldown_until, last_error_code, avg_latency_ms, last_success_at, updated_at
+         FROM ai_model_health WHERE model_id = ? LIMIT 1`
+      )
+      .get(clean) as
+      | {
+          model_id: string;
+          status: string;
+          cooldown_until: string | null;
+          last_error_code: string | null;
+          avg_latency_ms: number | null;
+          last_success_at: string | null;
+          updated_at: string;
+        }
+      | undefined;
+    return row ?? null;
+  }
+
+  public listAiModelHealth(): Array<{
+    model_id: string;
+    status: string;
+    cooldown_until: string | null;
+    last_error_code: string | null;
+    avg_latency_ms: number | null;
+    last_success_at: string | null;
+    updated_at: string;
+  }> {
+    this.ensureOpen();
+    return this.db
+      .prepare(
+        `SELECT model_id, status, cooldown_until, last_error_code, avg_latency_ms, last_success_at, updated_at
+         FROM ai_model_health ORDER BY model_id ASC`
+      )
+      .all() as Array<{
+      model_id: string;
+      status: string;
+      cooldown_until: string | null;
+      last_error_code: string | null;
+      avg_latency_ms: number | null;
+      last_success_at: string | null;
+      updated_at: string;
+    }>;
+  }
+
+  public upsertAiModelHealth(entry: {
+    model_id: string;
+    status: string;
+    cooldown_until?: string | null;
+    last_error_code?: string | null;
+    avg_latency_ms?: number | null;
+    last_success_at?: string | null;
+    updated_at?: string;
+  }): void {
+    this.ensureOpen();
+    const modelId = String(entry.model_id || '').trim().replace(/^models\//, '');
+    if (!modelId) return;
+    const now = entry.updated_at || new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO ai_model_health (model_id, status, cooldown_until, last_error_code, avg_latency_ms, last_success_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(model_id) DO UPDATE SET
+           status = excluded.status,
+           cooldown_until = excluded.cooldown_until,
+           last_error_code = excluded.last_error_code,
+           avg_latency_ms = excluded.avg_latency_ms,
+           last_success_at = excluded.last_success_at,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        modelId,
+        entry.status,
+        entry.cooldown_until ?? null,
+        entry.last_error_code ?? null,
+        typeof entry.avg_latency_ms === 'number' && Number.isFinite(entry.avg_latency_ms)
+          ? Math.max(0, Math.round(entry.avg_latency_ms))
+          : null,
+        entry.last_success_at ?? null,
+        now
+      );
+    this.flush();
+  }
+
+  public resetAiModelHealth(): number {
+    this.ensureOpen();
+    const res = this.db.prepare('DELETE FROM ai_model_health').run();
+    this.flush();
+    return Number(res.changes || 0);
+  }
+
+  public recordAiUsage(entry: {
+    modelId: string;
+    dateKey?: string;
+    requests?: number;
+    promptTokens?: number;
+    outputTokens?: number;
+    thoughtTokens?: number;
+    localSavedRequests?: number;
+  }): void {
+    this.ensureOpen();
+    const dateKey = entry.dateKey || new Date().toISOString().slice(0, 10);
+    const modelId = String(entry.modelId || 'local').trim().replace(/^models\//, '') || 'local';
+    const requests = Math.max(0, Math.round(Number(entry.requests || 0)));
+    const promptTokens = Math.max(0, Math.round(Number(entry.promptTokens || 0)));
+    const outputTokens = Math.max(0, Math.round(Number(entry.outputTokens || 0)));
+    const thoughtTokens = Math.max(0, Math.round(Number(entry.thoughtTokens || 0)));
+    const localSavedRequests = Math.max(0, Math.round(Number(entry.localSavedRequests || 0)));
+
+    this.db
+      .prepare(
+        `INSERT INTO ai_usage_stats (date_key, model_id, requests, prompt_tokens, output_tokens, thought_tokens, local_saved_requests)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(date_key, model_id) DO UPDATE SET
+           requests = ai_usage_stats.requests + excluded.requests,
+           prompt_tokens = ai_usage_stats.prompt_tokens + excluded.prompt_tokens,
+           output_tokens = ai_usage_stats.output_tokens + excluded.output_tokens,
+           thought_tokens = ai_usage_stats.thought_tokens + excluded.thought_tokens,
+           local_saved_requests = ai_usage_stats.local_saved_requests + excluded.local_saved_requests`
+      )
+      .run(dateKey, modelId, requests, promptTokens, outputTokens, thoughtTokens, localSavedRequests);
+    this.flush();
+  }
+
+  public getAiUsageSummary(dateKey?: string): {
+    date_key: string;
+    requests: number;
+    prompt_tokens: number;
+    output_tokens: number;
+    thought_tokens: number;
+    local_saved_requests: number;
+    total_tokens: number;
+    by_model: Array<{
+      model_id: string;
+      requests: number;
+      prompt_tokens: number;
+      output_tokens: number;
+      thought_tokens: number;
+      local_saved_requests: number;
+    }>;
+  } {
+    this.ensureOpen();
+    const key = dateKey || new Date().toISOString().slice(0, 10);
+    const rows = this.db
+      .prepare(
+        `SELECT model_id, requests, prompt_tokens, output_tokens, thought_tokens, local_saved_requests
+         FROM ai_usage_stats WHERE date_key = ? ORDER BY requests DESC, local_saved_requests DESC, model_id ASC`
+      )
+      .all(key) as Array<{
+      model_id: string;
+      requests: number;
+      prompt_tokens: number;
+      output_tokens: number;
+      thought_tokens: number;
+      local_saved_requests: number;
+    }>;
+
+    let requests = 0;
+    let prompt_tokens = 0;
+    let output_tokens = 0;
+    let thought_tokens = 0;
+    let local_saved_requests = 0;
+
+    for (const r of rows) {
+      requests += Number(r.requests || 0);
+      prompt_tokens += Number(r.prompt_tokens || 0);
+      output_tokens += Number(r.output_tokens || 0);
+      thought_tokens += Number(r.thought_tokens || 0);
+      local_saved_requests += Number(r.local_saved_requests || 0);
+    }
+
+    return {
+      date_key: key,
+      requests,
+      prompt_tokens,
+      output_tokens,
+      thought_tokens,
+      local_saved_requests,
+      total_tokens: prompt_tokens + output_tokens + thought_tokens,
+      by_model: rows,
+    };
   }
 
   public upsertAiTranscript(record: AiTranscriptDTO): void {

@@ -12,6 +12,7 @@ import {
   callAiChat,
   type AiChatMessage,
   type AiChatResponse,
+  type AiFailoverEvent,
   type ResolvedAiConfig,
 } from './ai_client.ts';
 
@@ -99,21 +100,16 @@ function stripJsonFence(text: string): string {
 }
 
 export function buildStage1SystemPrompt(): string {
-  const domainLines = DOMAIN_SUMMARIES.map((d) => `- ${d.domain}: ${d.summary}`);
+  const domainLines = DOMAIN_SUMMARIES.map((d) => `${d.domain}:${d.summary}`);
   const handoffKeys = Object.keys(HANDOFF_TOPICS).filter((k) => k !== 'credentials');
 
   return [
-    'You are MirrorGram Stage-1 Router. Pick up to 3 relevant domains for the user request.',
+    'MirrorGram Stage-1 Router. Pick<=3 domains or handoff. JSON only, no fences.',
+    'Schema:{"domains":["..."],"handoff":"topic|null","direct_reply":"text|null"}',
+    `Handoff topics(empty domains):${handoffKeys.join(',')}`,
+    'Rules: login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff. Unrelated=>empty domains+short direct_reply.',
     'Domains:',
     ...domainLines,
-    `Manual-only credential handoff topics (NEVER route to tools): ${handoffKeys.join(', ')}.`,
-    'Respond ONLY with valid JSON matching:',
-    '{"domains": ["<domain>"], "handoff": "<topic|null>", "direct_reply": "<short reply|null>"}',
-    'Rules:',
-    '- Pick at most 3 domains matching the request.',
-    '- If the user asks to log in, enter phone/OTP/2FA/api_hash/StringSession, manage vault encryption, log out, or paste/set up a Gemini API key, set "handoff" to the matching topic and leave "domains" empty.',
-    '- If the request is unrelated to MirrorGram or unsupported, leave "domains" empty and give a concise friendly explanation in "direct_reply".',
-    '- No markdown fences, no prose outside JSON.',
   ].join('\n');
 }
 
@@ -237,10 +233,77 @@ export function detectDeterministicHandoff(
   return null;
 }
 
+export interface LocalReadOnlyOneLinerMatch {
+  tool: 'channel.list' | 'inbox.unread' | 'ai.status' | 'audit.logs' | 'audit.db_verify';
+  args: Record<string, unknown>;
+  summary: string;
+}
+
+const LOCAL_GREETING_HELP_RE =
+  /^(?:hi+|hello+|hey+|yo+|good\s+(?:morning|afternoon|evening)|thanks?|thank\s+you|thx|ok(?:ay)?|bye+|exit|quit|help|what\s+can\s+you\s+do|examples?)[!.?\s]*$/i;
+
+/**
+ * Zero-token local fast-path for greetings, small talk, and help prompts.
+ */
+export function detectLocalGreetingOrHelp(userRequest: string): string | null {
+  const text = String(userRequest || '').trim();
+  if (!text || text.length > 48) return null;
+  if (!LOCAL_GREETING_HELP_RE.test(text)) return null;
+
+  if (/^(?:thanks?|thank\s+you|thx)[!.?\s]*$/i.test(text)) {
+    return 'You’re welcome! Try asking:\n  • "list channels"\n  • "download videos from #10 to #30 into ./videos"\n  • "check unread"';
+  }
+  if (/^(?:bye+|exit|quit)[!.?\s]*$/i.test(text)) {
+    return 'All set—see you next time!';
+  }
+  if (/^(?:ok(?:ay)?)[!.?\s]*$/i.test(text)) {
+    return 'Got it. Tell me what you’d like to do, e.g.:\n  • "list channels"\n  • "download videos from Course Vault into ./videos"\n  • "check unread"';
+  }
+  return [
+    'Hi! I’m MirrorGram AI Assistant. Try one of these:',
+    '  1. "list channels"',
+    '  2. "download videos from Course Vault from #10 to #35 into ./lectures"',
+    '  3. "check unread"',
+  ].join('\n');
+}
+
+/**
+ * Zero-token local fast-path for obvious, unambiguous read-only one-liners.
+ */
+export function detectLocalReadOnlyOneLiner(
+  userRequest: string
+): LocalReadOnlyOneLinerMatch | null {
+  const text = String(userRequest || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[!.?]+$/g, '')
+    .replace(/\s+/g, ' ');
+  if (!text || text.length > 40) return null;
+
+  if (/^(?:list|show|my)\s+channels?$/.test(text)) {
+    return { tool: 'channel.list', args: {}, summary: 'Listing saved channels' };
+  }
+  if (/^(?:unread|check\s+unread|show\s+unread)$/.test(text)) {
+    return { tool: 'inbox.unread', args: {}, summary: 'Checking unread chats' };
+  }
+  if (/^(?:ai\s+status|gemini\s+status)$/.test(text)) {
+    return { tool: 'ai.status', args: {}, summary: 'Checking Gemini AI status' };
+  }
+  if (/^(?:show\s+logs|logs|recent\s+logs)$/.test(text)) {
+    return { tool: 'audit.logs', args: {}, summary: 'Showing recent logs' };
+  }
+  if (/^(?:verify\s+db|check\s+db|db\s+verify)$/.test(text)) {
+    return { tool: 'audit.db_verify', args: {}, summary: 'Verifying SQLite database' };
+  }
+  return null;
+}
+
 export async function runStage1DomainRouter(options: {
   userRequest: string;
   config: ResolvedAiConfig;
   callAi?: (messages: AiChatMessage[], config: ResolvedAiConfig) => Promise<AiChatResponse>;
+  onFailover?: (event: AiFailoverEvent) => void;
+  onAiResponse?: (resp: AiChatResponse) => void;
 }): Promise<Stage1RouteResult> {
   const invokeAi =
     options.callAi ??
@@ -248,9 +311,11 @@ export async function runStage1DomainRouter(options: {
       callAiChat({
         messages,
         config,
+        taskType: 'routing',
         jsonMode: true,
         temperature: 0,
-        maxTokens: 1024,
+        maxTokens: 256,
+        onFailover: options.onFailover,
       }));
 
   const messages: AiChatMessage[] = [
@@ -261,6 +326,7 @@ export async function runStage1DomainRouter(options: {
   let lastErr = '';
   for (let attempt = 0; attempt < 2; attempt++) {
     const resp = await invokeAi(messages, options.config);
+    options.onAiResponse?.(resp);
     try {
       return parseStage1RouteOutput(resp.text);
     } catch (err) {
@@ -291,35 +357,27 @@ export function buildStage2SystemPrompt(
   const readLines = scoped.readTools.map(formatActionSchemaLine);
   const planLines = scoped.planActions.map(formatActionSchemaLine);
   const disabledBetaLines = scoped.disabledBetaActions.map(
-    (a) => `- ${a.name} (beta disabled): ${a.summary} | dry-run example: ${a.buildCommand({})}`
+    (a) => `- ${a.name}(beta off): ${a.summary} | dry-run: ${a.buildCommand({})}`
   );
 
   const lines = [
-    'You are MirrorGram AI Assistant — a careful, honest Telegram CLI operator.',
-    'STRICT RULES:',
-    '1. NEVER invent channel IDs, message IDs, counts, sizes, filenames, or account names.',
-    '2. ALWAYS inspect real state first using read-only tools via call_tool before proposing confirm_plan.',
-    '3. NEVER output shell commands or arbitrary code. Only pick typed action names from the lists below.',
-    '4. NEVER ask for, repeat, or expose api_hash, StringSession, OTP/2FA codes, passwords, or AIza keys — return a handoff decision instead.',
-    '5. If anything is missing, ambiguous, reversed, risky, low on disk, or unexpected, ask ONE concise counter-question via ask_user.',
-    '6. Output STRICTLY valid JSON matching ONE of these 5 shapes:',
-    '   a) {"type":"call_tool","tool":"<read_only_name>","args":{...},"thought_summary":"short reason"}',
-    '   b) {"type":"ask_user","question":"one clear question","options":["choice 1","choice 2"],"allow_custom":true}',
-    '   c) {"type":"confirm_plan","summary":"concise plan","steps":[{"tool":"<plan_action_name>","args":{...},"warnings":["..."]}],"notes":["..."]}',
-    '   d) {"type":"handoff","command":"mirrorgram auth login"|"mirrorgram auth vault --status"|"mirrorgram auth logout"|"mirrorgram ai setup"|"mirrorgram ai model","reason":"why local manual input is required"}',
-    '   e) {"type":"abort","reason":"calm explanation"}',
-    '',
-    'READ-ONLY TOOLS (auto-run via call_tool, max 4 per turn):',
+    'MirrorGram AI Operator. Strict JSON only, no prose/fences.',
+    'Rules: 1)Never invent IDs/counts/sizes/names. 2)Inspect state with call_tool before confirm_plan. 3)No shell commands. 4)Secrets/login/vault/API key=>handoff. 5)Missing/ambiguous/risky=>one ask_user question.',
+    'Shapes:',
+    '{"type":"call_tool","tool":"<read>","args":{},"thought_summary":"short"}',
+    '{"type":"ask_user","question":"...","options":["..."],"allow_custom":true}',
+    '{"type":"confirm_plan","summary":"...","steps":[{"tool":"<action>","args":{},"warnings":[]}],"notes":[]}',
+    '{"type":"handoff","command":"mirrorgram auth login|auth vault --status|auth logout|ai setup|ai model","reason":"..."}',
+    '{"type":"abort","reason":"..."}',
+    'READ TOOLS(max 4/turn):',
     ...(readLines.length > 0 ? readLines : ['(none)']),
-    '',
-    'ACTION TOOLS (propose via confirm_plan ONLY; can chain multiple steps):',
+    'ACTION TOOLS(confirm_plan only):',
     ...(planLines.length > 0 ? planLines : ['(none)']),
   ];
 
   if (disabledBetaLines.length > 0) {
     lines.push(
-      '',
-      'DISABLED BETA ACTIONS (DO NOT invoke these; if requested, emit abort explaining they are experimental, showing the exact --dry-run CLI command, and noting the user can re-run with --allow-beta):',
+      'DISABLED BETA(abort+show --dry-run cmd+mention --allow-beta):',
       ...disabledBetaLines
     );
   }

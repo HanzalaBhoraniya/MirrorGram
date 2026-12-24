@@ -334,6 +334,7 @@ test('Risk tiers: Tier 1 auto-runs, Tier 2 respects --dry-run, Tier 3 beta block
 test('Two-door launcher renders cleanly with and without a Gemini key and removes duplicate Smart Assistant row', () => {
   const noKey: CachedGeminiStatus = {
     state: 'not_configured',
+    modelMode: 'manual',
     modelId: 'gemini-2.5-flash',
     displayName: 'Gemini 2.5 Flash',
     maskedKey: '(not set)',
@@ -518,7 +519,14 @@ test('AI Assistant recovery flow stays inside session on transient failure and s
   const options = buildAiFailureRecoveryOptions();
   assert.deepEqual(
     options.map((o) => o.label),
-    ['Retry request', 'Switch Gemini model', 'Browse Commands (Manual)', 'Exit Assistant']
+    [
+      'Retry request',
+      'Switch to Auto mode',
+      'Refresh model list',
+      'Manual mode (pick model)',
+      'Browse Commands (Manual)',
+      'Exit Assistant',
+    ]
   );
 
   // Switch model -> Retry -> Succeed stays inside session

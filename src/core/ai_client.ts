@@ -10,8 +10,31 @@ export const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 /** Safe raw audio byte cap (~15 MB raw ≈ 20 MB base64) for Gemini inlineData requests. */
 export const DEFAULT_MAX_STT_UPLOAD_BYTES = 15 * 1024 * 1024;
-export const DEFAULT_AI_TIMEOUT_MS = 45_000;
-export const DEFAULT_GEMINI_PROBE_TIMEOUT_MS = 15_000;
+export const DEFAULT_AI_TIMEOUT_MS = 20_000;
+export const DEFAULT_GEMINI_PROBE_TIMEOUT_MS = 12_000;
+export const MODEL_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+export const DEFAULT_MAX_MODEL_SWITCHES = 5;
+
+export type AiModelMode = 'auto' | 'manual';
+export type AiTaskType =
+  | 'routing'
+  | 'stage2'
+  | 'ping'
+  | 'ask'
+  | 'digest'
+  | 'transcribe'
+  | 'watch_filter'
+  | 'translate'
+  | 'filename'
+  | 'general';
+
+export interface AiFailoverEvent {
+  failedModel: string;
+  nextModel: string;
+  reason: string;
+  statusCode?: number | string;
+  timeoutSec?: number;
+}
 
 export const PROVIDER_DEFAULTS: Record<
   AiProviderName,
@@ -44,6 +67,7 @@ export interface ResolvedAiConfig {
   stt: SttProfile;
   configured: boolean;
   sttConfigured: boolean;
+  modelMode?: AiModelMode;
   sources: {
     provider: string;
     apiKey: string;
@@ -74,6 +98,11 @@ export interface AiChatRequestOptions {
   maxTokens?: number;
   jsonMode?: boolean;
   timeoutMs?: number;
+  taskType?: AiTaskType;
+  autoFailover?: boolean;
+  autoFallback?: boolean;
+  maxModelSwitches?: number;
+  onFailover?: (event: AiFailoverEvent) => void;
   config?: ResolvedAiConfig;
   fetchImpl?: FetchLike;
 }
@@ -83,9 +112,12 @@ export interface AiChatResponse {
   provider: AiProviderName;
   model: string;
   usedFallback: boolean;
+  failoverFrom?: string[];
+  failoverCount?: number;
   usage?: {
     inputTokens?: number;
     outputTokens?: number;
+    thoughtTokens?: number;
     totalTokens?: number;
   };
 }
@@ -111,6 +143,7 @@ export interface GeminiConnectionStatus {
 
 export interface CachedGeminiStatus {
   state: 'connected' | 'error' | 'configured' | 'not_configured' | 'locked';
+  modelMode: AiModelMode;
   modelId: string;
   displayName: string;
   maskedKey: string;
@@ -218,8 +251,20 @@ export function resolveAiConfig(options: ResolveAiConfigOptions = {}): ResolvedA
     'ai.model'
   );
 
+  const rawMode = readDbAiSettingSafe('ai.model_mode', options.skipDb);
+  const modelMode: AiModelMode = options.model
+    ? 'manual'
+    : rawMode === 'auto'
+      ? 'auto'
+      : 'manual';
+
+  const activeAutoModel =
+    modelMode === 'auto' ? readDbAiSettingSafe('ai.active_auto_model', options.skipDb) : null;
   const baseUrl = (options.baseUrl || '').trim() || GEMINI_API_BASE_URL;
-  const model = (modelPick.value || DEFAULT_GEMINI_MODEL).replace(/^models\//, '');
+  const model = (
+    (modelMode === 'auto' && activeAutoModel ? activeAutoModel : modelPick.value) ||
+    DEFAULT_GEMINI_MODEL
+  ).replace(/^models\//, '');
   const apiKey = keyPick.value;
 
   if (apiKey) {
@@ -248,10 +293,11 @@ export function resolveAiConfig(options: ResolveAiConfigOptions = {}): ResolvedA
     stt,
     configured,
     sttConfigured: configured,
+    modelMode,
     sources: {
       provider: 'gemini',
       apiKey: keyPick.source,
-      model: modelPick.source,
+      model: modelMode === 'auto' ? 'auto' : modelPick.source,
     },
   };
 }
@@ -301,6 +347,7 @@ export function getCachedGeminiStatus(options: ResolveAiConfigOptions = {}): Cac
     const errMsg = err instanceof Error ? err.message : 'Vault is locked.';
     return {
       state: 'locked',
+      modelMode: safeRead('ai.model_mode') === 'auto' ? 'auto' : 'manual',
       modelId: rawModel.replace(/^models\//, ''),
       displayName: rawDisplay,
       maskedKey: '(vault locked)',
@@ -338,6 +385,7 @@ export function getCachedGeminiStatus(options: ResolveAiConfigOptions = {}): Cac
 
   return {
     state,
+    modelMode: resolved.modelMode === 'auto' ? 'auto' : 'manual',
     modelId: resolved.chat.model,
     displayName,
     maskedKey: maskSecret(resolved.chat.apiKey),
@@ -373,7 +421,7 @@ function parseRetryAfterMs(headers: Headers | undefined): number | null {
   const raw = headers.get('retry-after');
   if (!raw) return null;
   const sec = Number(raw);
-  if (Number.isFinite(sec) && sec > 0) {
+  if (Number.isFinite(sec) && sec >= 0) {
     return Math.min(30_000, Math.round(sec * 1000));
   }
   const dateMs = Date.parse(raw);
@@ -382,14 +430,6 @@ function parseRetryAfterMs(headers: Headers | undefined): number | null {
     return delta > 0 ? Math.min(30_000, delta) : null;
   }
   return null;
-}
-
-function isRetryableStatus(status: number): boolean {
-  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
-}
-
-async function sleepMs(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function extractGeminiErrorDetail(rawText: string): string {
@@ -750,22 +790,593 @@ export async function listGeminiModels(
   return result.models;
 }
 
-function isThinkingConfigError(detail: string): boolean {
-  return /thinking(?:_?config|_?budget|_?level)?|unknown name\s*["']?thinking/i.test(detail);
+export interface AiModelHealthEntry {
+  model_id: string;
+  status: string;
+  cooldown_until: string | null;
+  last_error_code: string | null;
+  avg_latency_ms: number | null;
+  last_success_at: string | null;
+  updated_at: string;
 }
 
-function isJsonMimeConfigError(detail: string): boolean {
-  if (/api[_ ]?key|not valid|expired/i.test(detail)) return false;
-  return /response_?mime_?type|application\/json|json mode|mime.?type|structured output|unsupported/i.test(
-    detail
-  );
+const TIMEOUT_BY_TASK_AUTO: Record<AiTaskType, number> = {
+  routing: 12_000,
+  ping: 12_000,
+  watch_filter: 12_000,
+  stage2: 20_000,
+  ask: 20_000,
+  translate: 20_000,
+  filename: 20_000,
+  general: 20_000,
+  digest: 45_000,
+  transcribe: 45_000,
+};
+
+const TIMEOUT_BY_TASK_MANUAL: Record<AiTaskType, number> = {
+  ...TIMEOUT_BY_TASK_AUTO,
+  routing: 25_000,
+  ping: 25_000,
+  watch_filter: 25_000,
+};
+
+export function getAttemptTimeoutMs(
+  taskType: AiTaskType,
+  isAutoMode: boolean,
+  explicitTimeoutMs?: number
+): number {
+  if (typeof explicitTimeoutMs === 'number' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
+    return explicitTimeoutMs;
+  }
+  return isAutoMode ? TIMEOUT_BY_TASK_AUTO[taskType] : TIMEOUT_BY_TASK_MANUAL[taskType];
+}
+
+export function isGemini4Model(modelId: string): boolean {
+  const lower = String(modelId || '').trim().toLowerCase().replace(/^models\//, '');
+  return /^gemini-4(?:[.-]|$)/.test(lower) || /\b(helium|hydrogen|neon|carbon|argon)\b/.test(lower);
+}
+
+export function getAiModelMode(): AiModelMode {
+  try {
+    return db.getAiSetting('ai.model_mode') === 'auto' ? 'auto' : 'manual';
+  } catch {
+    return 'manual';
+  }
+}
+
+export function setAiModelMode(mode: AiModelMode): void {
+  db.setAiSetting('ai.model_mode', mode);
+}
+
+export function getActiveAutoModel(): string | null {
+  try {
+    const val = db.getAiSetting('ai.active_auto_model');
+    return val ? val.trim().replace(/^models\//, '') : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveAutoModel(modelId: string): void {
+  const clean = String(modelId || '').trim().replace(/^models\//, '');
+  if (clean) db.setAiSetting('ai.active_auto_model', clean);
+}
+
+function safeReadHealthList(): AiModelHealthEntry[] {
+  try {
+    return db.listAiModelHealth();
+  } catch {
+    return [];
+  }
+}
+
+function safeGetHealth(modelId: string): AiModelHealthEntry | null {
+  try {
+    return db.getAiModelHealth(modelId);
+  } catch {
+    return null;
+  }
+}
+
+function safeUpsertHealth(entry: {
+  model_id: string;
+  status: string;
+  cooldown_until?: string | null;
+  last_error_code?: string | null;
+  avg_latency_ms?: number | null;
+  last_success_at?: string | null;
+}): void {
+  try {
+    db.upsertAiModelHealth(entry);
+  } catch {
+    // Non-fatal in read-only or skipped-DB environments
+  }
+}
+
+export function recordAiUsageSafe(entry: {
+  modelId: string;
+  requests?: number;
+  promptTokens?: number;
+  outputTokens?: number;
+  thoughtTokens?: number;
+  localSavedRequests?: number;
+}): void {
+  try {
+    db.recordAiUsage(entry);
+  } catch {
+    // Non-fatal in read-only or skipped-DB environments
+  }
+}
+
+export function recordModelSuccess(
+  modelId: string,
+  latencyMs: number,
+  usage?: { inputTokens?: number; outputTokens?: number; thoughtTokens?: number }
+): void {
+  const prev = safeGetHealth(modelId);
+  const prevAvg = prev?.avg_latency_ms;
+  const clampedLatency = Math.max(0, Math.round(latencyMs));
+  const avgLatency =
+    typeof prevAvg === 'number' && prevAvg > 0
+      ? Math.round(prevAvg * 0.65 + clampedLatency * 0.35)
+      : clampedLatency;
+
+  safeUpsertHealth({
+    model_id: modelId,
+    status: 'healthy',
+    cooldown_until: null,
+    last_error_code: null,
+    avg_latency_ms: avgLatency,
+    last_success_at: new Date().toISOString(),
+  });
+
+  if (usage) {
+    recordAiUsageSafe({
+      modelId,
+      requests: 1,
+      promptTokens: usage.inputTokens ?? 0,
+      outputTokens: usage.outputTokens ?? 0,
+      thoughtTokens: usage.thoughtTokens ?? 0,
+    });
+  } else {
+    recordAiUsageSafe({ modelId, requests: 1 });
+  }
+}
+
+export function computeNextMidnightPacificIso(nowMs = Date.now()): string {
+  try {
+    const dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    const parts = Object.fromEntries(dtf.formatToParts(new Date(nowMs)).map((p) => [p.type, p.value]));
+    const year = Number(parts.year);
+    const month = Number(parts.month);
+    const day = Number(parts.day);
+    // Find UTC offset of America/Los_Angeles at roughly noon tomorrow to stay DST-safe
+    const approxNextMidnight = Date.UTC(year, month - 1, day + 1, 8, 0, 0);
+    const probeParts = Object.fromEntries(
+      dtf.formatToParts(new Date(approxNextMidnight)).map((p) => [p.type, p.value])
+    );
+    const probeHour = Number(probeParts.hour === '24' ? '0' : probeParts.hour);
+    const correctedMs = approxNextMidnight - probeHour * 3_600_000;
+    if (Number.isFinite(correctedMs) && correctedMs > nowMs + 60_000) {
+      return new Date(correctedMs).toISOString();
+    }
+  } catch {
+    // Fallback below if Intl timeZone is unavailable
+  }
+  return new Date(nowMs + 6 * 60 * 60 * 1000).toISOString();
+}
+
+export function isModelHealthOnCooldown(
+  health: AiModelHealthEntry | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  if (!health) return false;
+  if (health.cooldown_until) {
+    const untilMs = Date.parse(health.cooldown_until);
+    if (Number.isFinite(untilMs) && untilMs > nowMs) return true;
+  }
+  return false;
+}
+
+export function formatCooldownBadge(
+  health: AiModelHealthEntry | null | undefined,
+  nowMs = Date.now()
+): string {
+  if (!health || !isModelHealthOnCooldown(health, nowMs)) return '';
+  if (health.status === 'unavailable') return '[unavailable]';
+  if (health.status === 'paid_only') return '[paid only]';
+  const untilMs = health.cooldown_until ? Date.parse(health.cooldown_until) : NaN;
+  if (!Number.isFinite(untilMs)) return '[cooldown]';
+  const remSec = Math.max(1, Math.ceil((untilMs - nowMs) / 1000));
+  if (remSec < 90) return `[cooldown ${remSec}s]`;
+  const remMin = Math.ceil(remSec / 60);
+  if (remMin < 90) return `[cooldown ${remMin}m]`;
+  const remHr = Math.ceil(remMin / 60);
+  return `[cooldown ${remHr}h]`;
+}
+
+export function getModelHealthSummary(
+  models: Array<{ id: string }>,
+  healthList?: AiModelHealthEntry[],
+  nowMs = Date.now()
+): { healthy: number; coolingDown: number; unavailable: number; total: number } {
+  const list = healthList ?? safeReadHealthList();
+  const byId = new Map(list.map((h) => [h.model_id, h]));
+  let healthy = 0;
+  let coolingDown = 0;
+  let unavailable = 0;
+  for (const m of models) {
+    const h = byId.get(m.id);
+    if (h && isModelHealthOnCooldown(h, nowMs)) {
+      if (h.status === 'unavailable' || h.status === 'paid_only') unavailable++;
+      else coolingDown++;
+    } else {
+      healthy++;
+    }
+  }
+  return { healthy, coolingDown, unavailable, total: models.length };
+}
+
+function extractModelVersionNumber(modelId: string): number {
+  const lower = modelId.toLowerCase();
+  const match = lower.match(/(?:gemini|gemma)-(\d+(?:\.\d+)?)/);
+  return match ? Number(match[1]) : 0;
+}
+
+function autoModelTier(modelId: string, _taskType: AiTaskType): number {
+  const lower = modelId.toLowerCase();
+  const ver = extractModelVersionNumber(lower);
+  const isDeprecatedGen = ver > 0 && ver < 3;
+  const isPreview = /\b(preview|exp|experimental)\b|-preview\b|-exp\b/i.test(lower);
+  const isPaidLeaning =
+    /\b(neon|carbon|argon)\b/i.test(lower) ||
+    /(?:^|-)pro(?:-|$)/i.test(lower) ||
+    /-pro-preview\b/i.test(lower);
+
+  if (isPaidLeaning) return 5;
+  if (isDeprecatedGen) return 4;
+
+  if (lower.includes('flash-lite')) return 0;
+  if (lower.includes('flash') && !isPreview) return 1;
+  if (/\b(hydrogen|helium)\b/.test(lower)) return 1.2;
+  if (/^gemma-4(?:[.-]|$)/.test(lower)) return 2;
+  if (lower.includes('flash') && isPreview) return 3;
+  return 3.5;
+}
+
+/**
+ * Dynamically ranks live-discovered general-purpose text models for Auto mode:
+ *  Tier 1: newest flash-lite (highest free-tier headroom & lowest tokens)
+ *  Tier 2: stable non-preview flash, then hydrogen/helium (minimal thinking)
+ *  Tier 3: instruction-tuned gemma-4-* text models
+ *  Tier 4: preview flash / other text models, then deprecated 2.5/2.0 fallback
+ *  Tier 5: paid-only-leaning tiers (neon, carbon, argon, pro) dead last
+ * Healthy non-cooled-down models always precede cooling-down/unavailable ones,
+ * and sticky winners (recent last_success_at) lead within the same tier.
+ */
+export function rankModelsForAuto(
+  models: GeminiModelInfo[],
+  taskType: AiTaskType = 'general',
+  healthList?: AiModelHealthEntry[],
+  nowMs = Date.now()
+): GeminiModelInfo[] {
+  const list = healthList ?? safeReadHealthList();
+  const byId = new Map(list.map((h) => [h.model_id, h]));
+
+  const textOnly = models.filter((m) => isTextGenerationModel(m));
+
+  return [...textOnly].sort((a, b) => {
+    const ha = byId.get(a.id);
+    const hb = byId.get(b.id);
+    const coolA = isModelHealthOnCooldown(ha, nowMs) ? 1 : 0;
+    const coolB = isModelHealthOnCooldown(hb, nowMs) ? 1 : 0;
+    if (coolA !== coolB) return coolA - coolB;
+
+    const tierA = autoModelTier(a.id, taskType);
+    const tierB = autoModelTier(b.id, taskType);
+    if (tierA !== tierB) return tierA - tierB;
+
+    // Sticky winner: verified recent success leads peers in the same tier
+    const succA = ha?.last_success_at ? Date.parse(ha.last_success_at) || 0 : 0;
+    const succB = hb?.last_success_at ? Date.parse(hb.last_success_at) || 0 : 0;
+    if ((succA > 0) !== (succB > 0)) return succA > 0 ? -1 : 1;
+
+    // Newest version first
+    const verA = extractModelVersionNumber(a.id);
+    const verB = extractModelVersionNumber(b.id);
+    if (verA !== verB) return verB - verA;
+
+    // Faster rolling latency wins ties
+    const latA = typeof ha?.avg_latency_ms === 'number' ? ha.avg_latency_ms : Number.MAX_SAFE_INTEGER;
+    const latB = typeof hb?.avg_latency_ms === 'number' ? hb.avg_latency_ms : Number.MAX_SAFE_INTEGER;
+    if (latA !== latB) return latA - latB;
+
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function cacheTextModels(models: GeminiModelInfo[], nowIso = new Date().toISOString()): void {
+  try {
+    db.setAiSetting('ai.cached_models_json', JSON.stringify(models));
+    db.setAiSetting('ai.cached_models_at', nowIso);
+    db.setAiSetting('ai.available_models_count', String(models.length));
+  } catch {
+    // Ignore cache write errors in read-only environments
+  }
+}
+
+export function readCachedTextModels(
+  options: { ttlMs?: number; nowMs?: number } = {}
+): { models: GeminiModelInfo[]; cachedAt: string | null; expired: boolean } {
+  const ttlMs = options.ttlMs ?? MODEL_CACHE_TTL_MS;
+  const nowMs = options.nowMs ?? Date.now();
+  try {
+    const rawJson = db.getAiSetting('ai.cached_models_json');
+    const cachedAt = db.getAiSetting('ai.cached_models_at');
+    if (!rawJson) return { models: [], cachedAt: null, expired: true };
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return { models: [], cachedAt: null, expired: true };
+    const models = parsed.filter(
+      (m): m is GeminiModelInfo =>
+        Boolean(m && typeof m.id === 'string' && m.id.trim().length > 0 && isTextGenerationModel(m))
+    );
+    const ts = cachedAt ? Date.parse(cachedAt) : NaN;
+    const expired = !Number.isFinite(ts) || nowMs - ts > ttlMs || models.length === 0;
+    return { models, cachedAt, expired };
+  } catch {
+    return { models: [], cachedAt: null, expired: true };
+  }
+}
+
+export async function getCachedOrFetchTextModels(
+  apiKey: string,
+  options: {
+    fetchImpl?: FetchLike;
+    baseUrl?: string;
+    forceRefresh?: boolean;
+    ttlMs?: number;
+  } = {}
+): Promise<GeminiModelInfo[]> {
+  if (!options.forceRefresh) {
+    const cached = readCachedTextModels({ ttlMs: options.ttlMs });
+    if (!cached.expired && cached.models.length > 0) {
+      return cached.models;
+    }
+  }
+  const meta = await listGeminiModelsWithMeta(apiKey, {
+    fetchImpl: options.fetchImpl,
+    baseUrl: options.baseUrl,
+  });
+  cacheTextModels(meta.models);
+  return meta.models;
+}
+
+export type GeminiFailureKind =
+  | 'fatal_auth'
+  | 'safety_block'
+  | 'param_unsupported'
+  | 'rate_limit_paid'
+  | 'rate_limit_daily'
+  | 'rate_limit_burst'
+  | 'unavailable'
+  | 'transient'
+  | 'timeout'
+  | 'empty_response'
+  | 'other';
+
+export interface GeminiFailureClassification {
+  kind: GeminiFailureKind;
+  abortAll: boolean;
+  healthStatus?: 'cooldown' | 'unavailable' | 'paid_only';
+  cooldownUntil?: string;
+  errorCode: string;
+  unsupportedParam?:
+    | 'thinkingLevel'
+    | 'thinkingConfig'
+    | 'thinkingBudget'
+    | 'temperature'
+    | 'top_p'
+    | 'top_k'
+    | 'responseMimeType';
+  reason: string;
+}
+
+function detectUnsupportedParam(detail: string): GeminiFailureClassification['unsupportedParam'] {
+  if (/api[_ ]?key|not valid|expired/i.test(detail)) return undefined;
+  if (/top_?k/i.test(detail)) return 'top_k';
+  if (/top_?p/i.test(detail)) return 'top_p';
+  if (/\btemperature\b/i.test(detail)) return 'temperature';
+  if (/response_?mime_?type|application\/json|json mode|mime.?type|structured output/i.test(detail)) {
+    return 'responseMimeType';
+  }
+  if (/thinking[_ ]?budget/i.test(detail)) return 'thinkingBudget';
+  // If specifically rejecting MINIMAL level while mentioning LOW/MEDIUM/HIGH, step down to LOW
+  if (/\bminimal\b/i.test(detail) && /\b(low|medium|high|thinking[_ ]?level)\b/i.test(detail)) {
+    return 'thinkingLevel';
+  }
+  if (/thinking(?:_?config|_?budget|_?level)?|unknown name\s*["']?thinking/i.test(detail)) {
+    return 'thinkingConfig';
+  }
+  return undefined;
+}
+
+export function classifyGeminiFailure(
+  status: number | 'TIMEOUT' | 'NETWORK_ERROR' | 'SAFETY_BLOCK' | 'EMPTY_RESPONSE',
+  rawDetail = '',
+  options: { nowMs?: number; previousHealth?: AiModelHealthEntry | null } = {}
+): GeminiFailureClassification {
+  const nowMs = options.nowMs ?? Date.now();
+  const detail = redactText(String(rawDetail || '').trim());
+  const prev = options.previousHealth ?? null;
+
+  if (status === 'SAFETY_BLOCK') {
+    return {
+      kind: 'safety_block',
+      abortAll: true,
+      errorCode: 'SAFETY_BLOCK',
+      reason: detail || 'Gemini blocked this request for safety reasons.',
+    };
+  }
+
+  if (
+    status === 401 ||
+    (status === 400 && /api[_ ]?key[_ ]?invalid|api key not valid|invalid api key|expired/i.test(detail)) ||
+    (status === 403 && /api[_ ]?key|revoked|disabled|invalid|not enabled|billing account/i.test(detail))
+  ) {
+    return {
+      kind: 'fatal_auth',
+      abortAll: true,
+      errorCode: String(status),
+      reason: formatGeminiErrorReason(status, detail),
+    };
+  }
+
+  if (status === 403) {
+    // Non-key-specific 403 may still be project-wide; abort cleanly to avoid spamming
+    return {
+      kind: 'fatal_auth',
+      abortAll: true,
+      errorCode: '403',
+      reason: formatGeminiErrorReason(403, detail),
+    };
+  }
+
+  if (status === 400) {
+    const param = detectUnsupportedParam(detail);
+    if (param) {
+      return {
+        kind: 'param_unsupported',
+        abortAll: false,
+        unsupportedParam: param,
+        errorCode: '400',
+        reason: formatGeminiErrorReason(400, detail),
+      };
+    }
+    return {
+      kind: 'other',
+      abortAll: false,
+      errorCode: '400',
+      reason: formatGeminiErrorReason(400, detail),
+    };
+  }
+
+  if (status === 429) {
+    if (/limit\s*[:=]\s*0\b|free tier|billing|paid/i.test(detail)) {
+      return {
+        kind: 'rate_limit_paid',
+        abortAll: false,
+        healthStatus: 'paid_only',
+        cooldownUntil: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
+        errorCode: '429_PAID',
+        reason: 'not on free tier (limit: 0)',
+      };
+    }
+    if (/per\s*day|perday|daily|\brpd\b/i.test(detail)) {
+      return {
+        kind: 'rate_limit_daily',
+        abortAll: false,
+        healthStatus: 'cooldown',
+        cooldownUntil: computeNextMidnightPacificIso(nowMs),
+        errorCode: '429_RPD',
+        reason: 'daily quota exhausted',
+      };
+    }
+    return {
+      kind: 'rate_limit_burst',
+      abortAll: false,
+      healthStatus: 'cooldown',
+      cooldownUntil: new Date(nowMs + 65 * 1000).toISOString(),
+      errorCode: '429',
+      reason: 'rate limited (429)',
+    };
+  }
+
+  if (status === 404) {
+    return {
+      kind: 'unavailable',
+      abortAll: false,
+      healthStatus: 'unavailable',
+      cooldownUntil: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
+      errorCode: '404',
+      reason: 'unavailable (404)',
+    };
+  }
+
+  if (status === 'TIMEOUT' || status === 500 || status === 502 || status === 503 || status === 504) {
+    const wasAlreadyCooling = Boolean(
+      prev && (prev.status === 'cooldown' || prev.last_error_code === String(status))
+    );
+    const durationMs = wasAlreadyCooling ? 10 * 60 * 1000 : 3 * 60 * 1000;
+    return {
+      kind: status === 'TIMEOUT' ? 'timeout' : 'transient',
+      abortAll: false,
+      healthStatus: 'cooldown',
+      cooldownUntil: new Date(nowMs + durationMs).toISOString(),
+      errorCode: String(status),
+      reason: status === 'TIMEOUT' ? 'timed out' : `unavailable (HTTP ${status})`,
+    };
+  }
+
+  if (status === 'EMPTY_RESPONSE') {
+    return {
+      kind: 'empty_response',
+      abortAll: false,
+      healthStatus: 'cooldown',
+      cooldownUntil: new Date(nowMs + 3 * 60 * 1000).toISOString(),
+      errorCode: 'EMPTY_RESPONSE',
+      reason: detail || 'returned no visible text',
+    };
+  }
+
+  return {
+    kind: 'other',
+    abortAll: false,
+    errorCode: String(status),
+    reason: formatGeminiErrorReason(status, detail),
+  };
+}
+
+export function recordModelFailure(
+  modelId: string,
+  classification: GeminiFailureClassification
+): void {
+  if (!classification.healthStatus || !classification.cooldownUntil) return;
+  const prev = safeGetHealth(modelId);
+  safeUpsertHealth({
+    model_id: modelId,
+    status: classification.healthStatus,
+    cooldown_until: classification.cooldownUntil,
+    last_error_code: classification.errorCode,
+    avg_latency_ms: prev?.avg_latency_ms ?? null,
+    last_success_at: prev?.last_success_at ?? null,
+  });
+}
+
+class ClassifiedGeminiError extends Error {
+  classification: GeminiFailureClassification;
+  retryAfterMs: number | null;
+
+  constructor(classification: GeminiFailureClassification, retryAfterMs: number | null = null) {
+    super(redactText(classification.reason));
+    this.classification = classification;
+    this.retryAfterMs = retryAfterMs;
+  }
 }
 
 /**
  * Performs a lightweight `generateContent` ping against the selected Gemini model
  * and returns structured connection status and round-trip latency.
- * Uses minimal thinking budget when accepted (automatically retries without `thinkingConfig`
- * if rejected with HTTP 400) and retries once with a larger output budget on `MAX_TOKENS`.
+ * Uses minimal thinking (`thinkingLevel: "MINIMAL"`) and `maxOutputTokens: 16`,
+ * never sending `thinkingBudget` or `temperature` to Gemini 4 models.
  */
 export async function verifyGeminiConnection(
   apiKey: string,
@@ -776,6 +1387,7 @@ export async function verifyGeminiConnection(
     baseUrl?: string;
     availableModelCount?: number;
     displayName?: string;
+    isAutoMode?: boolean;
   } = {}
 ): Promise<GeminiConnectionStatus> {
   const cleanKey = String(apiKey || '').trim();
@@ -799,21 +1411,30 @@ export async function verifyGeminiConnection(
   registerActiveSecretForRedaction(cleanKey);
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_GEMINI_PROBE_TIMEOUT_MS;
+  const timeoutMs = getAttemptTimeoutMs('ping', options.isAutoMode ?? true, options.timeoutMs);
   const base = (options.baseUrl || GEMINI_API_BASE_URL).replace(/\/+$/, '');
   const url = `${base}/models/${encodeURIComponent(cleanModel)}:generateContent`;
+  const gemini4 = isGemini4Model(cleanModel);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = Date.now();
 
-  const sendPing = async (maxOutputTokens: number, includeThinkingZero: boolean) => {
+  const sendPing = async (
+    maxOutputTokens: number,
+    thinkingMode: 'MINIMAL' | 'LOW' | 'OMIT',
+    includeTemp: boolean
+  ) => {
     const generationConfig: Record<string, unknown> = {
-      temperature: 0,
       maxOutputTokens,
     };
-    if (includeThinkingZero) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    if (includeTemp && !gemini4) {
+      generationConfig.temperature = 0;
+    }
+    if (thinkingMode === 'MINIMAL') {
+      generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+    } else if (thinkingMode === 'LOW') {
+      generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
     }
     const res = await fetchImpl(url, {
       method: 'POST',
@@ -822,7 +1443,7 @@ export async function verifyGeminiConnection(
         'x-goog-api-key': cleanKey,
       },
       body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
+        contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
         generationConfig,
       }),
       signal: controller.signal,
@@ -832,21 +1453,42 @@ export async function verifyGeminiConnection(
   };
 
   try {
-    let maxOutputTokens = 256;
-    let includeThinkingZero = true;
-    let { res, rawText } = await sendPing(maxOutputTokens, includeThinkingZero);
+    let maxOutputTokens = 16;
+    let thinkingMode: 'MINIMAL' | 'LOW' | 'OMIT' = 'MINIMAL';
+    let includeTemp = !gemini4;
 
-    if (!res.ok && res.status === 400 && includeThinkingZero) {
+    let { res, rawText } = await sendPing(maxOutputTokens, thinkingMode, includeTemp);
+
+    // Strip/step-down only the unsupported param on HTTP 400
+    for (let fixAttempt = 0; fixAttempt < 2 && !res.ok && res.status === 400; fixAttempt++) {
       const detail = extractGeminiErrorDetail(rawText);
-      if (isThinkingConfigError(detail)) {
-        includeThinkingZero = false;
-        ({ res, rawText } = await sendPing(maxOutputTokens, includeThinkingZero));
+      const cls = classifyGeminiFailure(400, detail);
+      if (cls.kind !== 'param_unsupported') break;
+      if (cls.unsupportedParam === 'thinkingLevel' && thinkingMode === 'MINIMAL') {
+        thinkingMode = 'LOW';
+      } else if (
+        (cls.unsupportedParam === 'thinkingConfig' ||
+          cls.unsupportedParam === 'thinkingBudget' ||
+          cls.unsupportedParam === 'thinkingLevel') &&
+        thinkingMode !== 'OMIT'
+      ) {
+        thinkingMode = 'OMIT';
+        maxOutputTokens = Math.max(maxOutputTokens, 256);
+      } else if (cls.unsupportedParam === 'temperature' && includeTemp) {
+        includeTemp = false;
+      } else {
+        break;
       }
+      ({ res, rawText } = await sendPing(maxOutputTokens, thinkingMode, includeTemp));
     }
 
     if (!res.ok) {
       const latencyMs = Math.max(0, Date.now() - startedAt);
       const detail = extractGeminiErrorDetail(rawText);
+      const cls = classifyGeminiFailure(res.status, detail, {
+        previousHealth: safeGetHealth(cleanModel),
+      });
+      recordModelFailure(cleanModel, cls);
       return {
         connected: false,
         modelId: cleanModel,
@@ -865,10 +1507,14 @@ export async function verifyGeminiConnection(
     // Retry once with higher output budget if thinking tokens starved the ping
     if (!info.visibleText && info.finishReason === 'MAX_TOKENS') {
       maxOutputTokens = 2048;
-      ({ res, rawText } = await sendPing(maxOutputTokens, false));
+      ({ res, rawText } = await sendPing(maxOutputTokens, 'OMIT', includeTemp));
       if (!res.ok) {
         const latencyMs = Math.max(0, Date.now() - startedAt);
         const detail = extractGeminiErrorDetail(rawText);
+        const cls = classifyGeminiFailure(res.status, detail, {
+          previousHealth: safeGetHealth(cleanModel),
+        });
+        recordModelFailure(cleanModel, cls);
         return {
           connected: false,
           modelId: cleanModel,
@@ -887,6 +1533,15 @@ export async function verifyGeminiConnection(
     const latencyMs = Math.max(0, Date.now() - startedAt);
 
     if (!info.visibleText) {
+      const diag = diagnoseEmptyGeminiResponse(data, cleanModel);
+      if (!info.blockReason) {
+        recordModelFailure(
+          cleanModel,
+          classifyGeminiFailure('EMPTY_RESPONSE', diag, {
+            previousHealth: safeGetHealth(cleanModel),
+          })
+        );
+      }
       return {
         connected: false,
         modelId: cleanModel,
@@ -895,9 +1550,15 @@ export async function verifyGeminiConnection(
         checkedAt,
         availableModelCount: options.availableModelCount,
         errorCode: info.blockReason ? 'BLOCKED' : 'EMPTY_RESPONSE',
-        errorMessage: diagnoseEmptyGeminiResponse(data, cleanModel),
+        errorMessage: diag,
       };
     }
+
+    recordModelSuccess(cleanModel, latencyMs, {
+      inputTokens: data.usageMetadata?.promptTokenCount,
+      outputTokens: data.usageMetadata?.candidatesTokenCount,
+      thoughtTokens: data.usageMetadata?.thoughtsTokenCount,
+    });
 
     return {
       connected: true,
@@ -910,6 +1571,10 @@ export async function verifyGeminiConnection(
   } catch (err) {
     const latencyMs = Math.max(0, Date.now() - startedAt);
     if (err instanceof Error && err.name === 'AbortError') {
+      const cls = classifyGeminiFailure('TIMEOUT', '', {
+        previousHealth: safeGetHealth(cleanModel),
+      });
+      recordModelFailure(cleanModel, cls);
       return {
         connected: false,
         modelId: cleanModel,
@@ -918,7 +1583,7 @@ export async function verifyGeminiConnection(
         checkedAt,
         availableModelCount: options.availableModelCount,
         errorCode: 'TIMEOUT',
-        errorMessage: formatGeminiErrorReason('TIMEOUT'),
+        errorMessage: `Connection timed out after ${Math.round(timeoutMs / 1000)}s while contacting ${cleanModel}.`,
       };
     }
     return {
@@ -942,10 +1607,17 @@ export async function verifyGeminiConnection(
 async function invokeGeminiChat(
   profile: AiChatProfile,
   opts: AiChatRequestOptions,
-  fetchImpl: FetchLike
+  fetchImpl: FetchLike,
+  isAutoAttempt: boolean
 ): Promise<{
   text: string;
-  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
+  latencyMs: number;
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    thoughtTokens?: number;
+    totalTokens?: number;
+  };
 }> {
   if (!profile.apiKey) {
     throw new Error(
@@ -953,9 +1625,12 @@ async function invokeGeminiChat(
     );
   }
 
+  const taskType: AiTaskType = opts.taskType ?? 'general';
+  const timeoutMs = getAttemptTimeoutMs(taskType, isAutoAttempt, opts.timeoutMs);
+  const gemini4 = isGemini4Model(profile.model);
   const controller = new AbortController();
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = Date.now();
 
   try {
     const base = profile.baseUrl.replace(/\/+$/, '');
@@ -976,12 +1651,22 @@ async function invokeGeminiChat(
       maxTokens?: number;
       useJsonMime: boolean;
       appendJsonReminder: boolean;
+      thinkingMode: 'MINIMAL' | 'LOW' | 'OMIT';
+      includeTemp: boolean;
     }) => {
-      const generationConfig: Record<string, unknown> = {
-        temperature: opts.temperature ?? 0.2,
-      };
+      const generationConfig: Record<string, unknown> = {};
+      if (reqOpts.includeTemp && !gemini4 && opts.temperature !== undefined) {
+        generationConfig.temperature = opts.temperature;
+      } else if (reqOpts.includeTemp && !gemini4) {
+        generationConfig.temperature = 0.2;
+      }
       if (reqOpts.maxTokens) generationConfig.maxOutputTokens = reqOpts.maxTokens;
       if (reqOpts.useJsonMime) generationConfig.responseMimeType = 'application/json';
+      if (reqOpts.thinkingMode === 'MINIMAL') {
+        generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+      } else if (reqOpts.thinkingMode === 'LOW') {
+        generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+      }
 
       const sysText = reqOpts.appendJsonReminder
         ? [baseSystemMsgs, 'Respond strictly with valid JSON only (no markdown fences or commentary).']
@@ -1010,39 +1695,78 @@ async function invokeGeminiChat(
       return { res, rawText };
     };
 
+    const wantsMinimalThinking =
+      taskType === 'routing' ||
+      taskType === 'stage2' ||
+      taskType === 'ping' ||
+      taskType === 'watch_filter' ||
+      taskType === 'translate' ||
+      taskType === 'filename' ||
+      taskType === 'ask' ||
+      taskType === 'digest' ||
+      taskType === 'general';
+
     let currentMaxTokens = opts.maxTokens;
     let useJsonMime = Boolean(opts.jsonMode);
     let appendJsonReminder = false;
+    let thinkingMode: 'MINIMAL' | 'LOW' | 'OMIT' = wantsMinimalThinking ? 'MINIMAL' : 'OMIT';
+    let includeTemp = !gemini4;
 
     let { res, rawText } = await sendRequest({
       maxTokens: currentMaxTokens,
       useJsonMime,
       appendJsonReminder,
+      thinkingMode,
+      includeTemp,
     });
 
-    // If model rejects responseMimeType: 'application/json' with HTTP 400, fall back once
+    // Retry the SAME model only when stripping an unsupported param on HTTP 400
     let jsonFallbackUsed = false;
-    if (!res.ok && res.status === 400 && useJsonMime) {
+    for (let fixAttempt = 0; fixAttempt < 3 && !res.ok && res.status === 400; fixAttempt++) {
       const detail = extractGeminiErrorDetail(rawText);
-      if (isJsonMimeConfigError(detail)) {
+      const cls = classifyGeminiFailure(400, detail);
+      if (cls.kind !== 'param_unsupported') break;
+
+      if (cls.unsupportedParam === 'responseMimeType' && useJsonMime) {
         jsonFallbackUsed = true;
         useJsonMime = false;
         appendJsonReminder = true;
-        ({ res, rawText } = await sendRequest({
-          maxTokens: currentMaxTokens,
-          useJsonMime,
-          appendJsonReminder,
-        }));
+      } else if (cls.unsupportedParam === 'thinkingLevel' && thinkingMode === 'MINIMAL') {
+        thinkingMode = 'LOW';
+      } else if (
+        (cls.unsupportedParam === 'thinkingConfig' ||
+          cls.unsupportedParam === 'thinkingBudget' ||
+          cls.unsupportedParam === 'thinkingLevel') &&
+        thinkingMode !== 'OMIT'
+      ) {
+        thinkingMode = 'OMIT';
+        if (taskType === 'routing') {
+          currentMaxTokens = Math.max(currentMaxTokens || 0, 1024);
+        }
+      } else if (cls.unsupportedParam === 'temperature' && includeTemp) {
+        includeTemp = false;
+      } else if (cls.unsupportedParam === 'top_k' || cls.unsupportedParam === 'top_p') {
+        // Already omitted; break to avoid infinite loop
+        break;
+      } else {
+        break;
       }
+
+      ({ res, rawText } = await sendRequest({
+        maxTokens: currentMaxTokens,
+        useJsonMime,
+        appendJsonReminder,
+        thinkingMode,
+        includeTemp,
+      }));
     }
 
     if (!res.ok) {
       const detail = extractGeminiErrorDetail(rawText);
-      throw new AiHttpError(
-        formatGeminiErrorReason(res.status, detail),
-        res.status,
-        parseRetryAfterMs(res.headers)
-      );
+      const cls = classifyGeminiFailure(res.status, detail, {
+        previousHealth: safeGetHealth(profile.model),
+      });
+      throw new ClassifiedGeminiError(cls, parseRetryAfterMs(res.headers));
     }
 
     let data = JSON.parse(rawText) as GeminiRawResponsePayload;
@@ -1055,14 +1779,15 @@ async function invokeGeminiChat(
         maxTokens: currentMaxTokens,
         useJsonMime,
         appendJsonReminder,
+        thinkingMode,
+        includeTemp,
       });
       if (!retry.res.ok) {
         const detail = extractGeminiErrorDetail(retry.rawText);
-        throw new AiHttpError(
-          formatGeminiErrorReason(retry.res.status, detail),
-          retry.res.status,
-          parseRetryAfterMs(retry.res.headers)
-        );
+        const cls = classifyGeminiFailure(retry.res.status, detail, {
+          previousHealth: safeGetHealth(profile.model),
+        });
+        throw new ClassifiedGeminiError(cls, parseRetryAfterMs(retry.res.headers));
       }
       data = JSON.parse(retry.rawText) as GeminiRawResponsePayload;
       info = extractGeminiPartsInfo(data);
@@ -1078,82 +1803,246 @@ async function invokeGeminiChat(
         maxTokens: fallbackMax,
         useJsonMime,
         appendJsonReminder,
+        thinkingMode: 'OMIT',
+        includeTemp,
       });
       if (!retry.res.ok) {
         const detail = extractGeminiErrorDetail(retry.rawText);
-        throw new AiHttpError(
-          formatGeminiErrorReason(retry.res.status, detail),
-          retry.res.status,
-          parseRetryAfterMs(retry.res.headers)
-        );
+        const cls = classifyGeminiFailure(retry.res.status, detail, {
+          previousHealth: safeGetHealth(profile.model),
+        });
+        throw new ClassifiedGeminiError(cls, parseRetryAfterMs(retry.res.headers));
       }
       data = JSON.parse(retry.rawText) as GeminiRawResponsePayload;
       info = extractGeminiPartsInfo(data);
     }
 
     if (!info.visibleText) {
-      throw new Error(diagnoseEmptyGeminiResponse(data, profile.model));
+      const diag = diagnoseEmptyGeminiResponse(data, profile.model);
+      if (info.blockReason) {
+        throw new ClassifiedGeminiError(classifyGeminiFailure('SAFETY_BLOCK', diag));
+      }
+      throw new ClassifiedGeminiError(
+        classifyGeminiFailure('EMPTY_RESPONSE', diag, {
+          previousHealth: safeGetHealth(profile.model),
+        })
+      );
     }
 
+    const latencyMs = Math.max(0, Date.now() - startedAt);
     return {
       text: info.visibleText,
+      latencyMs,
       usage: data.usageMetadata
         ? {
             inputTokens: data.usageMetadata.promptTokenCount,
             outputTokens: data.usageMetadata.candidatesTokenCount,
+            thoughtTokens: data.usageMetadata.thoughtsTokenCount,
             totalTokens: data.usageMetadata.totalTokenCount,
           }
         : undefined,
     };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error(`Gemini request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+      const cls = classifyGeminiFailure('TIMEOUT', '', {
+        previousHealth: safeGetHealth(profile.model),
+      });
+      cls.reason = `timed out (${Math.round(timeoutMs / 1000)}s)`;
+      throw new ClassifiedGeminiError(cls);
     }
-    if (err instanceof AiHttpError) {
+    if (err instanceof ClassifiedGeminiError) {
       throw err;
     }
-    throw new Error(redactText(err instanceof Error ? err.message : String(err)));
+    throw new ClassifiedGeminiError(
+      classifyGeminiFailure('NETWORK_ERROR', err instanceof Error ? err.message : String(err))
+    );
   } finally {
     clearTimeout(timer);
   }
 }
 
 function formatFriendlyAiError(err: unknown): Error {
+  if (err instanceof ClassifiedGeminiError) {
+    return new Error(redactText(err.message));
+  }
   if (err instanceof AiHttpError) {
     return new Error(redactText(err.message));
   }
   return new Error(redactText(err instanceof Error ? err.message : String(err)));
 }
 
-export async function callAiChat(opts: AiChatRequestOptions): Promise<AiChatResponse> {
+/**
+ * Generates a Gemini chat response using ranked Auto-Select & live failover when
+ * `model_mode === 'auto'` (or `autoFailover`/`autoFallback` is enabled), recording
+ * model health/cooldowns and token usage automatically.
+ */
+export async function generateWithAutoFailover(
+  opts: AiChatRequestOptions
+): Promise<AiChatResponse> {
   const cfg = opts.config ?? resolveAiConfig();
   const fetchImpl = opts.fetchImpl ?? fetch;
+  const taskType: AiTaskType = opts.taskType ?? 'general';
+  const isAutoMode = opts.autoFailover ?? (cfg.modelMode === 'auto');
+  const canFailover = isAutoMode || Boolean(opts.autoFallback);
+  const maxSwitches = Math.max(1, opts.maxModelSwitches ?? DEFAULT_MAX_MODEL_SWITCHES);
 
-  const maxAttempts = 3;
-  let lastErr: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  if (!cfg.chat.apiKey) {
+    throw new Error(
+      "No Gemini API key configured. Run 'mirrorgram ai setup' or set GEMINI_API_KEY."
+    );
+  }
+  registerActiveSecretForRedaction(cfg.chat.apiKey);
+
+  // Build candidate list
+  let candidates: string[] = [];
+  if (canFailover) {
+    let availableModels: GeminiModelInfo[] = [];
     try {
-      const res = await invokeGeminiChat(cfg.chat, opts, fetchImpl);
-      return {
-        text: res.text,
-        provider: 'gemini',
-        model: cfg.chat.model,
-        usedFallback: false,
-        usage: res.usage,
-      };
-    } catch (err) {
-      lastErr = err;
-      const retryable = err instanceof AiHttpError && isRetryableStatus(err.status);
-      if (!retryable || attempt >= maxAttempts) {
-        throw formatFriendlyAiError(err);
+      availableModels = await getCachedOrFetchTextModels(cfg.chat.apiKey, {
+        fetchImpl,
+        baseUrl: cfg.chat.baseUrl,
+      });
+    } catch {
+      availableModels = [];
+    }
+
+    if (availableModels.length > 0) {
+      const ranked = rankModelsForAuto(availableModels, taskType);
+      candidates = ranked.map((m) => m.id);
+    }
+
+    if (!isAutoMode) {
+      // Manual mode with explicit --auto-fallback: try pinned model FIRST, then ranked peers
+      candidates = [cfg.chat.model, ...candidates.filter((id) => id !== cfg.chat.model)];
+    } else if (candidates.length === 0) {
+      candidates = [cfg.chat.model];
+    }
+  } else {
+    candidates = [cfg.chat.model];
+  }
+
+  // Cap distinct models tried per request
+  const tried = new Set<string>();
+  const plan = candidates.slice(0, canFailover ? maxSwitches : 1);
+  const failoverFrom: string[] = [];
+  let lastErr: unknown;
+
+  const tryCandidates = async (modelList: string[]): Promise<AiChatResponse | null> => {
+    for (let i = 0; i < modelList.length; i++) {
+      const modelId = modelList[i];
+      if (tried.has(modelId)) continue;
+      tried.add(modelId);
+
+      const profile: AiChatProfile = { ...cfg.chat, model: modelId };
+      try {
+        let res;
+        try {
+          res = await invokeGeminiChat(profile, opts, fetchImpl, canFailover);
+        } catch (innerErr) {
+          const isManualShort429 =
+            !canFailover &&
+            innerErr instanceof ClassifiedGeminiError &&
+            innerErr.classification.kind === 'rate_limit_burst' &&
+            innerErr.retryAfterMs !== null &&
+            innerErr.retryAfterMs <= 2_000;
+          if (!isManualShort429) throw innerErr;
+          if (innerErr.retryAfterMs && innerErr.retryAfterMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, innerErr.retryAfterMs!));
+          }
+          res = await invokeGeminiChat(profile, opts, fetchImpl, canFailover);
+        }
+        recordModelSuccess(modelId, res.latencyMs, res.usage);
+        if (isAutoMode) {
+          try {
+            setActiveAutoModel(modelId);
+          } catch {
+            // Non-fatal
+          }
+        }
+        return {
+          text: res.text,
+          provider: 'gemini',
+          model: modelId,
+          usedFallback: failoverFrom.length > 0,
+          failoverFrom: failoverFrom.length > 0 ? [...failoverFrom] : undefined,
+          failoverCount: failoverFrom.length,
+          usage: res.usage,
+        };
+      } catch (err) {
+        lastErr = err;
+        const cls =
+          err instanceof ClassifiedGeminiError
+            ? err.classification
+            : classifyGeminiFailure('NETWORK_ERROR', err instanceof Error ? err.message : String(err));
+
+        if (cls.abortAll) {
+          throw formatFriendlyAiError(err);
+        }
+
+        recordModelFailure(modelId, cls);
+        failoverFrom.push(modelId);
+
+        const nextModel = modelList.slice(i + 1).find((id) => !tried.has(id));
+        if (canFailover && nextModel) {
+          opts.onFailover?.({
+            failedModel: modelId,
+            nextModel,
+            reason: redactText(cls.reason),
+            statusCode: cls.errorCode,
+            timeoutSec:
+              cls.kind === 'timeout'
+                ? Math.round(getAttemptTimeoutMs(taskType, true, opts.timeoutMs) / 1000)
+                : undefined,
+          });
+          continue;
+        }
       }
-      const backoff =
-        (err instanceof AiHttpError && err.retryAfterMs) ||
-        Math.min(4_000, 350 * 2 ** (attempt - 1));
-      await sleepMs(backoff);
+    }
+    return null;
+  };
+
+  const firstPass = await tryCandidates(plan);
+  if (firstPass) return firstPass;
+
+  // If in auto mode and every cached model failed, try one live cache refresh for newly available models
+  if (isAutoMode && tried.size < maxSwitches) {
+    try {
+      const refreshed = await getCachedOrFetchTextModels(cfg.chat.apiKey, {
+        fetchImpl,
+        baseUrl: cfg.chat.baseUrl,
+        forceRefresh: true,
+      });
+      const freshRanked = rankModelsForAuto(refreshed, taskType)
+        .map((m) => m.id)
+        .filter((id) => !tried.has(id))
+        .slice(0, maxSwitches - tried.size);
+      if (freshRanked.length > 0) {
+        opts.onFailover?.({
+          failedModel: failoverFrom[failoverFrom.length - 1] || cfg.chat.model,
+          nextModel: freshRanked[0],
+          reason: 'refreshing model list',
+        });
+        const secondPass = await tryCandidates(freshRanked);
+        if (secondPass) return secondPass;
+      }
+    } catch {
+      // Fall through to reporting last error below
     }
   }
+
+  if (canFailover && failoverFrom.length > 1) {
+    const baseMsg = formatFriendlyAiError(lastErr).message;
+    throw new Error(
+      redactText(
+        `All ${failoverFrom.length} tried Gemini model(s) failed (${failoverFrom.join(' → ')}). Last error: ${baseMsg}`
+      )
+    );
+  }
   throw formatFriendlyAiError(lastErr);
+}
+
+export async function callAiChat(opts: AiChatRequestOptions): Promise<AiChatResponse> {
+  return generateWithAutoFailover(opts);
 }
 
 export async function testAiConnection(
@@ -1211,6 +2100,7 @@ export async function transcribeAudioFile(params: {
   config?: ResolvedAiConfig;
   fetchImpl?: FetchLike;
   maxUploadBytes?: number;
+  onFailover?: (event: AiFailoverEvent) => void;
 }): Promise<{
   text: string;
   srt?: string;
@@ -1218,6 +2108,7 @@ export async function transcribeAudioFile(params: {
   durationSec?: number | null;
   model: string;
   provider: SttProviderName;
+  failoverFrom?: string;
 }> {
   const cfg = params.config ?? resolveAiConfig();
   const fetchImpl = params.fetchImpl ?? fetch;
@@ -1228,6 +2119,7 @@ export async function transcribeAudioFile(params: {
       "No Gemini API key configured. Run 'mirrorgram ai setup' or set GEMINI_API_KEY."
     );
   }
+  registerActiveSecretForRedaction(cfg.chat.apiKey);
 
   if (!fs.existsSync(params.filePath)) {
     throw new Error(`Audio file does not exist: ${params.filePath}`);
@@ -1251,76 +2143,177 @@ export async function transcribeAudioFile(params: {
     ? `Transcribe this audio verbatim into valid SubRip (.srt) subtitle format with accurate timestamps.${langHint} Return ONLY the SRT content without markdown fences or commentary.`
     : `Transcribe this audio verbatim with accurate punctuation.${langHint} Return ONLY the spoken transcript without commentary.`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90_000);
+  const isAuto = cfg.modelMode === 'auto';
+  const timeoutMs = getAttemptTimeoutMs('transcribe', isAuto);
+  const base = cfg.chat.baseUrl.replace(/\/+$/, '');
 
-  try {
-    const base = cfg.chat.baseUrl.replace(/\/+$/, '');
-    const url = `${base}/models/${encodeURIComponent(cfg.chat.model)}:generateContent`;
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': cfg.chat.apiKey,
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { text: prompt },
+  let candidateModels: string[] = [cfg.chat.model];
+  if (isAuto) {
+    try {
+      const models = await getCachedOrFetchTextModels(cfg.chat.apiKey, {
+        baseUrl: cfg.chat.baseUrl,
+        fetchImpl,
+      });
+      const ranked = rankModelsForAuto(models, 'transcribe');
+      if (ranked.length > 0) {
+        candidateModels = ranked.map((m) => m.id);
+      }
+    } catch {
+      // Fall back to configured model
+    }
+  }
+
+  const maxSwitches = isAuto ? DEFAULT_MAX_MODEL_SWITCHES : 0;
+  let lastError: ClassifiedGeminiError | null = null;
+  let firstFailedModel: string | undefined;
+
+  for (let i = 0; i < candidateModels.length && i <= maxSwitches; i++) {
+    const modelId = candidateModels[i];
+    const gemini4 = isGemini4Model(modelId);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = Date.now();
+    const url = `${base}/models/${encodeURIComponent(modelId)}:generateContent`;
+
+    try {
+      let includeTemp = !gemini4;
+      let thinkingMode: 'MINIMAL' | 'LOW' | 'OMIT' = 'MINIMAL';
+
+      const sendOnce = async () => {
+        const generationConfig: Record<string, unknown> = {};
+        if (includeTemp && !gemini4) generationConfig.temperature = 0;
+        if (thinkingMode === 'MINIMAL') {
+          generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+        } else if (thinkingMode === 'LOW') {
+          generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+        }
+        const res = await fetchImpl(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': cfg.chat.apiKey,
+          },
+          body: JSON.stringify({
+            contents: [
               {
-                inline_data: {
-                  mime_type: mime,
-                  data: audioBase64,
-                },
+                role: 'user',
+                parts: [
+                  { text: prompt },
+                  {
+                    inline_data: {
+                      mime_type: mime,
+                      data: audioBase64,
+                    },
+                  },
+                ],
               },
             ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0,
-        },
-      }),
-      signal: controller.signal,
-    });
+            generationConfig,
+          }),
+          signal: controller.signal,
+        });
+        const rawText = await res.text();
+        return { res, rawText };
+      };
 
-    const rawText = await res.text();
-    if (!res.ok) {
-      const detail = extractGeminiErrorDetail(rawText);
-      throw new AiHttpError(
-        formatGeminiErrorReason(res.status, detail),
-        res.status,
-        parseRetryAfterMs(res.headers)
-      );
+      let { res, rawText } = await sendOnce();
+      for (let fix = 0; fix < 2 && !res.ok && res.status === 400; fix++) {
+        const detail = extractGeminiErrorDetail(rawText);
+        const cls = classifyGeminiFailure(400, detail);
+        if (cls.kind !== 'param_unsupported') break;
+        if (cls.unsupportedParam === 'thinkingLevel' && thinkingMode === 'MINIMAL') {
+          thinkingMode = 'LOW';
+        } else if (
+          (cls.unsupportedParam === 'thinkingConfig' ||
+            cls.unsupportedParam === 'thinkingBudget' ||
+            cls.unsupportedParam === 'thinkingLevel') &&
+          thinkingMode !== 'OMIT'
+        ) {
+          thinkingMode = 'OMIT';
+        } else if (cls.unsupportedParam === 'temperature' && includeTemp) {
+          includeTemp = false;
+        } else {
+          break;
+        }
+        ({ res, rawText } = await sendOnce());
+      }
+
+      if (!res.ok) {
+        const detail = extractGeminiErrorDetail(rawText);
+        const cls = classifyGeminiFailure(res.status, detail, {
+          previousHealth: safeGetHealth(modelId),
+        });
+        recordModelFailure(modelId, cls);
+        throw new ClassifiedGeminiError(cls, parseRetryAfterMs(res.headers));
+      }
+
+      const data = JSON.parse(rawText) as GeminiRawResponsePayload;
+      const info = extractGeminiPartsInfo(data);
+      const transcript = info.visibleText
+        .replace(/^```(?:srt|text)?\s*|\s*```$/gi, '')
+        .trim();
+
+      if (!transcript) {
+        throw new Error(diagnoseEmptyGeminiResponse(data, modelId));
+      }
+
+      const latencyMs = Math.max(0, Date.now() - startedAt);
+      recordModelSuccess(modelId, latencyMs, {
+        inputTokens: data.usageMetadata?.promptTokenCount ?? 0,
+        outputTokens: data.usageMetadata?.candidatesTokenCount ?? 0,
+        thoughtTokens: data.usageMetadata?.thoughtsTokenCount ?? 0,
+      });
+      if (isAuto) {
+        setActiveAutoModel(modelId);
+      }
+
+      return {
+        text: transcript,
+        ...(wantSrt ? { srt: transcript } : {}),
+        language: params.language || null,
+        durationSec: null,
+        model: modelId,
+        provider: 'gemini',
+        ...(firstFailedModel ? { failoverFrom: firstFailedModel } : {}),
+      };
+    } catch (err) {
+      let classified: ClassifiedGeminiError;
+      if (err instanceof ClassifiedGeminiError) {
+        classified = err;
+      } else if (err instanceof Error && err.name === 'AbortError') {
+        const cls = classifyGeminiFailure('TIMEOUT', `Timed out after ${Math.round(timeoutMs / 1000)}s`, {
+          previousHealth: safeGetHealth(modelId),
+        });
+        recordModelFailure(modelId, cls);
+        classified = new ClassifiedGeminiError(cls);
+      } else {
+        const rawMsg = redactText(err instanceof Error ? err.message : String(err));
+        const cls = classifyGeminiFailure('NETWORK_ERROR', rawMsg, {
+          previousHealth: safeGetHealth(modelId),
+        });
+        classified = new ClassifiedGeminiError(cls);
+      }
+
+      lastError = classified;
+      if (!isAuto || classified.classification.abortAll || i >= candidateModels.length - 1 || i >= maxSwitches) {
+        throw formatFriendlyAiError(classified);
+      }
+
+      if (!firstFailedModel) firstFailedModel = modelId;
+      const nextModel = candidateModels[i + 1];
+      params.onFailover?.({
+        failedModel: modelId,
+        nextModel,
+        reason: classified.classification.reason,
+        statusCode: classified.classification.errorCode,
+        timeoutSec: classified.classification.kind === 'timeout' ? Math.round(timeoutMs / 1000) : undefined,
+      });
+    } finally {
+      clearTimeout(timer);
     }
-
-    const data = JSON.parse(rawText) as GeminiRawResponsePayload;
-    const info = extractGeminiPartsInfo(data);
-    const transcript = info.visibleText
-      .replace(/^```(?:srt|text)?\s*|\s*```$/gi, '')
-      .trim();
-
-    if (!transcript) {
-      throw new Error(diagnoseEmptyGeminiResponse(data, cfg.chat.model));
-    }
-
-    return {
-      text: transcript,
-      ...(wantSrt ? { srt: transcript } : {}),
-      language: params.language || null,
-      durationSec: null,
-      model: cfg.chat.model,
-      provider: 'gemini',
-    };
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Gemini audio transcription timed out.');
-    }
-    throw formatFriendlyAiError(err);
-  } finally {
-    clearTimeout(timer);
   }
+
+  throw formatFriendlyAiError(lastError || new Error('Gemini audio transcription failed.'));
 }
 
 /**
@@ -1347,6 +2340,7 @@ export async function evaluateAiWatchFilter(params: {
     const res = await callAiChat({
       config: params.config,
       fetchImpl: params.fetchImpl,
+      taskType: 'watch_filter',
       jsonMode: true,
       temperature: 0,
       maxTokens: 160,
@@ -1405,6 +2399,7 @@ export async function translateCaptionPreservingTokens(params: {
   const res = await callAiChat({
     config: params.config,
     fetchImpl: params.fetchImpl,
+    taskType: 'translate',
     temperature: 0.2,
     maxTokens: Math.min(2048, maxLength * 2),
     messages: [
@@ -1455,6 +2450,7 @@ export async function suggestSafeDocumentFilename(params: {
     const res = await callAiChat({
       config: params.config,
       fetchImpl: params.fetchImpl,
+      taskType: 'filename',
       temperature: 0.1,
       maxTokens: 64,
       messages: [

@@ -114,6 +114,7 @@ export async function answerArchiveQuestion(params: {
   const res = await callAiChat({
     config: aiConfig,
     fetchImpl: params.fetchImpl,
+    taskType: 'ask',
     temperature: 0.1,
     maxTokens: 1000,
     messages: [

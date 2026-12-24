@@ -5,6 +5,8 @@ import {
   DEFAULT_MAX_READ_TOOLS_PER_TURN,
   buildStage2SystemPrompt,
   detectDeterministicHandoff,
+  detectLocalGreetingOrHelp,
+  detectLocalReadOnlyOneLiner,
   parseStage2DecisionText,
   resolveHandoffTarget,
   runStage1DomainRouter,
@@ -14,8 +16,10 @@ import {
 } from './agent_router.ts';
 import {
   callAiChat,
+  recordAiUsageSafe,
   type AiChatMessage,
   type AiChatResponse,
+  type AiFailoverEvent,
   type ResolvedAiConfig,
 } from './ai_client.ts';
 
@@ -303,12 +307,112 @@ export function sanitizeErrorForLlm(err: unknown): SanitizedExecutionError {
   };
 }
 
+const UNUSED_METADATA_KEYS = new Set([
+  'raw',
+  'rawMessage',
+  'accessHash',
+  'access_hash',
+  'replyMarkup',
+  'entities',
+  'media_raw',
+  'peer',
+  'inputEntity',
+  'fileReference',
+  'file_reference',
+]);
+
+const CAPTION_KEYS = new Set(['caption', 'text', 'message', 'description', 'preview', 'snippet']);
+const COMPACT_ARRAY_CAP = 25;
+const COMPACT_CAPTION_LEN = 60;
+
+/**
+ * Compacts tool outputs before passing them back to Gemini:
+ * truncates captions/texts to ~60 chars, caps arrays to 25 items + count, and drops unused metadata.
+ */
+export function compactToolResultForLlm(value: unknown, depth = 0): unknown {
+  if (depth > 4) return '[...]';
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    const clean = redactText(value).replace(/\s+/g, ' ').trim();
+    return clean.length > 200 ? `${clean.slice(0, 197)}...` : clean;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) {
+    const sliced = value.slice(0, COMPACT_ARRAY_CAP).map((item) => compactToolResultForLlm(item, depth + 1));
+    if (value.length > COMPACT_ARRAY_CAP) {
+      return {
+        items: sliced,
+        total: value.length,
+        truncated: value.length - COMPACT_ARRAY_CAP,
+      };
+    }
+    return sliced;
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNUSED_METADATA_KEYS.has(k) || v === undefined || v === null) continue;
+      if (CAPTION_KEYS.has(k) && typeof v === 'string') {
+        const clean = redactText(v).replace(/\s+/g, ' ').trim();
+        out[k] = clean.length > COMPACT_CAPTION_LEN ? `${clean.slice(0, COMPACT_CAPTION_LEN - 3)}...` : clean;
+      } else {
+        out[k] = compactToolResultForLlm(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return String(value);
+}
+
+function summarizeOldToolResult(content: string): string {
+  const m = content.match(/^TOOL_RESULT \(([^)]+)\):\s*(.*)$/s);
+  if (!m) return content.slice(0, 160);
+  const toolName = m[1];
+  const body = m[2];
+  const ids = Array.from(body.matchAll(/"(?:id|channel_id|msg_id|msgId|account_id)"\s*:\s*"?(-?\d+)"?/g))
+    .slice(0, 6)
+    .map((x) => x[1]);
+  const totalMatch = body.match(/"total"\s*:\s*(\d+)/);
+  const countPart = totalMatch ? ` total=${totalMatch[1]}` : '';
+  const idPart = ids.length > 0 ? ` ids=[${ids.join(',')}]` : '';
+  return `TOOL_RESULT (${toolName}): [summary${countPart}${idPart}]`;
+}
+
+/**
+ * Keeps system prompt + original user request + last `maxTurns` turn pairs.
+ * Older bulky TOOL_RESULT JSON payloads are collapsed to compact 1-line summaries
+ * retaining resolved IDs/counts to stay well inside free-tier token budgets.
+ */
+export function pruneAgentHistory(
+  messages: AiChatMessage[],
+  maxTurns = 4
+): AiChatMessage[] {
+  const keepRecentCount = Math.max(2, maxTurns * 2);
+  if (messages.length <= 2 + keepRecentCount) {
+    return messages;
+  }
+  const head = messages.slice(0, 2);
+  const middle = messages.slice(2, messages.length - keepRecentCount).map((msg) => {
+    if (msg.role === 'user' && msg.content.startsWith('TOOL_RESULT (')) {
+      return { role: 'user' as const, content: summarizeOldToolResult(msg.content) };
+    }
+    if (msg.content.length > 260) {
+      return { role: msg.role, content: `${msg.content.slice(0, 250)}...` };
+    }
+    return msg;
+  });
+  const tail = messages.slice(messages.length - keepRecentCount);
+  // Keep only the compact recent window plus summarized older actions
+  const compactMiddle = middle.slice(-4);
+  return [...head, ...compactMiddle, ...tail];
+}
+
 function serializeToolResultForLlm(result: unknown): string {
-  const raw = JSON.stringify(result);
+  const compacted = compactToolResultForLlm(result);
+  const raw = JSON.stringify(compacted);
   const redacted = redactText(raw || 'null');
-  // Keep payload compact so we respect free-tier/rate-limited token budgets
-  if (redacted.length > 6000) {
-    return `${redacted.slice(0, 5950)}...[truncated]`;
+  if (redacted.length > 4000) {
+    return `${redacted.slice(0, 3950)}...[truncated]`;
   }
   return redacted;
 }
@@ -639,12 +743,20 @@ export async function runAgentErrorRecovery(options: {
   };
 }
 
+export interface AgentLoopUsageTotals {
+  promptTokens: number;
+  outputTokens: number;
+  thoughtTokens: number;
+  totalTokens: number;
+}
+
 export interface TwoStageLoopResult {
   status:
     | 'confirmed'
     | 'dry_run_plan'
     | 'handoff'
     | 'direct_reply'
+    | 'local_tool'
     | 'beta_blocked'
     | 'aborted'
     | 'cancelled'
@@ -654,10 +766,16 @@ export interface TwoStageLoopResult {
   plan?: Stage2ConfirmPlanDecision;
   handoff?: { command: string; reason: string };
   directReply?: string;
+  localToolName?: string;
+  localToolResult?: unknown;
+  localFastPath?: boolean;
   betaNotice?: { actionName: string; dryRunCommand: string; message: string };
   reason?: string;
   turnsUsed: number;
   toolCallsMade: number;
+  usage?: AgentLoopUsageTotals;
+  activeModel?: string;
+  failoverFrom?: string;
   history: Array<{
     step: number;
     decision: Stage2Decision;
@@ -681,6 +799,7 @@ export async function runTwoStageAgentLoop(options: {
   callAiStage2?: (messages: AiChatMessage[], config: ResolvedAiConfig) => Promise<AiChatResponse>;
   onThought?: (summary: string, tool: string) => void;
   onError?: (msg: string) => void;
+  onFailover?: (event: AiFailoverEvent) => void;
 }): Promise<TwoStageLoopResult> {
   const allowBeta = Boolean(options.allowBeta);
   const maxTurns = Math.max(1, Math.min(20, options.maxTurns ?? DEFAULT_MAX_AGENT_TURNS_V2));
@@ -689,17 +808,91 @@ export async function runTwoStageAgentLoop(options: {
     Math.min(6, options.maxReadToolsPerTurn ?? DEFAULT_MAX_READ_TOOLS_PER_TURN)
   );
 
-  // Zero-LLM deterministic credential/account/API-key handoff before Stage 1
+  const usage: AgentLoopUsageTotals = {
+    promptTokens: 0,
+    outputTokens: 0,
+    thoughtTokens: 0,
+    totalTokens: 0,
+  };
+  let activeModel: string | undefined;
+  let failoverFrom: string | undefined;
+
+  const trackResponse = (resp: AiChatResponse) => {
+    if (resp.model) activeModel = resp.model;
+    if (resp.failoverFrom && resp.failoverFrom.length > 0 && !failoverFrom) {
+      failoverFrom = resp.failoverFrom[0];
+    }
+    if (resp.usage) {
+      usage.promptTokens += resp.usage.inputTokens ?? 0;
+      usage.outputTokens += resp.usage.outputTokens ?? 0;
+      usage.thoughtTokens += resp.usage.thoughtTokens ?? 0;
+      usage.totalTokens += resp.usage.totalTokens ?? 0;
+    }
+  };
+
+  // Zero-token fast path 1: Greetings, small talk, help
+  const localGreeting = detectLocalGreetingOrHelp(options.userRequest);
+  if (localGreeting) {
+    recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+    return {
+      status: 'direct_reply',
+      domains: [],
+      directReply: localGreeting,
+      localFastPath: true,
+      turnsUsed: 0,
+      toolCallsMade: 0,
+      usage,
+      history: [],
+    };
+  }
+
+  // Zero-token fast path 2: Credential/account/API-key handoff
   const fastHandoff = detectDeterministicHandoff(options.userRequest);
   if (fastHandoff) {
+    recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
     return {
       status: 'handoff',
       domains: [],
       handoff: fastHandoff,
+      localFastPath: true,
       turnsUsed: 0,
       toolCallsMade: 0,
+      usage,
       history: [],
     };
+  }
+
+  // Zero-token fast path 3: Unambiguous read-only 1-liners
+  const fastRead = detectLocalReadOnlyOneLiner(options.userRequest);
+  if (fastRead) {
+    recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+    options.onThought?.(fastRead.summary, fastRead.tool);
+    try {
+      const toolOutput = await options.runReadTool(fastRead.tool, fastRead.args);
+      return {
+        status: 'local_tool',
+        domains: [],
+        localToolName: fastRead.tool,
+        localToolResult: toolOutput,
+        localFastPath: true,
+        turnsUsed: 0,
+        toolCallsMade: 1,
+        usage,
+        history: [],
+      };
+    } catch (err) {
+      const msg = redactText(err instanceof Error ? err.message : String(err));
+      return {
+        status: 'error',
+        domains: [],
+        reason: msg,
+        localFastPath: true,
+        turnsUsed: 0,
+        toolCallsMade: 1,
+        usage,
+        history: [],
+      };
+    }
   }
 
   // Stage 1: tiny domain picker
@@ -709,6 +902,8 @@ export async function runTwoStageAgentLoop(options: {
       userRequest: options.userRequest,
       config: options.config,
       callAi: options.callAiStage1,
+      onFailover: options.onFailover,
+      onAiResponse: trackResponse,
     });
   } catch (err) {
     const msg = redactText(err instanceof Error ? err.message : String(err));
@@ -719,6 +914,9 @@ export async function runTwoStageAgentLoop(options: {
       reason: msg,
       turnsUsed: 0,
       toolCallsMade: 0,
+      usage,
+      activeModel,
+      failoverFrom,
       history: [],
     };
   }
@@ -730,6 +928,9 @@ export async function runTwoStageAgentLoop(options: {
       handoff: resolveHandoffTarget(route.handoff),
       turnsUsed: 0,
       toolCallsMade: 0,
+      usage,
+      activeModel,
+      failoverFrom,
       history: [],
     };
   }
@@ -743,6 +944,9 @@ export async function runTwoStageAgentLoop(options: {
         'I can help inspect channels, download video ranges/media, run backups, generate PDF catalogs, export chats, check group rules, or check logs.',
       turnsUsed: 0,
       toolCallsMade: 0,
+      usage,
+      activeModel,
+      failoverFrom,
       history: [],
     };
   }
@@ -763,6 +967,9 @@ export async function runTwoStageAgentLoop(options: {
       },
       turnsUsed: 0,
       toolCallsMade: 0,
+      usage,
+      activeModel,
+      failoverFrom,
       history: [],
     };
   }
@@ -773,9 +980,11 @@ export async function runTwoStageAgentLoop(options: {
       callAiChat({
         messages,
         config,
+        taskType: 'stage2',
         jsonMode: true,
         temperature: 0.1,
-        maxTokens: 2048,
+        maxTokens: 512,
+        onFailover: options.onFailover,
       }));
 
   const messages: AiChatMessage[] = [
@@ -792,7 +1001,9 @@ export async function runTwoStageAgentLoop(options: {
   while (turnsUsed < maxTurns) {
     let aiResp: AiChatResponse;
     try {
-      aiResp = await invokeAi(messages, options.config);
+      const prunedMessages = pruneAgentHistory(messages, 4);
+      aiResp = await invokeAi(prunedMessages, options.config);
+      trackResponse(aiResp);
     } catch (err) {
       const msg = redactText(err instanceof Error ? err.message : String(err));
       options.onError?.(msg);
@@ -802,6 +1013,9 @@ export async function runTwoStageAgentLoop(options: {
         reason: msg,
         turnsUsed,
         toolCallsMade,
+        usage,
+        activeModel,
+        failoverFrom,
         history,
       };
     }
@@ -924,6 +1138,9 @@ export async function runTwoStageAgentLoop(options: {
           reason: 'Plan declined by user.',
           turnsUsed,
           toolCallsMade,
+          usage,
+          activeModel,
+          failoverFrom,
           history,
         };
       }
@@ -933,6 +1150,9 @@ export async function runTwoStageAgentLoop(options: {
         plan: decision,
         turnsUsed,
         toolCallsMade,
+        usage,
+        activeModel,
+        failoverFrom,
         history,
       };
     }
@@ -945,6 +1165,9 @@ export async function runTwoStageAgentLoop(options: {
         handoff: { command: decision.command, reason: decision.reason },
         turnsUsed,
         toolCallsMade,
+        usage,
+        activeModel,
+        failoverFrom,
         history,
       };
     }
@@ -957,6 +1180,9 @@ export async function runTwoStageAgentLoop(options: {
       reason: decision.reason,
       turnsUsed,
       toolCallsMade,
+      usage,
+      activeModel,
+      failoverFrom,
       history,
     };
   }
@@ -967,6 +1193,9 @@ export async function runTwoStageAgentLoop(options: {
     reason: `Reached maximum clarification limit (${maxTurns} turns) without a confirmed plan.`,
     turnsUsed,
     toolCallsMade,
+    usage,
+    activeModel,
+    failoverFrom,
     history,
   };
 }

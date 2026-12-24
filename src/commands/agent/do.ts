@@ -15,7 +15,11 @@ import {
 } from '../../core/agent_router.ts';
 import {
   callAiChat,
+  getCachedOrFetchTextModels,
+  rankModelsForAuto,
   resolveAiConfig,
+  setActiveAutoModel,
+  setAiModelMode,
   type ResolvedAiConfig,
 } from '../../core/ai_client.ts';
 import { db, initializeCoreStorage } from '../../core/db.ts';
@@ -46,7 +50,13 @@ export function consumeAgentManualRedirect(): boolean {
   return val;
 }
 
-export type AiFailureRecoveryChoice = 'retry' | 'switch_model' | 'manual' | 'exit';
+export type AiFailureRecoveryChoice =
+  | 'retry'
+  | 'switch_auto'
+  | 'refresh_models'
+  | 'switch_model'
+  | 'manual'
+  | 'exit';
 
 export function buildAiFailureRecoveryOptions(): Array<{
   value: AiFailureRecoveryChoice;
@@ -55,14 +65,16 @@ export function buildAiFailureRecoveryOptions(): Array<{
 }> {
   return [
     { value: 'retry', label: 'Retry request', hint: 'Try sending the same request again' },
-    { value: 'switch_model', label: 'Switch Gemini model', hint: 'Keep your saved API key' },
+    { value: 'switch_auto', label: 'Switch to Auto mode', hint: 'Auto-select fastest healthy model + failover' },
+    { value: 'refresh_models', label: 'Refresh model list', hint: 'Re-fetch available text models & reset cooldowns' },
+    { value: 'switch_model', label: 'Manual mode (pick model)', hint: 'Pin a specific Gemini model' },
     { value: 'manual', label: 'Browse Commands (Manual)', hint: 'Open the manual command menu' },
     { value: 'exit', label: 'Exit Assistant', hint: 'Leave AI Assistant mode' },
   ];
 }
 
 export interface AgentRequestOutcome {
-  status: 'ok' | 'error' | 'handoff' | 'cancelled' | 'aborted' | 'direct_reply' | 'beta_blocked' | 'dry_run_plan' | 'max_turns';
+  status: 'ok' | 'error' | 'handoff' | 'cancelled' | 'aborted' | 'direct_reply' | 'local_tool' | 'beta_blocked' | 'dry_run_plan' | 'max_turns';
   reason?: string;
 }
 
@@ -72,6 +84,8 @@ export async function runAgentSessionWithRecovery(params: {
   interactive: boolean;
   runTurn: (request: string) => Promise<AgentRequestOutcome>;
   pickRecovery?: (reason: string) => Promise<AiFailureRecoveryChoice>;
+  switchAuto?: () => Promise<void>;
+  refreshModels?: () => Promise<void>;
   switchModel?: () => Promise<void>;
   onManualRedirect?: () => void;
   promptNextRequest?: () => Promise<string | null>;
@@ -87,6 +101,26 @@ export async function runAgentSessionWithRecovery(params: {
       params.onErrorDisplay?.(reason);
       const choice = await params.pickRecovery(reason);
       if (choice === 'retry') {
+        continue;
+      }
+      if (choice === 'switch_auto') {
+        try {
+          await params.switchAuto?.();
+        } catch (err) {
+          if (!(err instanceof CliCancelledError)) {
+            params.onErrorDisplay?.(err instanceof Error ? err.message : String(err));
+          }
+        }
+        continue;
+      }
+      if (choice === 'refresh_models') {
+        try {
+          await params.refreshModels?.();
+        } catch (err) {
+          if (!(err instanceof CliCancelledError)) {
+            params.onErrorDisplay?.(err instanceof Error ? err.message : String(err));
+          }
+        }
         continue;
       }
       if (choice === 'switch_model') {
@@ -453,6 +487,24 @@ async function runSingleAgentRequest(params: {
 }): Promise<AgentRequestOutcome> {
   const { userRequest, aiConfig, globalOpts, interactive, allowBeta, maxTurns, pool, c } = params;
   let lastPreflight: DownloadPreflightResult | null = null;
+  const emitTurnFooter = (opts: {
+    localFastPath?: boolean;
+    totalTokens?: number;
+    activeModel?: string;
+    failoverFrom?: string;
+  }) => {
+    if (globalOpts.json) return;
+    if (opts.failoverFrom && opts.activeModel) {
+      process.stderr.write(
+        `${c.dim(`↪ Completed via ${opts.activeModel} (${opts.failoverFrom} unavailable)`)}\n`
+      );
+    }
+    if (opts.localFastPath) {
+      process.stderr.write(`${c.dim('0 tok · local')}\n`);
+    } else if (typeof opts.totalTokens === 'number' && opts.totalTokens > 0) {
+      process.stderr.write(`${c.dim(`~${opts.totalTokens} tok`)}\n`);
+    }
+  };
 
   const result = await runTwoStageAgentLoop({
     userRequest,
@@ -462,27 +514,35 @@ async function runSingleAgentRequest(params: {
     maxTurns,
     callAiStage1: async (messages, config) =>
       await withSpinner(
-        `AI Assistant (${config.chat.model}) inspecting your request...`,
-        () =>
+        `AI Assistant (${config.modelMode === 'auto' ? `Auto · ${config.chat.model}` : config.chat.model}) inspecting your request...`,
+        (update) =>
           callAiChat({
             messages,
             config,
+            taskType: 'routing',
             jsonMode: true,
             temperature: 0,
-            maxTokens: 1024,
+            maxTokens: 256,
+            onFailover: (ev) => {
+              update(`Auto: ${ev.failedModel} ${ev.reason} → trying ${ev.nextModel}...`);
+            },
           }),
         { json: globalOpts.json, color: globalOpts.color }
       ),
     callAiStage2: async (messages, config) =>
       await withSpinner(
-        `AI Assistant (${config.chat.model}) preparing next step...`,
-        () =>
+        `AI Assistant (${config.modelMode === 'auto' ? `Auto · ${config.chat.model}` : config.chat.model}) preparing next step...`,
+        (update) =>
           callAiChat({
             messages,
             config,
+            taskType: 'stage2',
             jsonMode: true,
             temperature: 0.1,
-            maxTokens: 2048,
+            maxTokens: 512,
+            onFailover: (ev) => {
+              update(`Auto: ${ev.failedModel} ${ev.reason} → trying ${ev.nextModel}...`);
+            },
           }),
         { json: globalOpts.json, color: globalOpts.color }
       ),
@@ -575,11 +635,41 @@ async function runSingleAgentRequest(params: {
 
   if (result.status === 'direct_reply') {
     if (globalOpts.json) {
-      emitJson({ ok: true, status: 'direct_reply', message: result.directReply });
+      emitJson({
+        ok: true,
+        status: 'direct_reply',
+        local_fast_path: Boolean(result.localFastPath),
+        tokens: result.usage?.totalTokens ?? 0,
+        message: result.directReply,
+      });
     } else {
       writeLog(globalOpts, 'info', result.directReply || 'No matching MirrorGram action found.');
+      emitTurnFooter({
+        localFastPath: result.localFastPath,
+        totalTokens: result.usage?.totalTokens,
+        activeModel: result.activeModel,
+        failoverFrom: result.failoverFrom,
+      });
     }
     return { status: 'direct_reply' };
+  }
+
+  if (result.status === 'local_tool') {
+    if (globalOpts.json) {
+      emitJson({
+        ok: true,
+        status: 'local_tool',
+        local_fast_path: true,
+        tokens: 0,
+        tool: result.localToolName,
+        result: result.localToolResult,
+      });
+    } else {
+      const formatted = formatCompactLocalToolOutput(result.localToolName, result.localToolResult);
+      process.stdout.write(`${formatted}\n`);
+      emitTurnFooter({ localFastPath: true, totalTokens: 0 });
+    }
+    return { status: 'local_tool' };
   }
 
   if (result.status === 'beta_blocked' && result.betaNotice) {
@@ -598,6 +688,11 @@ async function runSingleAgentRequest(params: {
         'info',
         `Direct command: ${c.cyan(result.betaNotice.dryRunCommand)}`
       );
+      emitTurnFooter({
+        totalTokens: result.usage?.totalTokens,
+        activeModel: result.activeModel,
+        failoverFrom: result.failoverFrom,
+      });
     }
     return { status: 'beta_blocked' };
   }
@@ -611,6 +706,7 @@ async function runSingleAgentRequest(params: {
         domains: result.domains,
         turns_used: result.turnsUsed,
         tool_calls_made: result.toolCallsMade,
+        tokens: result.usage?.totalTokens ?? 0,
         plan: result.plan,
         preflight: lastPreflight,
       });
@@ -623,6 +719,11 @@ async function runSingleAgentRequest(params: {
         'success',
         '[dry-run] Plan prepared; no downloads or mutations executed.'
       );
+      emitTurnFooter({
+        totalTokens: result.usage?.totalTokens,
+        activeModel: result.activeModel,
+        failoverFrom: result.failoverFrom,
+      });
     }
     return { status: 'dry_run_plan' };
   }
@@ -637,6 +738,7 @@ async function runSingleAgentRequest(params: {
         reason,
         turns_used: result.turnsUsed,
         tool_calls_made: result.toolCallsMade,
+        tokens: result.usage?.totalTokens ?? 0,
       });
       return {
         status: result.status === 'confirmed' ? 'ok' : result.status,
@@ -678,10 +780,37 @@ async function runSingleAgentRequest(params: {
       status: execOutcome.ok ? 'executed' : 'cancelled',
       executed: execOutcome.executed,
       skipped: execOutcome.skipped,
+      tokens: result.usage?.totalTokens ?? 0,
       plan: result.plan,
+    });
+  } else {
+    emitTurnFooter({
+      totalTokens: result.usage?.totalTokens,
+      activeModel: result.activeModel,
+      failoverFrom: result.failoverFrom,
     });
   }
   return { status: execOutcome.ok ? 'ok' : 'cancelled' };
+}
+
+function formatCompactLocalToolOutput(toolName: string | undefined, value: unknown): string {
+  if (value === null || value === undefined) return 'Done.';
+  if (typeof value === 'string') return value;
+  if (toolName === 'channel.list' && value && typeof value === 'object') {
+    const channels = Array.isArray((value as { channels?: unknown[] }).channels)
+      ? (value as { channels: Array<{ title?: string; channel_id?: string | number; username?: string; channel_type?: string }> }).channels
+      : [];
+    if (channels.length === 0) return 'No saved channels yet.';
+    return channels
+      .slice(0, 25)
+      .map((ch) => {
+        const handle = ch.username ? ` (@${ch.username})` : '';
+        const role = ch.channel_type ? ` [${ch.channel_type}]` : '';
+        return `  • ${ch.title || ch.channel_id}${handle}${role} — ${ch.channel_id}`;
+      })
+      .join('\n') + (channels.length > 25 ? `\n  ...and ${channels.length - 25} more.` : '');
+  }
+  return JSON.stringify(value, null, 2);
 }
 
 export async function executeAgentAction(
@@ -789,6 +918,36 @@ export async function executeAgentAction(
         });
         if (p.isCancel(picked)) return 'exit';
         return picked as AiFailureRecoveryChoice;
+      },
+      switchAuto: async () => {
+        setAiModelMode('auto');
+        db.resetAiModelHealth();
+        activeAiConfig = resolveAiConfig({
+          configPath: globalOpts.configPath,
+          ignoreConfig: globalOpts.ignoreConfig,
+        });
+        writeLog(globalOpts, 'success', 'Switched to Auto mode (automatic selection & live failover enabled).');
+      },
+      refreshModels: async () => {
+        db.resetAiModelHealth();
+        const models = await withSpinner(
+          'Refreshing Gemini text models...',
+          () =>
+            getCachedOrFetchTextModels(activeAiConfig.chat.apiKey, {
+              forceRefresh: true,
+              baseUrl: activeAiConfig.chat.baseUrl,
+            }),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
+        const ranked = rankModelsForAuto(models, 'routing');
+        if (ranked.length > 0 && activeAiConfig.modelMode === 'auto') {
+          setActiveAutoModel(ranked[0].id);
+        }
+        activeAiConfig = resolveAiConfig({
+          configPath: globalOpts.configPath,
+          ignoreConfig: globalOpts.ignoreConfig,
+        });
+        writeLog(globalOpts, 'success', `Refreshed ${models.length} text model(s) and cleared cooldowns.`);
       },
       switchModel: async () => {
         await runChangeGeminiModel({ globalOpts, interactive: true, c });

@@ -2,10 +2,13 @@ import * as p from '@clack/prompts';
 import type { Command } from 'commander';
 import {
   getCachedGeminiStatus,
+  getModelHealthSummary,
   maskSecret,
+  readCachedTextModels,
   resolveAiConfig,
   saveGeminiVerificationStatus,
   verifyGeminiConnection,
+  type AiModelMode,
   type CachedGeminiStatus,
   type FetchLike,
   type GeminiConnectionStatus,
@@ -24,8 +27,14 @@ import { withSpinner } from '../../core/progress.ts';
 export function formatGeminiHeaderBadge(cached: CachedGeminiStatus, c: Colorizer): string {
   switch (cached.state) {
     case 'connected':
+      if (cached.modelMode === 'auto') {
+        return `${c.green('●')} ${c.green('Gemini Auto')} ${c.dim('·')} ${c.cyan(cached.modelId)}`;
+      }
       return `${c.green('●')} ${c.green('Gemini Live')} ${c.dim('·')} ${c.cyan(cached.modelId)}`;
     case 'configured':
+      if (cached.modelMode === 'auto') {
+        return `${c.cyan('●')} ${c.cyan('Gemini Auto (Saved)')} ${c.dim('·')} ${cached.modelId}`;
+      }
       return `${c.cyan('●')} ${c.cyan('Gemini Key Saved')} ${c.dim('·')} ${cached.modelId}`;
     case 'error':
       return `${c.red('●')} ${c.red('Gemini Connection Error')} ${c.dim('·')} ${cached.modelId}`;
@@ -42,27 +51,45 @@ export function buildConnectedCardLines(params: {
   maskedKey: string;
   displayName?: string;
   availableModelCount?: number | null;
+  mode?: AiModelMode;
   c: Colorizer;
   showTip?: boolean;
 }): string[] {
-  const { status, maskedKey, c } = params;
+  const { status, maskedKey, c, mode } = params;
   const displayName = params.displayName || status.displayName || status.modelId;
   const modelLabel =
     displayName && displayName !== status.modelId
       ? `${displayName} (${status.modelId})`
       : status.modelId;
+  const count = params.availableModelCount ?? status.availableModelCount;
+
+  if (mode === 'auto') {
+    const lines = [
+      `${c.green('●')} ${c.bold(c.green('Connected & Live (Auto Mode)'))}`,
+      `Key:           ${maskedKey}`,
+      `Active model:  ${modelLabel}${status.latencyMs !== null ? c.dim(` (${status.latencyMs} ms)`) : ''}`,
+    ];
+    if (typeof count === 'number' && count >= 0) {
+      lines.push(`Fallback pool: ${count} text model(s)`);
+    }
+    lines.push(`Token saver:   ON (minimal thinking + local fast-paths)`);
+    if (params.showTip !== false) {
+      lines.push(c.dim("Tip: Run 'mirrorgram ai model' anytime to pin or refresh models."));
+    }
+    return lines;
+  }
+
   const lines = [
     `${c.green('●')} ${c.bold(c.green('Connected & Live'))}`,
     `Key:              ${maskedKey}`,
     `Model:            ${modelLabel}`,
     `Latency:          ${status.latencyMs !== null ? `${status.latencyMs} ms` : 'n/a'}`,
   ];
-  const count = params.availableModelCount ?? status.availableModelCount;
   if (typeof count === 'number' && count >= 0) {
     lines.push(`Available text models: ${count} found`);
   }
   if (params.showTip !== false) {
-    lines.push(c.dim("Tip: Run 'mirrorgram ai model' anytime to switch models."));
+    lines.push(c.dim("Tip: Run 'mirrorgram ai model' anytime to switch models or enable Auto."));
   }
   return lines;
 }
@@ -72,6 +99,7 @@ export function printConnectedCard(params: {
   maskedKey: string;
   displayName?: string;
   availableModelCount?: number | null;
+  mode?: AiModelMode;
   c: Colorizer;
   interactive: boolean;
   showTip?: boolean;
@@ -82,6 +110,32 @@ export function printConnectedCard(params: {
   } else {
     process.stdout.write(`\n${lines.join('\n')}\n`);
   }
+}
+
+function formatHealthAndUsageLines(c: Colorizer): {
+  healthLine: string;
+  usageLine: string;
+  health: ReturnType<typeof getModelHealthSummary>;
+  usage: ReturnType<typeof db.getAiUsageSummary>;
+} {
+  const cachedModels = readCachedTextModels()?.models;
+  const healthRows = db.listAiModelHealth();
+  const modelUniverse =
+    cachedModels && cachedModels.length > 0
+      ? cachedModels
+      : healthRows.map((h) => ({ id: h.model_id }));
+  const health = getModelHealthSummary(modelUniverse, healthRows);
+  const usage = db.getAiUsageSummary();
+  const healthLine = `Model Health:  ${health.healthy} healthy · ${health.coolingDown} cooling down · ${health.unavailable} unavailable`;
+  const usageLine =
+    `Today Usage:   ${usage.total_tokens} tok (${usage.prompt_tokens} in / ${usage.output_tokens} out / ${usage.thought_tokens} think) · ` +
+    `${usage.requests} req · ${usage.local_saved_requests} local (0 tok)`;
+  return {
+    healthLine: c.dim(healthLine),
+    usageLine: c.dim(usageLine),
+    health,
+    usage,
+  };
 }
 
 export interface RunGeminiStatusOptions {
@@ -96,11 +150,14 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
   const { globalOpts, interactive, c } = opts;
   const stats = db.getAiArchiveStats();
 
+  const { healthLine, usageLine, health, usage } = formatHealthAndUsageLines(c);
+
   if (opts.cached) {
     const cached = getCachedGeminiStatus({
       configPath: globalOpts.configPath,
       ignoreConfig: globalOpts.ignoreConfig,
     });
+    const modeLabel = cached.modelMode === 'auto' ? 'Auto' : 'Manual';
     const payload = {
       ok: true,
       cached: true,
@@ -108,6 +165,7 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
       connected: cached.state === 'connected',
       state: cached.state,
       provider: 'gemini' as const,
+      mode: cached.modelMode,
       model: cached.modelId,
       display_name: cached.displayName,
       api_key_masked: cached.maskedKey,
@@ -117,6 +175,8 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
       last_connected_at: cached.lastConnectedAt,
       available_model_count: cached.availableModelCount,
       error: cached.lastError,
+      health,
+      usage_today: usage,
       archive: stats,
     };
     if (globalOpts.json) {
@@ -140,7 +200,7 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
       writeLog(
         globalOpts,
         'info',
-        `${c.green('● Gemini Connected & Live')} ${c.dim('(cached)')} | Model: ${c.bold(cached.modelId)} | Key: ${cached.maskedKey} [${cached.keySource}]${
+        `${c.green('● Gemini Connected & Live')} ${c.dim('(cached)')} | Mode: ${c.bold(modeLabel)} | Active: ${c.bold(cached.modelId)} | Key: ${cached.maskedKey} [${cached.keySource}]${
           cached.lastLatencyMs !== null ? ` | Latency: ${cached.lastLatencyMs} ms` : ''
         }${cached.lastCheckedAt ? ` | Checked: ${cached.lastCheckedAt}` : ''}`
       );
@@ -148,15 +208,17 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
       writeLog(
         globalOpts,
         'error',
-        `${c.red('● Gemini Connection Error')} ${c.dim('(cached)')} | Model: ${c.bold(cached.modelId)} | Key: ${cached.maskedKey} — ${cached.lastError || 'Check your API key or network.'}`
+        `${c.red('● Gemini Connection Error')} ${c.dim('(cached)')} | Mode: ${modeLabel} | Model: ${c.bold(cached.modelId)} | Key: ${cached.maskedKey} — ${cached.lastError || 'Check your API key or network.'}`
       );
     } else {
       writeLog(
         globalOpts,
         'info',
-        `${c.cyan('● Gemini Key Saved')} (not yet tested) | Model: ${c.bold(cached.modelId)} | Key: ${cached.maskedKey} [${cached.keySource}] — run ${c.cyan('mirrorgram ai status')} to test live.`
+        `${c.cyan('● Gemini Key Saved')} (not yet tested) | Mode: ${modeLabel} | Model: ${c.bold(cached.modelId)} | Key: ${cached.maskedKey} [${cached.keySource}] — run ${c.cyan('mirrorgram ai status')} to test live.`
       );
     }
+    writeLog(globalOpts, 'info', healthLine);
+    writeLog(globalOpts, 'info', usageLine);
     writeLog(
       globalOpts,
       'info',
@@ -263,6 +325,7 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
       connected: live.connected,
       state: live.connected ? 'connected' : 'error',
       provider: 'gemini',
+      mode: resolved.modelMode,
       model: live.modelId,
       display_name: cachedMeta.displayName || live.modelId,
       api_key_masked: maskedKey,
@@ -272,11 +335,14 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
       available_model_count: cachedMeta.availableModelCount,
       error_code: live.errorCode ?? null,
       error: live.errorMessage ?? null,
+      health,
+      usage_today: usage,
       archive: stats,
     });
     return;
   }
 
+  const modeLabel = resolved.modelMode === 'auto' ? 'Auto' : 'Manual';
   if (live.connected) {
     const modelLabel =
       cachedMeta.displayName && cachedMeta.displayName !== live.modelId
@@ -284,9 +350,10 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
         : live.modelId;
     process.stdout.write(
       [
-        `${c.green('●')} ${c.bold(c.green('Gemini Connected & Live'))}`,
+        `${c.green('●')} ${c.bold(c.green(`Gemini Connected & Live (${modeLabel} Mode)`))}`,
         `  Key:     ${maskedKey} ${c.dim(`[${resolved.sources.apiKey}]`)}`,
-        `  Model:   ${modelLabel}`,
+        `  Mode:    ${modeLabel}`,
+        `  Active:  ${modelLabel}`,
         `  Latency: ${live.latencyMs !== null ? `${live.latencyMs} ms` : 'n/a'}`,
         `  Checked: ${live.checkedAt}`,
         '',
@@ -297,6 +364,7 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
       [
         `${c.red('●')} ${c.bold(c.red('Gemini Connection Error'))}`,
         `  Key:    ${maskedKey} ${c.dim(`[${resolved.sources.apiKey}]`)}`,
+        `  Mode:   ${modeLabel}`,
         `  Model:  ${live.modelId}`,
         `  Reason: ${live.errorMessage || 'Unable to connect to Gemini API.'}`,
         `  Fix:    Run ${c.cyan('mirrorgram ai setup')} to replace the key or ${c.cyan('mirrorgram ai model')} to switch models.`,
@@ -305,6 +373,8 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
     );
   }
 
+  writeLog(globalOpts, 'info', healthLine);
+  writeLog(globalOpts, 'info', usageLine);
   writeLog(
     globalOpts,
     'info',

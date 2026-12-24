@@ -166,19 +166,23 @@ mirrorgram away -m "{Hi|Hello} {first_name}, OOO right now — back soon!" --coo
 ### Optional Gemini AI Workflows, Stdio MCP & Group Preflight (`ai`, `watch`, `mcp`, `launch`)
 
 Everything AI-related in MirrorGram is strictly optional and powered by a single **Google Gemini API key** (from `tele_manager.db`, `mirrorgram.conf`, or `GEMINI_API_KEY`). Non-AI commands work completely unchanged when no key is saved:
-- **Live model selection (no manual typing):** `mirrorgram ai setup` and `mirrorgram ai model` fetch the live list of `generateContent` models available to your key (sent securely via `x-goog-api-key` header), let you pick with arrow keys, and run a live connectivity check showing latency and a green `● Connected & Live` indicator.
-- **Privacy overview:** Google AI Studio free-tier prompts outside the EU/UK/EEA may be used by Google to improve its products under Google's API terms. Keys stored via `mirrorgram ai setup` are encrypted at rest (`enc:v1:` when vault is active, `mgenc:v1:` otherwise) and redacted (`AIza...`) from logs and JSON output.
+- **Live model selection & Auto failover:** `mirrorgram ai setup` defaults to **★ Auto mode**, caching the text-only `generateContent` model list for 12 hours, probing ranked free-tier models until the first live responder, and automatically failing over on timeouts, `429` rate limits, `5xx` outages, or `404` deprecations with smart SQLite cooldown tracking. Manual pinning (`mirrorgram ai model --set <id>`) remains fully supported.
+- **Built-in token saver:** Greetings, credential handoffs, and simple read-only one-liners (`list channels`, `unread`, `ai status`, `show logs`, `verify db`) run locally with **0 tokens**. Requests use minimal thinking mode safely (never sending `thinkingBudget` or sampling params to Gemini 4 models), compact prompts/tool payloads, a 4-turn history window, and record daily token usage visible in `mirrorgram ai status`.
+- **Privacy overview:** Google AI Studio free-tier prompts outside the EU/UK/EEA may be used by Google to improve its products under Google's API terms. Keys stored via `mirrorgram ai setup` are encrypted at rest (`enc:v1:` when vault is active, `mgenc:v1:` otherwise) and redacted (`AIza...` and `AQ....`) from logs, failover notes, and JSON output.
 
 ```bash
-# 1. Connect your Gemini API key with the interactive live model picker
+# 1. Connect your Gemini API key (defaults to Auto mode + live failover)
 mirrorgram ai setup
 
 # Or script setup non-interactively
 mirrorgram ai setup --api-key "AIza..." --model gemini-2.5-flash
 
-# 2. Switch live models anytime (reuses your saved key) or check connection health
+# 2. Switch modes/models, refresh cache, or reset cooldown health (reuses saved key)
 mirrorgram ai model
+mirrorgram ai model --auto
 mirrorgram ai model --list --json
+mirrorgram ai model --refresh
+mirrorgram ai model --reset-health
 mirrorgram ai model --set gemini-2.5-flash
 mirrorgram ai status
 mirrorgram ai status --cached

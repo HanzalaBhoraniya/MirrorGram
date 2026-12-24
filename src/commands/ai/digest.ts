@@ -144,6 +144,7 @@ export async function summarizeMessagesMapReduce(params: {
     const res = await callAiChat({
       config: params.config,
       fetchImpl: params.fetchImpl,
+      taskType: 'digest',
       temperature: 0.2,
       maxTokens: 1200,
       messages: [
@@ -173,6 +174,7 @@ export async function summarizeMessagesMapReduce(params: {
     const res = await callAiChat({
       config: params.config,
       fetchImpl: params.fetchImpl,
+      taskType: 'digest',
       temperature: 0.2,
       maxTokens: 700,
       messages: [
@@ -193,6 +195,7 @@ export async function summarizeMessagesMapReduce(params: {
   const finalRes = await callAiChat({
     config: params.config,
     fetchImpl: params.fetchImpl,
+    taskType: 'digest',
     temperature: 0.2,
     maxTokens: 1400,
     messages: [

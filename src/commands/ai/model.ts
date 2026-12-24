@@ -1,12 +1,18 @@
 import * as p from '@clack/prompts';
 import type { Command } from 'commander';
 import {
+  cacheTextModels,
+  formatCooldownBadge,
   formatTokenLimit,
+  getCachedOrFetchTextModels,
   isTextGenerationModel,
   listGeminiModelsWithMeta,
   maskSecret,
+  rankModelsForAuto,
   resolveAiConfig,
   saveGeminiVerificationStatus,
+  setActiveAutoModel,
+  setAiModelMode,
   verifyGeminiConnection,
   type FetchLike,
   type GeminiModelInfo,
@@ -27,16 +33,24 @@ import {
 import { withSpinner } from '../../core/progress.ts';
 import { printConnectedCard } from './status.ts';
 
+export const AUTO_MODEL_OPTION_VALUE = '__auto__';
+
 interface AiModelCmdOptions {
   list?: boolean;
   all?: boolean;
   set?: string;
+  auto?: boolean;
+  refresh?: boolean;
+  resetHealth?: boolean;
 }
 
 export interface RunChangeGeminiModelOptions {
   list?: boolean;
   all?: boolean;
   set?: string;
+  auto?: boolean;
+  refresh?: boolean;
+  resetHealth?: boolean;
   globalOpts: GlobalCliOptions;
   interactive: boolean;
   c: Colorizer;
@@ -45,19 +59,40 @@ export interface RunChangeGeminiModelOptions {
 
 export function buildModelSelectOptions(
   models: GeminiModelInfo[],
-  currentModelId: string
+  currentModelId: string,
+  options: { includeAuto?: boolean; isAutoActive?: boolean } = {}
 ): Array<{ value: string; label: string; hint: string }> {
-  return models.map((m) => {
-    const isCurrent = m.id === currentModelId;
+  const healthMap = new Map(
+    db.listAiModelHealth().map((h) => [h.model_id, h])
+  );
+  const items: Array<{ value: string; label: string; hint: string }> = [];
+  if (options.includeAuto) {
+    items.push({
+      value: AUTO_MODEL_OPTION_VALUE,
+      label: options.isAutoActive
+        ? '★ Auto (Recommended — auto-select & failover) (active)'
+        : '★ Auto (Recommended — auto-select & failover)',
+      hint: options.isAutoActive
+        ? `active · fastest free model + failover`
+        : 'fastest free model + automatic failover',
+    });
+  }
+  for (const m of models) {
+    const isCurrent = !options.isAutoActive && m.id === currentModelId;
     const baseLabel =
       m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id;
+    const badge = formatCooldownBadge(healthMap.get(m.id));
     const contextHint = formatTokenLimit(m.inputTokenLimit);
-    return {
+    const labelParts = [baseLabel];
+    if (isCurrent) labelParts.push('(current)');
+    if (badge) labelParts.push(badge);
+    items.push({
       value: m.id,
-      label: isCurrent ? `${baseLabel} (current)` : baseLabel,
+      label: labelParts.join(' '),
       hint: isCurrent ? `active · ${contextHint}` : contextHint,
-    };
-  });
+    });
+  }
+  return items;
 }
 
 export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): Promise<void> {
@@ -78,6 +113,21 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
     return;
   }
 
+  if (opts.resetHealth) {
+    if (globalOpts.dryRun) {
+      if (globalOpts.json) emitJson({ ok: true, dry_run: true, action: 'reset_health' });
+      else writeLog(globalOpts, 'info', '[dry-run] Would clear all Gemini model cooldown/health records.');
+      return;
+    }
+    const cleared = db.resetAiModelHealth();
+    if (globalOpts.json) {
+      emitJson({ ok: true, reset_health: true, cleared });
+      return;
+    }
+    writeLog(globalOpts, 'success', `Cleared ${cleared} model cooldown/health record(s).`);
+    if (!opts.auto && !opts.list && !opts.set && !opts.refresh) return;
+  }
+
   const maskedKey = maskSecret(resolved.chat.apiKey);
   const includeAll = Boolean(opts.list && opts.all);
 
@@ -86,20 +136,39 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
   let textModelCount = 0;
   let hiddenCount = 0;
   try {
-    const meta = await withSpinner(
-      'Connecting to Gemini & fetching available models...',
-      () =>
-        listGeminiModelsWithMeta(resolved.chat.apiKey, {
-          fetchImpl: opts.fetchImpl,
-          baseUrl: resolved.chat.baseUrl,
-          includeAll,
-        }),
-      { json: globalOpts.json, color: globalOpts.color }
-    );
-    models = meta.models;
-    allModels = meta.allModels;
-    hiddenCount = meta.hiddenCount;
-    textModelCount = meta.totalGenerateContent - meta.hiddenCount;
+    if (opts.refresh || includeAll || opts.set) {
+      const meta = await withSpinner(
+        'Connecting to Gemini & fetching available models...',
+        () =>
+          listGeminiModelsWithMeta(resolved.chat.apiKey, {
+            fetchImpl: opts.fetchImpl,
+            baseUrl: resolved.chat.baseUrl,
+            includeAll,
+          }),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
+      models = meta.models;
+      allModels = meta.allModels;
+      hiddenCount = meta.hiddenCount;
+      textModelCount = meta.totalGenerateContent - meta.hiddenCount;
+      if (!includeAll) {
+        cacheTextModels(models);
+      } else {
+        cacheTextModels(allModels.filter(isTextGenerationModel));
+      }
+    } else {
+      models = await withSpinner(
+        'Loading available Gemini text models...',
+        () =>
+          getCachedOrFetchTextModels(resolved.chat.apiKey, {
+            fetchImpl: opts.fetchImpl,
+            baseUrl: resolved.chat.baseUrl,
+          }),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
+      allModels = models;
+      textModelCount = models.length;
+    }
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     if (globalOpts.json) {
@@ -120,6 +189,95 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
       'No Gemini models supporting generateContent were returned for this API key.',
       1
     );
+  }
+
+  const activateAutoMode = async () => {
+    const ranked = rankModelsForAuto(models, 'routing');
+    if (ranked.length === 0) {
+      throw new CliExitError('No healthy text Gemini models found for Auto mode.', 1);
+    }
+    if (globalOpts.dryRun) {
+      const payload = {
+        ok: true,
+        dry_run: true,
+        mode: 'auto',
+        provider: 'gemini',
+        candidate_model: ranked[0].id,
+        fallback_pool_size: ranked.length,
+      };
+      if (globalOpts.json) emitJson(payload);
+      else writeLog(globalOpts, 'info', `[dry-run] Would enable Auto mode (first candidate: ${ranked[0].id}).`);
+      return;
+    }
+
+    let winner: GeminiModelInfo | null = null;
+    let verification = null;
+    for (let i = 0; i < Math.min(ranked.length, 4); i++) {
+      const candidate = ranked[i];
+      const v = await withSpinner(
+        i === 0
+          ? `Testing fastest candidate ${candidate.id}...`
+          : `Auto: trying next candidate ${candidate.id}...`,
+        () =>
+          verifyGeminiConnection(resolved.chat.apiKey, candidate.id, {
+            fetchImpl: opts.fetchImpl,
+            baseUrl: resolved.chat.baseUrl,
+            displayName: candidate.displayName,
+            availableModelCount: models.length,
+            isAutoMode: true,
+          }),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
+      if (v.connected) {
+        winner = candidate;
+        verification = v;
+        break;
+      }
+    }
+
+    if (!winner || !verification) {
+      throw new CliExitError('● Connection Failed — None of the top Gemini Auto candidates responded.', 1);
+    }
+
+    db.setAiSetting('ai.provider', 'gemini');
+    setAiModelMode('auto');
+    setActiveAutoModel(winner.id);
+    db.setAiSetting('ai.model', winner.id);
+    saveGeminiVerificationStatus(verification, {
+      displayName: winner.displayName,
+      availableModelCount: models.length,
+    });
+
+    if (globalOpts.json) {
+      emitJson({
+        ok: true,
+        connected: true,
+        mode: 'auto',
+        provider: 'gemini',
+        api_key_masked: maskedKey,
+        model: winner.id,
+        display_name: winner.displayName,
+        latency_ms: verification.latencyMs,
+        fallback_pool_size: models.length,
+      });
+      return;
+    }
+
+    printConnectedCard({
+      status: verification,
+      maskedKey,
+      displayName: winner.displayName,
+      availableModelCount: models.length,
+      mode: 'auto',
+      c,
+      interactive,
+      showTip: false,
+    });
+  };
+
+  if (opts.auto) {
+    await activateAutoMode();
+    return;
   }
 
   if (opts.list) {
@@ -210,13 +368,23 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
     }
 
     const pickedId = await p.select({
-      message: 'Select active Gemini text model:',
-      initialValue: models.some((m) => m.id === resolved.chat.model)
-        ? resolved.chat.model
-        : models[0].id,
-      options: buildModelSelectOptions(models, resolved.chat.model),
+      message: 'Select active Gemini mode or text model:',
+      initialValue:
+        resolved.modelMode === 'auto'
+          ? AUTO_MODEL_OPTION_VALUE
+          : models.some((m) => m.id === resolved.chat.model)
+            ? resolved.chat.model
+            : AUTO_MODEL_OPTION_VALUE,
+      options: buildModelSelectOptions(models, resolved.chat.model, {
+        includeAuto: true,
+        isAutoActive: resolved.modelMode === 'auto',
+      }),
     });
     if (p.isCancel(pickedId)) throw new CliCancelledError('Model selection cancelled.');
+    if (String(pickedId) === AUTO_MODEL_OPTION_VALUE) {
+      await activateAutoMode();
+      return;
+    }
     selectedModel = models.find((m) => m.id === String(pickedId));
   }
 
@@ -284,6 +452,7 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
   }
 
   db.setAiSetting('ai.provider', 'gemini');
+  setAiModelMode('manual');
   db.setAiSetting('ai.model', selectedModel.id);
   saveGeminiVerificationStatus(verification, {
     displayName: selectedModel.displayName,
@@ -320,10 +489,13 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
 export function registerAiModelCommand(aiCmd: Command): void {
   aiCmd
     .command('model')
-    .description('Switch or list live Gemini models using your saved API key (no re-entry needed)')
-    .option('--list', 'List live general-purpose text Gemini models available to your API key')
+    .description('Switch or list live Gemini models, enable Auto mode, or reset cooldown health')
+    .option('--auto', 'Enable Auto mode (fastest healthy free model + automatic failover)')
+    .option('--list', 'List general-purpose text Gemini models available to your API key')
     .option('--all', 'With --list, include specialized/non-text generateContent models for debugging')
-    .option('--set <model_id>', 'Validate and switch directly to the given Gemini model ID')
+    .option('--refresh', 'Force re-fetch the live model list from Gemini (bypass 12h cache)')
+    .option('--reset-health', 'Clear stored model cooldown and failure history')
+    .option('--set <model_id>', 'Validate and pin directly to the given Gemini model ID (manual mode)')
     .action(async (cmdOpts: AiModelCmdOptions, command: Command) => {
       const globalOpts = resolveGlobalOptions(command);
       const c = createColorizer(globalOpts.color);
@@ -331,8 +503,11 @@ export function registerAiModelCommand(aiCmd: Command): void {
 
       await initializeCoreStorage();
       await runChangeGeminiModel({
+        auto: Boolean(cmdOpts.auto),
         list: Boolean(cmdOpts.list),
         all: Boolean(cmdOpts.all),
+        refresh: Boolean(cmdOpts.refresh),
+        resetHealth: Boolean(cmdOpts.resetHealth),
         set: cmdOpts.set,
         globalOpts,
         interactive,

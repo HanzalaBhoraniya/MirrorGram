@@ -1,10 +1,14 @@
 import * as p from '@clack/prompts';
 import type { Command } from 'commander';
 import {
+  cacheTextModels,
   listGeminiModelsWithMeta,
   maskSecret,
+  rankModelsForAuto,
   resolveAiConfig,
   saveGeminiVerificationStatus,
+  setActiveAutoModel,
+  setAiModelMode,
   verifyGeminiConnection,
   type GeminiModelInfo,
 } from '../../core/ai_client.ts';
@@ -21,7 +25,11 @@ import {
   type GlobalCliOptions,
 } from '../../core/output.ts';
 import { withSpinner } from '../../core/progress.ts';
-import { buildModelSelectOptions, runChangeGeminiModel } from './model.ts';
+import {
+  AUTO_MODEL_OPTION_VALUE,
+  buildModelSelectOptions,
+  runChangeGeminiModel,
+} from './model.ts';
 import { printConnectedCard, runGeminiStatusCheck } from './status.ts';
 
 interface AiSetupCmdOptions {
@@ -95,21 +103,101 @@ async function runInteractiveNewKeyWizard(
       continue;
     }
 
-    // Inner loop lets the user pick a different model without re-pasting the key
-    while (true) {
-      const initialModel = models.some((m) => m.id === currentModelId)
-        ? currentModelId
-        : models[0].id;
+    // Cache filtered text models for 12h so Auto mode avoids repeated models.list calls
+    cacheTextModels(models);
 
+    // Inner loop lets the user pick Auto or a pinned model without re-pasting the key
+    while (true) {
       const selectedId = await p.select({
         message:
           hiddenCount > 0
-            ? `Select a Gemini text model (${models.length} shown · ${hiddenCount} specialized hidden):`
-            : 'Select a Gemini text model to activate:',
-        initialValue: initialModel,
-        options: buildModelSelectOptions(models, currentModelId),
+            ? `Select Gemini mode or text model (${models.length} shown · ${hiddenCount} specialized hidden):`
+            : 'Select Gemini mode or text model to activate:',
+        initialValue: AUTO_MODEL_OPTION_VALUE,
+        options: buildModelSelectOptions(models, currentModelId, {
+          includeAuto: true,
+          isAutoActive: false,
+        }),
       });
       if (p.isCancel(selectedId)) throw new CliCancelledError('Gemini setup cancelled.');
+
+      if (String(selectedId) === AUTO_MODEL_OPTION_VALUE) {
+        const ranked = rankModelsForAuto(models, 'routing');
+        let winner: GeminiModelInfo | null = null;
+        let verification = null;
+        const maxProbes = Math.min(ranked.length, 4);
+        for (let i = 0; i < maxProbes; i++) {
+          const candidate = ranked[i];
+          const v = await withSpinner(
+            i === 0
+              ? `Testing fastest candidate ${candidate.id}...`
+              : `Auto: ${ranked[i - 1].id} unavailable → trying ${candidate.id}...`,
+            () =>
+              verifyGeminiConnection(apiKey, candidate.id, {
+                displayName: candidate.displayName,
+                availableModelCount: models.length,
+                isAutoMode: true,
+              }),
+            { json: globalOpts.json, color: globalOpts.color }
+          );
+          if (v.connected) {
+            winner = candidate;
+            verification = v;
+            break;
+          }
+        }
+
+        if (!winner || !verification) {
+          p.log.error(
+            `${c.red('●')} ${c.bold(c.red('Connection Failed'))} — None of the top Auto candidates responded.`
+          );
+          const nextAction = await p.select({
+            message: 'How would you like to proceed?',
+            options: [
+              { value: 'pick_model', label: 'Pick a specific model manually', hint: 'Keep this API key' },
+              { value: 'retry_key', label: 'Paste a different Gemini API key' },
+              { value: 'cancel', label: 'Cancel setup' },
+            ],
+          });
+          if (p.isCancel(nextAction) || nextAction === 'cancel') {
+            throw new CliCancelledError('Gemini setup cancelled.');
+          }
+          if (nextAction === 'pick_model') continue;
+          break;
+        }
+
+        if (globalOpts.dryRun) {
+          writeLog(
+            globalOpts,
+            'info',
+            `[dry-run] Verified Auto winner ${winner.id} (${verification.latencyMs ?? 0} ms) for ${maskedKey}; skipping database write.`
+          );
+          return;
+        }
+
+        db.setAiSetting('ai.provider', 'gemini');
+        db.setAiSetting('ai.api_key', apiKey, { secret: true });
+        setAiModelMode('auto');
+        setActiveAutoModel(winner.id);
+        db.setAiSetting('ai.model', winner.id);
+        saveGeminiVerificationStatus(verification, {
+          displayName: winner.displayName,
+          availableModelCount: models.length,
+        });
+
+        printConnectedCard({
+          status: verification,
+          maskedKey,
+          displayName: winner.displayName,
+          availableModelCount: models.length,
+          mode: 'auto',
+          c,
+          interactive: true,
+          showTip: true,
+        });
+        return;
+      }
+
       const selectedModel = models.find((m) => m.id === String(selectedId)) || models[0];
 
       const verification = await withSpinner(
@@ -118,6 +206,7 @@ async function runInteractiveNewKeyWizard(
           verifyGeminiConnection(apiKey, selectedModel.id, {
             displayName: selectedModel.displayName,
             availableModelCount: models.length,
+            isAutoMode: false,
           }),
         { json: globalOpts.json, color: globalOpts.color }
       );
@@ -154,6 +243,7 @@ async function runInteractiveNewKeyWizard(
 
       db.setAiSetting('ai.provider', 'gemini');
       db.setAiSetting('ai.api_key', apiKey, { secret: true });
+      setAiModelMode('manual');
       db.setAiSetting('ai.model', selectedModel.id);
       saveGeminiVerificationStatus(verification, {
         displayName: selectedModel.displayName,
@@ -165,6 +255,7 @@ async function runInteractiveNewKeyWizard(
         maskedKey,
         displayName: selectedModel.displayName,
         availableModelCount: models.length,
+        mode: 'manual',
         c,
         interactive: true,
         showTip: true,
@@ -243,6 +334,7 @@ export function registerAiSetupCommand(aiCmd: Command): void {
           const action = await p.select({
             message: 'A Gemini API key is already saved. What would you like to do?',
             options: [
+              { value: 'auto_mode', label: 'Enable Auto mode (Recommended)', hint: 'fastest free model + automatic failover' },
               { value: 'change_model', label: 'Change active model', hint: `keeps saved key (current: ${currentModel})` },
               { value: 'replace_key', label: 'Replace Gemini API key', hint: 'connect & pick a live model' },
               { value: 'test', label: 'Test live connection', hint: 'check active model & latency' },
@@ -251,6 +343,10 @@ export function registerAiSetupCommand(aiCmd: Command): void {
           });
           if (p.isCancel(action)) throw new CliCancelledError('Gemini setup cancelled.');
 
+          if (action === 'auto_mode') {
+            await runChangeGeminiModel({ auto: true, globalOpts, interactive, c });
+            return;
+          }
           if (action === 'change_model') {
             await runChangeGeminiModel({ globalOpts, interactive, c });
             return;
@@ -306,7 +402,12 @@ export function registerAiSetupCommand(aiCmd: Command): void {
 
       db.setAiSetting('ai.provider', 'gemini');
       if (apiKeyFlag) db.setAiSetting('ai.api_key', apiKeyFlag, { secret: true });
-      if (modelFlag) db.setAiSetting('ai.model', modelFlag);
+      if (modelFlag) {
+        setAiModelMode('manual');
+        db.setAiSetting('ai.model', modelFlag);
+      } else {
+        setAiModelMode('auto');
+      }
 
       const saved = resolveAiConfig({
         configPath: globalOpts.configPath,
