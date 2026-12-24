@@ -11,7 +11,11 @@ import {
   createCliProgram,
   normalizeRootUpdateAlias,
 } from '../src/cli.ts';
-import { executeValidatedPlanSteps } from '../src/commands/agent/do.ts';
+import {
+  buildAiFailureRecoveryOptions,
+  executeValidatedPlanSteps,
+  runAgentSessionWithRecovery,
+} from '../src/commands/agent/do.ts';
 import {
   ACTION_REGISTRY,
   getActionByName,
@@ -24,6 +28,7 @@ import {
 import {
   buildStage1SystemPrompt,
   buildStage2SystemPrompt,
+  detectDeterministicHandoff,
   parseStage1RouteOutput,
   validateStage2Decision,
 } from '../src/core/agent_router.ts';
@@ -460,3 +465,97 @@ test('Graceful no-key fallback and secret redaction during sanitized error recov
   assert.equal(recovery.sanitizedError.code, 'ENOSPC');
   assert.ok(!promptSeen.includes(secretKey));
 });
+
+test('Deterministic credential handoff skips Gemini completely and avoids false positives on normal queries', async () => {
+  assert.equal(
+    detectDeterministicHandoff('can you help me login the account.')?.command,
+    'mirrorgram auth login'
+  );
+  assert.equal(
+    detectDeterministicHandoff('please add a new telegram account')?.command,
+    'mirrorgram auth login'
+  );
+  assert.equal(
+    detectDeterministicHandoff('change my api key')?.command,
+    'mirrorgram ai setup'
+  );
+  assert.equal(
+    detectDeterministicHandoff('lock the vault password')?.command,
+    'mirrorgram auth vault --status'
+  );
+  assert.equal(
+    detectDeterministicHandoff('log out of my account')?.command,
+    'mirrorgram auth logout'
+  );
+  // Non-credential requests should NOT trigger deterministic handoff
+  assert.equal(detectDeterministicHandoff('download videos from my channel'), null);
+  assert.equal(detectDeterministicHandoff('search messages about login'), null);
+
+  let stage1Called = false;
+  let stage2Called = false;
+  const res = await runTwoStageAgentLoop({
+    userRequest: 'can you help me login the account.',
+    config: makeFakeAiConfig(),
+    callAiStage1: async () => {
+      stage1Called = true;
+      throw new Error('Stage 1 must not be called for deterministic credential handoff');
+    },
+    callAiStage2: async () => {
+      stage2Called = true;
+      throw new Error('Stage 2 must not be called for deterministic credential handoff');
+    },
+    runReadTool: async () => ({}),
+    askUser: async () => null,
+    confirmPlan: async () => false,
+  });
+  assert.equal(res.status, 'handoff');
+  assert.equal(res.handoff?.command, 'mirrorgram auth login');
+  assert.equal(stage1Called, false);
+  assert.equal(stage2Called, false);
+});
+
+test('AI Assistant recovery flow stays inside session on transient failure and supports retry, switch model, and manual redirect', async () => {
+  const options = buildAiFailureRecoveryOptions();
+  assert.deepEqual(
+    options.map((o) => o.label),
+    ['Retry request', 'Switch Gemini model', 'Browse Commands (Manual)', 'Exit Assistant']
+  );
+
+  // Switch model -> Retry -> Succeed stays inside session
+  let turnCount = 0;
+  let modelSwitched = false;
+  const choices: Array<'retry' | 'switch_model' | 'manual' | 'exit'> = ['switch_model'];
+  const outcome1 = await runAgentSessionWithRecovery({
+    initialRequest: 'list my channels',
+    continuousMode: false,
+    interactive: true,
+    runTurn: async () => {
+      turnCount++;
+      if (turnCount === 1) return { status: 'error', reason: 'Empty response on gemini-4-helium' };
+      return { status: 'ok' };
+    },
+    pickRecovery: async () => choices.shift() || 'exit',
+    switchModel: async () => {
+      modelSwitched = true;
+    },
+  });
+  assert.equal(outcome1, 'done');
+  assert.equal(turnCount, 2);
+  assert.equal(modelSwitched, true);
+
+  // Selecting manual sets redirect flag and returns 'manual'
+  let redirected = false;
+  const outcome2 = await runAgentSessionWithRecovery({
+    initialRequest: 'list my channels',
+    continuousMode: true,
+    interactive: true,
+    runTurn: async () => ({ status: 'error', reason: 'Temporary 429' }),
+    pickRecovery: async () => 'manual',
+    onManualRedirect: () => {
+      redirected = true;
+    },
+  });
+  assert.equal(outcome2, 'manual');
+  assert.equal(redirected, true);
+});
+

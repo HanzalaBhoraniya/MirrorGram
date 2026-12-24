@@ -41,6 +41,7 @@ import {
   writeLog,
   type GlobalCliOptions,
 } from '../../core/output.ts';
+import { createByteProgress, withSpinner } from '../../core/progress.ts';
 import {
   parseChannelInput,
   resolveChannelTarget,
@@ -449,13 +450,16 @@ export async function runDownloadWithOptions(
 
   try {
     const targetLocator = sourceRecord ? String(sourceRecord.channel_id) : externalSourceLocator!;
-    writeLog(globalOpts, 'info', `Connecting to "${sourceRecord?.title || targetLocator}"...`);
-
-    const reader = await findWorkingAccountForChannel(targetLocator, {
-      requireCanPost: false,
-      pool,
-      persist: false,
-    });
+    const reader = await withSpinner(
+      `Connecting to "${sourceRecord?.title || targetLocator}"...`,
+      () =>
+        findWorkingAccountForChannel(targetLocator, {
+          requireCanPost: false,
+          pool,
+          persist: false,
+        }),
+      { json: globalOpts.json, color: globalOpts.color }
+    );
     const resolvedChannel = sourceRecord || reader.channel;
     const channelId = Number(resolvedChannel.channel_id);
 
@@ -467,32 +471,43 @@ export async function runDownloadWithOptions(
     // Interactive --pick mode: scan videos, select Start/End videos, choose folder & run pre-flight check
     let scannedPreflightItems: PreflightItem[] | null = null;
     if (cmdOpts.pick) {
-      const spin = p.spinner();
-      spin.start(`Scanning videos in "${resolvedChannel.title}"...`);
       const allScanned: Array<{ msg: Api.Message; item: PreflightItem }> = [];
-      for await (const msg of reader.client.iterMessages(reader.peer, {
-        reverse: true,
-        limit: 500,
-      })) {
-        if (abortController.signal.aborted) break;
-        if (!(msg instanceof Api.Message)) continue;
-        const meta = extractFilterableFromTelegramMessage(msg);
-        const durationSec = meta.type === 'video' ? extractVideoDurationSec(msg) : null;
-        allScanned.push({
-          msg,
-          item: {
-            id: msg.id,
-            type: meta.type,
-            sizeBytes: meta.sizeBytes,
-            dateEpochSec: meta.dateEpochSec,
-            filename: meta.filename,
-            caption: meta.caption,
-            durationSec,
-          },
-        });
-      }
+      let videoCount = 0;
+      await withSpinner(
+        `Scanning videos in "${resolvedChannel.title}"...`,
+        async (update) => {
+          for await (const msg of reader.client.iterMessages(reader.peer, {
+            reverse: true,
+            limit: 500,
+          })) {
+            if (abortController.signal.aborted) break;
+            if (!(msg instanceof Api.Message)) continue;
+            const meta = extractFilterableFromTelegramMessage(msg);
+            const durationSec = meta.type === 'video' ? extractVideoDurationSec(msg) : null;
+            if (meta.type === 'video') videoCount++;
+            allScanned.push({
+              msg,
+              item: {
+                id: msg.id,
+                type: meta.type,
+                sizeBytes: meta.sizeBytes,
+                dateEpochSec: meta.dateEpochSec,
+                filename: meta.filename,
+                caption: meta.caption,
+                durationSec,
+              },
+            });
+            if (allScanned.length % 20 === 0) {
+              update(
+                `Scanning "${resolvedChannel.title}" (${allScanned.length} msgs, ${videoCount} video(s))...`
+              );
+            }
+          }
+          update(`Found ${videoCount} video(s) across ${allScanned.length} message(s)`);
+        },
+        { json: globalOpts.json, color: globalOpts.color }
+      );
       const videoEntries = allScanned.filter((entry) => entry.item.type === 'video');
-      spin.stop(`Found ${videoEntries.length} video(s) across ${allScanned.length} scanned message(s).`);
 
       if (videoEntries.length === 0) {
         throw new CliExitError(`No video messages found in "${resolvedChannel.title}".`);
@@ -629,25 +644,39 @@ export async function runDownloadWithOptions(
       matchedMessages.push({ msg, meta, destPath: resolvedPath });
     };
 
-    if (range && range.start === range.end) {
-      const single = await reader.client.getMessages(reader.peer, { ids: [range.start] });
-      const msg = single[0];
-      if (msg instanceof Api.Message) {
-        considerMessage(msg);
-      }
-    } else {
-      const offsetId = range ? Math.max(0, range.start - 1) : 0;
-      for await (const msg of reader.client.iterMessages(reader.peer, {
-        offsetId,
-        reverse: true,
-      })) {
-        if (abortController.signal.aborted) break;
-        if (!(msg instanceof Api.Message)) continue;
-        if (range && msg.id < range.start) continue;
-        if (range && msg.id > range.end) break;
-        considerMessage(msg);
-      }
-    }
+    await withSpinner(
+      `Scanning messages in "${resolvedChannel.title}"...`,
+      async (update) => {
+        if (range && range.start === range.end) {
+          const single = await reader.client.getMessages(reader.peer, { ids: [range.start] });
+          const msg = single[0];
+          if (msg instanceof Api.Message) {
+            considerMessage(msg);
+          }
+          return;
+        }
+        let scannedCount = 0;
+        const offsetId = range ? Math.max(0, range.start - 1) : 0;
+        for await (const msg of reader.client.iterMessages(reader.peer, {
+          offsetId,
+          reverse: true,
+        })) {
+          if (abortController.signal.aborted) break;
+          if (!(msg instanceof Api.Message)) continue;
+          if (range && msg.id < range.start) continue;
+          if (range && msg.id > range.end) break;
+          scannedCount++;
+          considerMessage(msg);
+          if (scannedCount % 25 === 0) {
+            update(
+              `Scanning "${resolvedChannel.title}" (${scannedCount} checked, ${matchedMessages.length} matched)...`
+            );
+          }
+        }
+        update(`Matched ${matchedMessages.length} file(s) from ${scannedCount} message(s)`);
+      },
+      { json: globalOpts.json, color: globalOpts.color, delayMs: 120 }
+    );
 
     const totalBytes = matchedMessages.reduce((acc, item) => acc + item.meta.sizeBytes, 0);
 
@@ -734,7 +763,6 @@ export async function runDownloadWithOptions(
       )}) with ${threads} worker(s) across ${participatingAccounts.length} account(s)...`
     );
 
-    const stderrIsTty = Boolean(process.stderr.isTTY);
     const downloadedFiles: Array<{
       id: number;
       type: string;
@@ -806,7 +834,14 @@ export async function runDownloadWithOptions(
           continue;
         }
 
-        let lastPipedPrint = 0;
+        const byteBar = !globalOpts.json
+          ? createByteProgress(
+              `[${idx + 1}/${matchedMessages.length}] ${baseLabel}`,
+              fileSizeBytes,
+              { json: globalOpts.json, color: globalOpts.color }
+            )
+          : null;
+
         const onProgress = (ev: SwarmProgressEvent) => {
           const speedMBs = (ev.speedBytesPerSec / (1024 * 1024)).toFixed(2);
           if (globalOpts.json) {
@@ -829,43 +864,28 @@ export async function runDownloadWithOptions(
             return;
           }
 
-          if (stderrIsTty) {
-            const line = `[${idx + 1}/${matchedMessages.length}] ${ev.percent
-              .toFixed(1)
-              .padStart(5)}% | ${speedMBs} MB/s | ${ev.activeWorkers}w/${ev.activeAccounts}a | ETA ${formatEta(
-              ev.etaSeconds
-            )} | ${baseLabel}`;
-            process.stderr.write(`\r\x1b[K${line}`);
-          } else {
-            const now = Date.now();
-            if (ev.percent >= 100 || now - lastPipedPrint >= 1500) {
-              lastPipedPrint = now;
-              process.stderr.write(
-                `${new Date().toISOString()} [${idx + 1}/${matchedMessages.length}] ${ev.percent.toFixed(
-                  1
-                )}% ${speedMBs} MB/s (${ev.activeWorkers}w/${ev.activeAccounts}a) ETA ${formatEta(
-                  ev.etaSeconds
-                )} ${baseLabel}\n`
-              );
-            }
-          }
+          byteBar?.update(ev.doneBytes, `${ev.activeWorkers}w/${ev.activeAccounts}a`);
         };
 
-        const result = await downloadFileSwarm({
-          totalBytes: fileSizeBytes,
-          destPath: item.destPath,
-          sources,
-          threads,
-          signal: abortController.signal,
-          onProgress,
-          onWarning: (msg) => {
-            if (stderrIsTty && !globalOpts.json) process.stderr.write('\n');
-            writeLog(globalOpts, 'warn', msg);
-          },
-        });
-
-        if (stderrIsTty && !globalOpts.json) {
-          process.stderr.write('\n');
+        let result;
+        try {
+          result = await downloadFileSwarm({
+            totalBytes: fileSizeBytes,
+            destPath: item.destPath,
+            sources,
+            threads,
+            signal: abortController.signal,
+            onProgress,
+            onWarning: (msg) => {
+              writeLog(globalOpts, 'warn', msg);
+            },
+          });
+          byteBar?.finish(
+            `[${idx + 1}/${matchedMessages.length}] ${baseLabel} (${formatBytes(result.totalBytes)})`
+          );
+        } catch (dlErr) {
+          byteBar?.fail(dlErr instanceof Error ? dlErr.message : String(dlErr));
+          throw dlErr;
         }
 
         archive.markCompleted({
@@ -886,7 +906,6 @@ export async function runDownloadWithOptions(
         });
       } catch (err) {
         if (abortController.signal.aborted) break;
-        if (stderrIsTty && !globalOpts.json) process.stderr.write('\n');
         const message = err instanceof Error ? err.message : String(err);
         failedFiles.push({ id: item.msg.id, error: message });
         writeLog(globalOpts, 'error', `Failed msg #${item.msg.id} (${baseLabel}): ${message}`);

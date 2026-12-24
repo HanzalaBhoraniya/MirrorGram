@@ -14,6 +14,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { createItemProgress } from '../../core/progress.ts';
 import {
   resolveChannelTarget,
   resolveOrPromptSavedChannel,
@@ -157,7 +158,17 @@ export function registerCatalogPdfCommand(catalogCmd: Command): void {
       process.on('SIGINT', onSigInt);
 
       let lastLogCount = jobManager.getState().logs.length;
+      let pdfBar: ReturnType<typeof createItemProgress> | null = null;
       const unsub = jobManager.subscribe((state) => {
+        if (!globalOpts.json && state.status === 'running' && state.overall_total && state.overall_total > 0) {
+          if (!pdfBar) {
+            pdfBar = createItemProgress('PDF catalog', state.overall_total, {
+              json: globalOpts.json,
+              color: globalOpts.color,
+            });
+          }
+          pdfBar.set(state.overall_done, state.phase);
+        }
         if (state.logs.length > lastLogCount) {
           for (const entry of state.logs.slice(lastLogCount)) {
             writeLog(globalOpts, entry.level, entry.message);
@@ -208,6 +219,7 @@ export function registerCatalogPdfCommand(catalogCmd: Command): void {
           );
         }
       } finally {
+        (pdfBar as ReturnType<typeof createItemProgress> | null)?.clear();
         unsub();
         process.off('SIGINT', onSigInt);
       }

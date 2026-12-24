@@ -1,4 +1,3 @@
-import * as p from '@clack/prompts';
 import type { Command } from 'commander';
 import { db, initializeCoreStorage } from '../../core/db.ts';
 import {
@@ -8,6 +7,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import { checkAllAccountsHealth } from '../../core/telegram.ts';
 import { normalizePhoneNumber } from '../../../server/paths.ts';
 
@@ -36,23 +36,13 @@ export function registerAuthStatusCommand(authCmd: Command): void {
       const skipNetwork = Boolean(cmdOpts.offline || globalOpts.dryRun);
 
       if (existing.length > 0 && !skipNetwork) {
-        if (!globalOpts.json && process.stdout.isTTY) {
-          const spinner = p.spinner();
-          spinner.start(
-            targetPhone
-              ? `Probing account ${targetPhone}...`
-              : `Probing ${existing.length} Telegram account(s) concurrently...`
-          );
-          await checkAllAccountsHealth(targetPhone);
-          spinner.stop('Account health check complete.');
-        } else {
-          writeLog(
-            globalOpts,
-            'info',
-            `Probing ${targetPhone ? '1' : existing.length} Telegram account(s)...`
-          );
-          await checkAllAccountsHealth(targetPhone);
-        }
+        await withSpinner(
+          targetPhone
+            ? `Probing account ${targetPhone}...`
+            : `Probing ${existing.length} Telegram account(s) concurrently...`,
+          () => checkAllAccountsHealth(targetPhone),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
       } else if (globalOpts.dryRun && existing.length > 0) {
         writeLog(
           globalOpts,

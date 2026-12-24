@@ -21,6 +21,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   formatTelegramScheduleError,
   parseFutureDateTime,
@@ -247,7 +248,11 @@ export function registerScheduleAddCommand(scheduleCmd: Command): void {
           interactive,
           'Select Telegram account to schedule messages from:'
         );
-        const { client } = await connectAccountClient(account);
+        const { client } = await withSpinner(
+          'Connecting to Telegram to schedule messages...',
+          () => connectAccountClient(account),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
         let scheduledCount = 0;
         let skippedCount = 0;
         let failedCount = 0;
@@ -369,7 +374,11 @@ export function registerScheduleAddCommand(scheduleCmd: Command): void {
         interactive,
         'Select Telegram account to schedule message from:'
       );
-      const { client } = await connectAccountClient(account);
+      const { client } = await withSpinner(
+        'Connecting to Telegram...',
+        () => connectAccountClient(account),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
       try {
         const resolved = await resolveTelegramChatPeer(client, targetRaw);
         let sentMsg: { id?: number } | null = null;

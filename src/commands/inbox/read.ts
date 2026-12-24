@@ -12,6 +12,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   normalizeDialogItem,
   resolveCliActiveAccount,
@@ -88,7 +89,11 @@ export function registerInboxReadCommand(inboxCmd: Command): void {
         'Select Telegram account to mark chats read:'
       );
 
-      const { client } = await connectAccountClient(account);
+      const { client } = await withSpinner(
+        'Connecting to Telegram...',
+        () => connectAccountClient(account),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
       try {
         interface ReadTarget {
           id: string;

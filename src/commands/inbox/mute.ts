@@ -12,6 +12,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   normalizeDialogItem,
   parseDurationSeconds,
@@ -93,7 +94,11 @@ export function registerInboxMuteCommand(inboxCmd: Command): void {
         'Select Telegram account:'
       );
 
-      const { client } = await connectAccountClient(account);
+      const { client } = await withSpinner(
+        'Connecting to Telegram...',
+        () => connectAccountClient(account),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
       try {
         interface MuteTarget {
           id: string;

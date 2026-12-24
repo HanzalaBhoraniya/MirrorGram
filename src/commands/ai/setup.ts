@@ -1,7 +1,7 @@
 import * as p from '@clack/prompts';
 import type { Command } from 'commander';
 import {
-  listGeminiModels,
+  listGeminiModelsWithMeta,
   maskSecret,
   resolveAiConfig,
   saveGeminiVerificationStatus,
@@ -20,6 +20,7 @@ import {
   type Colorizer,
   type GlobalCliOptions,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import { buildModelSelectOptions, runChangeGeminiModel } from './model.ts';
 import { printConnectedCard, runGeminiStatusCheck } from './status.ts';
 
@@ -54,16 +55,21 @@ async function runInteractiveNewKeyWizard(
     const apiKey = String(keyInput || '').trim();
     const maskedKey = maskSecret(apiKey);
 
-    const fetchSpinner = p.spinner();
-    fetchSpinner.start('Connecting to Gemini & fetching available models...');
-
     let models: GeminiModelInfo[];
+    let hiddenCount = 0;
     try {
-      models = await listGeminiModels(apiKey);
-      fetchSpinner.stop(`Found ${models.length} live Gemini model(s).`);
+      const meta = await withSpinner(
+        'Connecting to Gemini & fetching available text models...',
+        () => listGeminiModelsWithMeta(apiKey),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
+      models = meta.models;
+      hiddenCount = meta.hiddenCount;
+      const hiddenNote =
+        hiddenCount > 0 ? ` (${hiddenCount} non-text/specialized models hidden)` : '';
+      p.log.success(`Showing ${models.length} text model(s)${c.dim(hiddenNote)}.`);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      fetchSpinner.stop('Connection Failed');
       p.log.error(`${c.red('●')} ${c.bold(c.red('Connection Failed'))} — ${reason}`);
       const retry = await p.confirm({
         message: 'Try pasting a different Gemini API key?',
@@ -77,7 +83,7 @@ async function runInteractiveNewKeyWizard(
 
     if (models.length === 0) {
       p.log.error(
-        `${c.red('●')} ${c.bold(c.red('Connection Failed'))} — No Gemini models supporting generateContent were returned.`
+        `${c.red('●')} ${c.bold(c.red('Connection Failed'))} — No general-purpose text Gemini models supporting generateContent were returned.`
       );
       const retry = await p.confirm({
         message: 'Try pasting a different Gemini API key?',
@@ -96,20 +102,25 @@ async function runInteractiveNewKeyWizard(
         : models[0].id;
 
       const selectedId = await p.select({
-        message: 'Select a Gemini model to activate:',
+        message:
+          hiddenCount > 0
+            ? `Select a Gemini text model (${models.length} shown · ${hiddenCount} specialized hidden):`
+            : 'Select a Gemini text model to activate:',
         initialValue: initialModel,
         options: buildModelSelectOptions(models, currentModelId),
       });
       if (p.isCancel(selectedId)) throw new CliCancelledError('Gemini setup cancelled.');
       const selectedModel = models.find((m) => m.id === String(selectedId)) || models[0];
 
-      const testSpinner = p.spinner();
-      testSpinner.start('Testing live connection...');
-      const verification = await verifyGeminiConnection(apiKey, selectedModel.id, {
-        displayName: selectedModel.displayName,
-        availableModelCount: models.length,
-      });
-      testSpinner.stop(verification.connected ? 'Connected & Live' : 'Connection Failed');
+      const verification = await withSpinner(
+        `Testing live connection with ${selectedModel.id}...`,
+        () =>
+          verifyGeminiConnection(apiKey, selectedModel.id, {
+            displayName: selectedModel.displayName,
+            availableModelCount: models.length,
+          }),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
 
       if (!verification.connected) {
         p.log.error(
@@ -305,9 +316,14 @@ export function registerAiSetupCommand(aiCmd: Command): void {
 
       let verification = null;
       if (cmdOpts.test !== false && saved.configured) {
-        verification = await verifyGeminiConnection(saved.chat.apiKey, saved.chat.model, {
-          baseUrl: saved.chat.baseUrl,
-        });
+        verification = await withSpinner(
+          `Testing live connection to ${saved.chat.model}...`,
+          () =>
+            verifyGeminiConnection(saved.chat.apiKey, saved.chat.model, {
+              baseUrl: saved.chat.baseUrl,
+            }),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
         saveGeminiVerificationStatus(verification);
       }
 

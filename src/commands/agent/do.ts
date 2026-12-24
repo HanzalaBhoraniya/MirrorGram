@@ -13,7 +13,11 @@ import {
   type Stage2ConfirmPlanDecision,
   type ValidatedPlanStep,
 } from '../../core/agent_router.ts';
-import { resolveAiConfig, type ResolvedAiConfig } from '../../core/ai_client.ts';
+import {
+  callAiChat,
+  resolveAiConfig,
+  type ResolvedAiConfig,
+} from '../../core/ai_client.ts';
 import { db, initializeCoreStorage } from '../../core/db.ts';
 import {
   formatPreflightCard,
@@ -30,7 +34,86 @@ import {
   type Colorizer,
   type GlobalCliOptions,
 } from '../../core/output.ts';
+import { clearActiveProgress, withSpinner } from '../../core/progress.ts';
+import { runChangeGeminiModel } from '../ai/model.ts';
 import { runDownloadWithOptions } from '../download/run.ts';
+
+let pendingManualRedirect = false;
+
+export function consumeAgentManualRedirect(): boolean {
+  const val = pendingManualRedirect;
+  pendingManualRedirect = false;
+  return val;
+}
+
+export type AiFailureRecoveryChoice = 'retry' | 'switch_model' | 'manual' | 'exit';
+
+export function buildAiFailureRecoveryOptions(): Array<{
+  value: AiFailureRecoveryChoice;
+  label: string;
+  hint: string;
+}> {
+  return [
+    { value: 'retry', label: 'Retry request', hint: 'Try sending the same request again' },
+    { value: 'switch_model', label: 'Switch Gemini model', hint: 'Keep your saved API key' },
+    { value: 'manual', label: 'Browse Commands (Manual)', hint: 'Open the manual command menu' },
+    { value: 'exit', label: 'Exit Assistant', hint: 'Leave AI Assistant mode' },
+  ];
+}
+
+export interface AgentRequestOutcome {
+  status: 'ok' | 'error' | 'handoff' | 'cancelled' | 'aborted' | 'direct_reply' | 'beta_blocked' | 'dry_run_plan' | 'max_turns';
+  reason?: string;
+}
+
+export async function runAgentSessionWithRecovery(params: {
+  initialRequest: string;
+  continuousMode: boolean;
+  interactive: boolean;
+  runTurn: (request: string) => Promise<AgentRequestOutcome>;
+  pickRecovery?: (reason: string) => Promise<AiFailureRecoveryChoice>;
+  switchModel?: () => Promise<void>;
+  onManualRedirect?: () => void;
+  promptNextRequest?: () => Promise<string | null>;
+  onErrorDisplay?: (reason: string) => void;
+}): Promise<'done' | 'manual'> {
+  let currentRequest = params.initialRequest;
+
+  while (currentRequest) {
+    const outcome = await params.runTurn(currentRequest);
+
+    if (outcome.status === 'error' && params.interactive && params.pickRecovery) {
+      const reason = outcome.reason || 'Gemini could not complete this request.';
+      params.onErrorDisplay?.(reason);
+      const choice = await params.pickRecovery(reason);
+      if (choice === 'retry') {
+        continue;
+      }
+      if (choice === 'switch_model') {
+        try {
+          await params.switchModel?.();
+        } catch (err) {
+          if (!(err instanceof CliCancelledError)) {
+            params.onErrorDisplay?.(err instanceof Error ? err.message : String(err));
+          }
+        }
+        continue;
+      }
+      if (choice === 'manual') {
+        params.onManualRedirect?.();
+        return 'manual';
+      }
+      return 'done';
+    }
+
+    if (!params.continuousMode || !params.promptNextRequest) break;
+    const next = await params.promptNextRequest();
+    if (!next) break;
+    currentRequest = next.trim();
+  }
+
+  return 'done';
+}
 
 export interface AgentCmdOptions {
   maxTurns?: string;
@@ -101,6 +184,7 @@ async function askUserInteractive(
   globalOpts: GlobalCliOptions
 ): Promise<string | null> {
   if (globalOpts.json) return null;
+  clearActiveProgress();
 
   if (canPromptInteractively(globalOpts)) {
     if (decision.options.length > 0) {
@@ -298,17 +382,22 @@ export async function executeValidatedPlanSteps(
           if (err instanceof CliCancelledError) throw err;
           if (!interactive || globalOpts.json || attempt >= 1) throw err;
 
-          const recovery = await runAgentErrorRecovery({
-            err,
-            stateSummary: {
-              action: action.name,
-              channel: mutableParams.channel,
-              from: mutableParams.from,
-              to: mutableParams.to,
-              dir: mutableParams.dir,
-            },
-            config: aiConfig,
-          });
+          const recovery = await withSpinner(
+            'Analyzing error & suggesting safe recovery...',
+            () =>
+              runAgentErrorRecovery({
+                err,
+                stateSummary: {
+                  action: action.name,
+                  channel: mutableParams.channel,
+                  from: mutableParams.from,
+                  to: mutableParams.to,
+                  dir: mutableParams.dir,
+                },
+                config: aiConfig,
+              }),
+            { json: globalOpts.json, color: globalOpts.color }
+          );
           if (recovery.decision.type === 'abort') {
             writeLog(globalOpts, 'warn', recovery.decision.reason);
             return { ok: false, executed, skipped };
@@ -361,17 +450,9 @@ async function runSingleAgentRequest(params: {
   maxTurns: number;
   pool: Map<string, TelegramClient>;
   c: Colorizer;
-}): Promise<void> {
+}): Promise<AgentRequestOutcome> {
   const { userRequest, aiConfig, globalOpts, interactive, allowBeta, maxTurns, pool, c } = params;
   let lastPreflight: DownloadPreflightResult | null = null;
-
-  if (!globalOpts.json) {
-    writeLog(
-      globalOpts,
-      'info',
-      `AI Assistant (${c.cyan(aiConfig.chat.model)}) inspecting your request...`
-    );
-  }
 
   const result = await runTwoStageAgentLoop({
     userRequest,
@@ -379,19 +460,50 @@ async function runSingleAgentRequest(params: {
     allowBeta,
     dryRun: globalOpts.dryRun,
     maxTurns,
+    callAiStage1: async (messages, config) =>
+      await withSpinner(
+        `AI Assistant (${config.chat.model}) inspecting your request...`,
+        () =>
+          callAiChat({
+            messages,
+            config,
+            jsonMode: true,
+            temperature: 0,
+            maxTokens: 1024,
+          }),
+        { json: globalOpts.json, color: globalOpts.color }
+      ),
+    callAiStage2: async (messages, config) =>
+      await withSpinner(
+        `AI Assistant (${config.chat.model}) preparing next step...`,
+        () =>
+          callAiChat({
+            messages,
+            config,
+            jsonMode: true,
+            temperature: 0.1,
+            maxTokens: 2048,
+          }),
+        { json: globalOpts.json, color: globalOpts.color }
+      ),
     runReadTool: async (toolName, args) => {
       const def = getActionByName(toolName);
       if (!def || def.riskTier !== 'read') {
         throw new Error(`Disallowed read-only tool: ${toolName}`);
       }
-      return def.run(args, {
-        globalOpts,
-        dryRun: globalOpts.dryRun,
-        pool,
-        onPreflightCaptured: (pf) => {
-          lastPreflight = pf;
-        },
-      });
+      return await withSpinner(
+        `Inspecting via ${toolName}...`,
+        () =>
+          def.run(args, {
+            globalOpts,
+            dryRun: globalOpts.dryRun,
+            pool,
+            onPreflightCaptured: (pf) => {
+              lastPreflight = pf;
+            },
+          }),
+        { json: globalOpts.json, color: globalOpts.color, delayMs: 120 }
+      );
     },
     onThought: (summary, tool) => {
       writeLog(globalOpts, 'info', `${c.dim(`[${tool}]`)} ${summary}`);
@@ -431,21 +543,25 @@ async function runSingleAgentRequest(params: {
   });
 
   if (result.status === 'handoff' && result.handoff) {
+    const localOnlyNote =
+      'Credentials (phone number, OTP/2FA codes, api_hash, vault password, and API keys) stay strictly local on your device and are never sent to Gemini.';
     if (globalOpts.json) {
       emitJson({
         ok: true,
         status: 'handoff',
         command: result.handoff.command,
         reason: result.handoff.reason,
+        privacy_note: localOnlyNote,
       });
-      return;
+      return { status: 'handoff' };
     }
     writeLog(globalOpts, 'info', result.handoff.reason);
+    writeLog(globalOpts, 'info', c.dim(localOnlyNote));
     writeLog(globalOpts, 'info', `Run locally: ${c.cyan(result.handoff.command)}`);
     const handoffArgv = parseHandoffArgv(result.handoff.command);
     if (interactive && handoffArgv) {
       const launchNow = await p.confirm({
-        message: `Launch \`${result.handoff.command}\` directly now?`,
+        message: `Launch '${result.handoff.command}' now?`,
         initialValue: true,
       });
       if (!p.isCancel(launchNow) && launchNow) {
@@ -454,7 +570,7 @@ async function runSingleAgentRequest(params: {
         await subProg.parseAsync(['node', 'mirrorgram', ...handoffArgv]);
       }
     }
-    return;
+    return { status: 'handoff' };
   }
 
   if (result.status === 'direct_reply') {
@@ -463,7 +579,7 @@ async function runSingleAgentRequest(params: {
     } else {
       writeLog(globalOpts, 'info', result.directReply || 'No matching MirrorGram action found.');
     }
-    return;
+    return { status: 'direct_reply' };
   }
 
   if (result.status === 'beta_blocked' && result.betaNotice) {
@@ -483,7 +599,7 @@ async function runSingleAgentRequest(params: {
         `Direct command: ${c.cyan(result.betaNotice.dryRunCommand)}`
       );
     }
-    return;
+    return { status: 'beta_blocked' };
   }
 
   if (result.status === 'dry_run_plan' && result.plan) {
@@ -508,25 +624,33 @@ async function runSingleAgentRequest(params: {
         '[dry-run] Plan prepared; no downloads or mutations executed.'
       );
     }
-    return;
+    return { status: 'dry_run_plan' };
   }
 
   if (result.status !== 'confirmed' || !result.plan) {
+    const reason = result.reason || 'AI Assistant could not complete a plan.';
     if (globalOpts.json) {
       emitJson({
         ok: result.status === 'cancelled' || result.status === 'aborted',
         status: result.status,
         domains: result.domains,
-        reason: result.reason,
+        reason,
         turns_used: result.turnsUsed,
         tool_calls_made: result.toolCallsMade,
       });
-    } else if (result.status === 'cancelled' || result.status === 'aborted') {
-      writeLog(globalOpts, 'warn', result.reason || 'Operation cancelled.');
-    } else {
-      throw new CliExitError(result.reason || 'AI Assistant could not complete a plan.');
+      return {
+        status: result.status === 'confirmed' ? 'ok' : result.status,
+        reason,
+      };
     }
-    return;
+    if (result.status === 'cancelled' || result.status === 'aborted') {
+      writeLog(globalOpts, 'warn', reason);
+      return { status: result.status, reason };
+    }
+    if (interactive) {
+      return { status: 'error', reason };
+    }
+    throw new CliExitError(reason);
   }
 
   const execOutcome = await executeValidatedPlanSteps({
@@ -557,6 +681,7 @@ async function runSingleAgentRequest(params: {
       plan: result.plan,
     });
   }
+  return { status: execOutcome.ok ? 'ok' : 'cancelled' };
 }
 
 export async function executeAgentAction(
@@ -634,28 +759,56 @@ export async function executeAgentAction(
   }
 
   const pool = new Map<string, TelegramClient>();
+  let activeAiConfig = aiConfig;
+  pendingManualRedirect = false;
+
   try {
-    while (currentRequest) {
-      await runSingleAgentRequest({
-        userRequest: currentRequest,
-        aiConfig,
-        globalOpts,
-        interactive,
-        allowBeta,
-        maxTurns,
-        pool,
-        c,
-      });
-
-      if (!continuousMode) break;
-
-      const next = await p.text({
-        message: 'Anything else? (enter next request or press Enter to exit)',
-        placeholder: 'Press Enter to return',
-      });
-      if (p.isCancel(next)) break;
-      currentRequest = String(next || '').trim();
-    }
+    await runAgentSessionWithRecovery({
+      initialRequest: currentRequest,
+      continuousMode,
+      interactive,
+      runTurn: (req) =>
+        runSingleAgentRequest({
+          userRequest: req,
+          aiConfig: activeAiConfig,
+          globalOpts,
+          interactive,
+          allowBeta,
+          maxTurns,
+          pool,
+          c,
+        }),
+      onErrorDisplay: (reason) => {
+        clearActiveProgress();
+        p.log.error(reason);
+      },
+      pickRecovery: async () => {
+        const picked = await p.select({
+          message: 'How would you like to continue?',
+          options: buildAiFailureRecoveryOptions(),
+        });
+        if (p.isCancel(picked)) return 'exit';
+        return picked as AiFailureRecoveryChoice;
+      },
+      switchModel: async () => {
+        await runChangeGeminiModel({ globalOpts, interactive: true, c });
+        activeAiConfig = resolveAiConfig({
+          configPath: globalOpts.configPath,
+          ignoreConfig: globalOpts.ignoreConfig,
+        });
+      },
+      onManualRedirect: () => {
+        pendingManualRedirect = true;
+      },
+      promptNextRequest: async () => {
+        const next = await p.text({
+          message: 'Anything else? (enter next request or press Enter to exit)',
+          placeholder: 'Press Enter to return',
+        });
+        if (p.isCancel(next)) return null;
+        return String(next || '').trim() || null;
+      },
+    });
   } finally {
     for (const client of pool.values()) {
       await client.disconnect().catch(() => {});

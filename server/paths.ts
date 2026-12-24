@@ -102,6 +102,7 @@ export function redactText(input: string): string {
     )
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{12,}/gi, 'Bearer <REDACTED>')
     .replace(/AIza[A-Za-z0-9_-]{20,}/g, '<AI_KEY_REDACTED>')
+    .replace(/\bAQ\.[A-Za-z0-9._-]{16,}/g, '<AI_KEY_REDACTED>')
     .replace(/gsk_[A-Za-z0-9_-]{16,}/g, '<AI_KEY_REDACTED>')
     .replace(/sk-or-(?:v1-)?[A-Za-z0-9_-]{16,}/g, '<AI_KEY_REDACTED>')
     .replace(/sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}/g, '<AI_KEY_REDACTED>')

@@ -19,6 +19,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import { accountDisplayName } from '../../../server/telegramClient.ts';
 import type { AccountRecord } from '../../../server/db.ts';
 
@@ -196,30 +197,34 @@ export function registerGroupAddCommand(groupCmd: Command): void {
         return;
       }
 
-      const spinner = !globalOpts.json && process.stdout.isTTY ? p.spinner() : null;
-      spinner?.start(`Connecting ${accountDisplayName(account)} to Telegram...`);
-
-      const { client } = await connectAccountClient(account);
+      const { client } = await withSpinner(
+        `Connecting ${accountDisplayName(account)} to Telegram...`,
+        () => connectAccountClient(account),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
       let selectedRecipients: RecipientProfile[] = [];
       let failedLookups: Array<{ query: string; reason: string }> = [];
 
       try {
         if (userQueries.length > 0) {
-          spinner?.message(`Resolving ${userQueries.length} user(s)...`);
-          const res = await resolveUsersViaTelegram(client, userQueries);
+          const res = await withSpinner(
+            `Resolving ${userQueries.length} user(s)...`,
+            () => resolveUsersViaTelegram(client, userQueries),
+            { json: globalOpts.json, color: globalOpts.color }
+          );
           selectedRecipients = res.resolved;
           failedLookups = res.failed;
-          spinner?.stop(`Resolved ${selectedRecipients.length} contact(s).`);
         } else {
-          spinner?.message(
+          const dialogs = await withSpinner(
             cmdOpts.mutual
               ? 'Fetching mutual private DM dialogs...'
-              : 'Fetching private DM dialogs...'
+              : 'Fetching private DM dialogs...',
+            () =>
+              fetchPrivateDialogsFromTelegram(client, {
+                mutualOnly: Boolean(cmdOpts.mutual),
+              }),
+            { json: globalOpts.json, color: globalOpts.color }
           );
-          const dialogs = await fetchPrivateDialogsFromTelegram(client, {
-            mutualOnly: Boolean(cmdOpts.mutual),
-          });
-          spinner?.stop(`Found ${dialogs.length} private DM contact(s).`);
 
           if (dialogs.length === 0) {
             throw new CliExitError(
@@ -246,9 +251,6 @@ export function registerGroupAddCommand(groupCmd: Command): void {
             selectedRecipients = dialogs;
           }
         }
-      } catch (err) {
-        spinner?.stop('Telegram lookup interrupted.');
-        throw err;
       } finally {
         await client.disconnect().catch(() => {});
       }

@@ -179,6 +179,64 @@ export function resolveHandoffTarget(handoffKey: string): { command: string; rea
   return HANDOFF_TOPICS['auth.login'];
 }
 
+/**
+ * Deterministic zero-LLM fast path for credential, account-login, vault, logout,
+ * and Gemini API key requests so secrets are never routed through Gemini.
+ */
+export function detectDeterministicHandoff(
+  userRequest: string
+): { command: string; reason: string } | null {
+  const text = String(userRequest || '').trim();
+  if (!text) return null;
+
+  // Avoid false positives on ordinary search/export/download queries that merely mention a keyword
+  if (/\b(download|export|backup|mirror|catalog|pdf|search|find|list\s+messages|rebrand)\b/i.test(text)) {
+    const explicitSetupIntent =
+      /\b(auth\s+login|auth\s+logout|auth\s+vault|ai\s+setup|change\s+(?:my\s+)?api\s*key|set\s+(?:my\s+)?gemini\s*(?:api\s*)?key)\b/i.test(
+        text
+      );
+    if (!explicitSetupIntent) return null;
+  }
+
+  // Gemini API key setup / rotation
+  if (
+    /\b(ai\s+setup|change\s+(?:my\s+)?(?:gemini\s+)?api\s*key|replace\s+(?:my\s+)?(?:gemini\s+)?api\s*key|set\s+(?:up\s+)?(?:my\s+)?(?:gemini\s+)?api\s*key|update\s+(?:my\s+)?(?:gemini\s+)?api\s*key|enter\s+(?:my\s+)?(?:gemini\s+)?api\s*key|paste\s+(?:my\s+)?(?:gemini\s+)?api\s*key|new\s+gemini\s+key|configure\s+gemini)\b/i.test(
+      text
+    )
+  ) {
+    return HANDOFF_TOPICS['ai.setup'];
+  }
+
+  // Vault lock / unlock / password management
+  if (
+    /\b(auth\s+vault|change\s+(?:my\s+)?vault\s+password|reset\s+(?:my\s+)?vault\s+password|lock\s+(?:the\s+)?vault|unlock\s+(?:the\s+)?vault|encrypt\s+(?:my\s+)?(?:session|accounts|vault)|master\s*key|vault\s+password)\b/i.test(
+      text
+    )
+  ) {
+    return HANDOFF_TOPICS['auth.vault'];
+  }
+
+  // Logout / sign out
+  if (
+    /\b(auth\s+logout|log\s*out|logout|sign\s*out|remove\s+(?:my\s+)?(?:telegram\s+)?account|delete\s+(?:my\s+)?(?:telegram\s+)?session)\b/i.test(
+      text
+    )
+  ) {
+    return HANDOFF_TOPICS['auth.logout'];
+  }
+
+  // Login / add Telegram account / OTP / 2FA / api_hash
+  if (
+    /\b(auth\s+login|log\s*in\b|login\b|sign\s+in(?:to)?\b|add\s+(?:(?:a|my)\s+)?(?:new\s+)?(?:telegram\s+)?account|connect\s+(?:(?:a|my)\s+)?(?:new\s+)?telegram\s+account|enter\s+(?:my\s+)?(?:otp|2fa|login\s*code|verification\s*code|api[_ ]?hash)|two[- ]factor|2fa\s+password|string\s*session)\b/i.test(
+      text
+    )
+  ) {
+    return HANDOFF_TOPICS['auth.login'];
+  }
+
+  return null;
+}
+
 export async function runStage1DomainRouter(options: {
   userRequest: string;
   config: ResolvedAiConfig;
@@ -192,7 +250,7 @@ export async function runStage1DomainRouter(options: {
         config,
         jsonMode: true,
         temperature: 0,
-        maxTokens: 220,
+        maxTokens: 1024,
       }));
 
   const messages: AiChatMessage[] = [

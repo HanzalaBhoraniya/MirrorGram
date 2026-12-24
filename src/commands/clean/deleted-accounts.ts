@@ -13,6 +13,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   isDeletedAccountDialog,
   normalizeDialogItem,
@@ -46,7 +47,11 @@ export function registerCleanDeletedAccountsCommand(cleanCmd: Command): void {
         'Select Telegram account to scan for deleted-account DMs:'
       );
 
-      const { client } = await connectAccountClient(account);
+      const { client } = await withSpinner(
+        'Connecting to Telegram to scan deleted accounts...',
+        () => connectAccountClient(account),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
       try {
         const rawDialogs = (await client.getDialogs({ limit: 500 })) as unknown as RawDialogLike[];
         const deletedDialogs = rawDialogs

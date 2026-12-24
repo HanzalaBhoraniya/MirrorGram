@@ -462,17 +462,170 @@ interface RawGeminiModelEntry {
   inputTokenLimit?: number;
   outputTokenLimit?: number;
   supportedGenerationMethods?: string[];
+  outputModalities?: string[];
+  supportedOutputModalities?: string[];
+}
+
+export interface GeminiModelsMetaResult {
+  models: GeminiModelInfo[];
+  allModels: GeminiModelInfo[];
+  totalGenerateContent: number;
+  hiddenCount: number;
+}
+
+const NON_TEXT_MODEL_RE =
+  /\bimagen\b|-image\b|image-gen|image-preview|nano-banana|image generation|generate images|image editing|\bveo\b|\blyria\b|video generation|music generation|-tts\b|\btts\b|native-audio|\blive\b|\bbidi\b|text-to-speech|speech synthesis|audio output|live api|\bembedding\b|\bembeddings\b|\bembed\b|\baqa\b|attributed question answering|text embeddings|\bagent\b|deep-research|\bresearch\b|computer-use|browser-use|\brobotics\b|autonomous agent|computer use|deep research/i;
+
+/**
+ * Returns true only for general-purpose text/chat/reasoning Gemini models suitable
+ * for the interactive MirrorGram model picker (while still allowing multimodal inputs).
+ */
+export function isTextGenerationModel(model: {
+  id: string;
+  displayName?: string;
+  description?: string;
+  supportedGenerationMethods?: string[];
+  outputModalities?: string[];
+  supportedOutputModalities?: string[];
+}): boolean {
+  if (Array.isArray(model.supportedGenerationMethods)) {
+    if (!model.supportedGenerationMethods.includes('generateContent')) return false;
+  }
+
+  const modalities = model.outputModalities ?? model.supportedOutputModalities;
+  if (Array.isArray(modalities) && modalities.length > 0) {
+    const normalized = modalities.map((m) => String(m || '').trim().toUpperCase()).filter(Boolean);
+    if (normalized.length > 0) {
+      if (!normalized.includes('TEXT')) return false;
+      if (normalized.some((m) => m === 'IMAGE' || m === 'VIDEO' || m === 'AUDIO')) return false;
+    }
+  }
+
+  const haystack = `${model.id || ''} ${model.displayName || ''} ${model.description || ''}`;
+  if (NON_TEXT_MODEL_RE.test(haystack)) return false;
+
+  return true;
+}
+
+export interface GeminiRawResponsePayload {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{
+        text?: string;
+        thought?: boolean;
+        [key: string]: unknown;
+      }>;
+    };
+    finishReason?: string;
+    finishMessage?: string;
+  }>;
+  promptFeedback?: {
+    blockReason?: string;
+    blockReasonMessage?: string;
+  };
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    thoughtsTokenCount?: number;
+    totalTokenCount?: number;
+  };
+}
+
+export interface GeminiPartsInfo {
+  hasCandidate: boolean;
+  visibleText: string;
+  partsCount: number;
+  thoughtPartsCount: number;
+  finishReason: string | null;
+  finishMessage: string | null;
+  blockReason: string | null;
+  blockReasonMessage: string | null;
+  thoughtsTokenCount: number | null;
+}
+
+/**
+ * Extracts visible text strictly from non-thought parts (`part.thought !== true`)
+ * along with diagnostic metadata for empty-response error reporting.
+ */
+export function extractGeminiPartsInfo(data: GeminiRawResponsePayload | null | undefined): GeminiPartsInfo {
+  const candidates = Array.isArray(data?.candidates) ? data!.candidates! : [];
+  const candidate = candidates[0];
+  const parts = Array.isArray(candidate?.content?.parts) ? candidate!.content!.parts! : [];
+
+  const visibleChunks: string[] = [];
+  let thoughtPartsCount = 0;
+  for (const part of parts) {
+    if (part?.thought === true) {
+      thoughtPartsCount++;
+      continue;
+    }
+    if (typeof part?.text === 'string' && part.text.length > 0) {
+      visibleChunks.push(part.text);
+    }
+  }
+
+  const thoughtsTokenCount =
+    typeof data?.usageMetadata?.thoughtsTokenCount === 'number'
+      ? data.usageMetadata.thoughtsTokenCount
+      : null;
+
+  return {
+    hasCandidate: candidates.length > 0,
+    visibleText: visibleChunks.join('').trim(),
+    partsCount: parts.length,
+    thoughtPartsCount,
+    finishReason: typeof candidate?.finishReason === 'string' ? candidate.finishReason : null,
+    finishMessage: typeof candidate?.finishMessage === 'string' ? candidate.finishMessage : null,
+    blockReason:
+      typeof data?.promptFeedback?.blockReason === 'string'
+        ? data.promptFeedback.blockReason
+        : null,
+    blockReasonMessage:
+      typeof data?.promptFeedback?.blockReasonMessage === 'string'
+        ? data.promptFeedback.blockReasonMessage
+        : null,
+    thoughtsTokenCount,
+  };
+}
+
+/**
+ * Formats an honest plain-English diagnostic when Gemini returns no visible text.
+ */
+export function diagnoseEmptyGeminiResponse(
+  data: GeminiRawResponsePayload | null | undefined,
+  modelId: string
+): string {
+  const info = extractGeminiPartsInfo(data);
+  if (info.blockReason) {
+    const extra = info.blockReasonMessage ? ` — ${redactText(info.blockReasonMessage)}` : '';
+    return `Gemini blocked this request (blockReason: ${info.blockReason}${extra}). Try rephrasing or switching models with 'mirrorgram ai model'.`;
+  }
+
+  const thoughtNote =
+    info.thoughtsTokenCount !== null ? `, thoughtsTokenCount: ${info.thoughtsTokenCount}` : '';
+  const partsNote = `parts: ${info.partsCount}${info.thoughtPartsCount > 0 ? ` (${info.thoughtPartsCount} thought)` : ''}`;
+
+  if (info.finishReason === 'MAX_TOKENS') {
+    return `Gemini hit its output token limit before returning visible text on ${modelId} (finishReason: MAX_TOKENS, ${partsNote}${thoughtNote}). Try again or switch to a faster model with 'mirrorgram ai model'.`;
+  }
+
+  if (info.finishReason && info.finishReason !== 'STOP') {
+    const extra = info.finishMessage ? ` — ${redactText(info.finishMessage)}` : '';
+    return `Gemini returned no visible text on ${modelId} (finishReason: ${info.finishReason}${extra}, ${partsNote}${thoughtNote}).`;
+  }
+
+  const detail = info.finishMessage ? `, detail: ${redactText(info.finishMessage)}` : '';
+  return `Gemini returned no visible text on ${modelId} (finishReason: ${info.finishReason || 'none'}, ${partsNote}${thoughtNote}${detail}). Try retrying or switching models with 'mirrorgram ai model'.`;
 }
 
 /**
  * Fetches live models available to the provided Gemini API key, following pagination
- * and filtering strictly to models supporting `generateContent`.
- * The API key is sent strictly via the `x-goog-api-key` HTTP header.
+ * and returning both filtered text-only models and full generateContent counts.
  */
-export async function listGeminiModels(
+export async function listGeminiModelsWithMeta(
   apiKey: string,
-  options: { fetchImpl?: FetchLike; timeoutMs?: number; baseUrl?: string } = {}
-): Promise<GeminiModelInfo[]> {
+  options: { fetchImpl?: FetchLike; timeoutMs?: number; baseUrl?: string; includeAll?: boolean } = {}
+): Promise<GeminiModelsMetaResult> {
   const cleanKey = String(apiKey || '').trim();
   if (!cleanKey) {
     throw new Error("No Gemini API key provided. Run 'mirrorgram ai setup' to configure one.");
@@ -484,7 +637,7 @@ export async function listGeminiModels(
   const base = (options.baseUrl || GEMINI_API_BASE_URL).replace(/\/+$/, '');
 
   const seenIds = new Set<string>();
-  const models: GeminiModelInfo[] = [];
+  const allEntries: Array<{ info: GeminiModelInfo; isText: boolean }> = [];
   let pageToken = '';
   const maxPages = 10;
 
@@ -529,13 +682,21 @@ export async function listGeminiModels(
         const id = rawName.replace(/^models\//, '');
         if (!id || seenIds.has(id)) continue;
         seenIds.add(id);
-        models.push({
+
+        const info: GeminiModelInfo = {
           id,
           displayName: String(m.displayName || id).trim(),
           description: String(m.description || '').trim(),
           inputTokenLimit: Number(m.inputTokenLimit || 0),
           outputTokenLimit: Number(m.outputTokenLimit || 0),
+        };
+        const isText = isTextGenerationModel({
+          ...info,
+          supportedGenerationMethods: methods,
+          outputModalities: m.outputModalities,
+          supportedOutputModalities: m.supportedOutputModalities,
         });
+        allEntries.push({ info, isText });
       }
 
       const nextToken = typeof data.nextPageToken === 'string' ? data.nextPageToken.trim() : '';
@@ -557,18 +718,54 @@ export async function listGeminiModels(
     }
   }
 
-  models.sort((a, b) => {
+  const sortFn = (a: GeminiModelInfo, b: GeminiModelInfo) => {
     const rankDiff = modelSortRank(a.id) - modelSortRank(b.id);
     if (rankDiff !== 0) return rankDiff;
     return a.id.localeCompare(b.id);
-  });
+  };
 
-  return models;
+  const allModels = allEntries.map((e) => e.info).sort(sortFn);
+  const textModels = allEntries.filter((e) => e.isText).map((e) => e.info).sort(sortFn);
+  const hiddenCount = Math.max(0, allModels.length - textModels.length);
+
+  return {
+    models: options.includeAll ? allModels : textModels,
+    allModels,
+    totalGenerateContent: allModels.length,
+    hiddenCount,
+  };
+}
+
+/**
+ * Fetches live models available to the provided Gemini API key, following pagination
+ * and filtering to general-purpose text `generateContent` models by default.
+ * Pass `{ includeAll: true }` to include specialized/non-text models for debugging.
+ * The API key is sent strictly via the `x-goog-api-key` HTTP header.
+ */
+export async function listGeminiModels(
+  apiKey: string,
+  options: { fetchImpl?: FetchLike; timeoutMs?: number; baseUrl?: string; includeAll?: boolean } = {}
+): Promise<GeminiModelInfo[]> {
+  const result = await listGeminiModelsWithMeta(apiKey, options);
+  return result.models;
+}
+
+function isThinkingConfigError(detail: string): boolean {
+  return /thinking(?:_?config|_?budget|_?level)?|unknown name\s*["']?thinking/i.test(detail);
+}
+
+function isJsonMimeConfigError(detail: string): boolean {
+  if (/api[_ ]?key|not valid|expired/i.test(detail)) return false;
+  return /response_?mime_?type|application\/json|json mode|mime.?type|structured output|unsupported/i.test(
+    detail
+  );
 }
 
 /**
  * Performs a lightweight `generateContent` ping against the selected Gemini model
  * and returns structured connection status and round-trip latency.
+ * Uses minimal thinking budget when accepted (automatically retries without `thinkingConfig`
+ * if rejected with HTTP 400) and retries once with a larger output budget on `MAX_TOKENS`.
  */
 export async function verifyGeminiConnection(
   apiKey: string,
@@ -610,7 +807,14 @@ export async function verifyGeminiConnection(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = Date.now();
 
-  try {
+  const sendPing = async (maxOutputTokens: number, includeThinkingZero: boolean) => {
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0,
+      maxOutputTokens,
+    };
+    if (includeThinkingZero) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
     const res = await fetchImpl(url, {
       method: 'POST',
       headers: {
@@ -619,18 +823,29 @@ export async function verifyGeminiConnection(
       },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
-        generationConfig: {
-          temperature: 0,
-          maxOutputTokens: 32,
-        },
+        generationConfig,
       }),
       signal: controller.signal,
     });
-
-    const latencyMs = Math.max(0, Date.now() - startedAt);
     const rawText = await res.text();
+    return { res, rawText };
+  };
+
+  try {
+    let maxOutputTokens = 256;
+    let includeThinkingZero = true;
+    let { res, rawText } = await sendPing(maxOutputTokens, includeThinkingZero);
+
+    if (!res.ok && res.status === 400 && includeThinkingZero) {
+      const detail = extractGeminiErrorDetail(rawText);
+      if (isThinkingConfigError(detail)) {
+        includeThinkingZero = false;
+        ({ res, rawText } = await sendPing(maxOutputTokens, includeThinkingZero));
+      }
+    }
 
     if (!res.ok) {
+      const latencyMs = Math.max(0, Date.now() - startedAt);
       const detail = extractGeminiErrorDetail(rawText);
       return {
         connected: false,
@@ -644,16 +859,34 @@ export async function verifyGeminiConnection(
       };
     }
 
-    const data = JSON.parse(rawText) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }>;
-    };
-    const hasCandidate = Array.isArray(data.candidates) && data.candidates.length > 0;
-    const textReply = (data.candidates?.[0]?.content?.parts || [])
-      .map((p) => p.text || '')
-      .join('')
-      .trim();
+    let data = JSON.parse(rawText) as GeminiRawResponsePayload;
+    let info = extractGeminiPartsInfo(data);
 
-    if (!hasCandidate && !textReply) {
+    // Retry once with higher output budget if thinking tokens starved the ping
+    if (!info.visibleText && info.finishReason === 'MAX_TOKENS') {
+      maxOutputTokens = 2048;
+      ({ res, rawText } = await sendPing(maxOutputTokens, false));
+      if (!res.ok) {
+        const latencyMs = Math.max(0, Date.now() - startedAt);
+        const detail = extractGeminiErrorDetail(rawText);
+        return {
+          connected: false,
+          modelId: cleanModel,
+          displayName: options.displayName,
+          latencyMs,
+          checkedAt,
+          availableModelCount: options.availableModelCount,
+          errorCode: res.status,
+          errorMessage: formatGeminiErrorReason(res.status, detail),
+        };
+      }
+      data = JSON.parse(rawText) as GeminiRawResponsePayload;
+      info = extractGeminiPartsInfo(data);
+    }
+
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+
+    if (!info.visibleText) {
       return {
         connected: false,
         modelId: cleanModel,
@@ -661,8 +894,8 @@ export async function verifyGeminiConnection(
         latencyMs,
         checkedAt,
         availableModelCount: options.availableModelCount,
-        errorCode: 'EMPTY_RESPONSE',
-        errorMessage: 'Gemini returned an empty response. Try selecting another model with `mirrorgram ai model`.',
+        errorCode: info.blockReason ? 'BLOCKED' : 'EMPTY_RESPONSE',
+        errorMessage: diagnoseEmptyGeminiResponse(data, cleanModel),
       };
     }
 
@@ -726,7 +959,7 @@ async function invokeGeminiChat(
 
   try {
     const base = profile.baseUrl.replace(/\/+$/, '');
-    const systemMsgs = opts.messages
+    const baseSystemMsgs = opts.messages
       .filter((m) => m.role === 'system')
       .map((m) => m.content.trim())
       .filter(Boolean)
@@ -737,33 +970,72 @@ async function invokeGeminiChat(
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: m.content }],
       }));
-
-    const generationConfig: Record<string, unknown> = {
-      temperature: opts.temperature ?? 0.2,
-    };
-    if (opts.maxTokens) generationConfig.maxOutputTokens = opts.maxTokens;
-    if (opts.jsonMode) generationConfig.responseMimeType = 'application/json';
-
-    const body: Record<string, unknown> = {
-      contents: contents.length > 0 ? contents : [{ role: 'user', parts: [{ text: '' }] }],
-      generationConfig,
-    };
-    if (systemMsgs) {
-      body.systemInstruction = { parts: [{ text: systemMsgs }] };
-    }
-
     const url = `${base}/models/${encodeURIComponent(profile.model)}:generateContent`;
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': profile.apiKey,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
+
+    const sendRequest = async (reqOpts: {
+      maxTokens?: number;
+      useJsonMime: boolean;
+      appendJsonReminder: boolean;
+    }) => {
+      const generationConfig: Record<string, unknown> = {
+        temperature: opts.temperature ?? 0.2,
+      };
+      if (reqOpts.maxTokens) generationConfig.maxOutputTokens = reqOpts.maxTokens;
+      if (reqOpts.useJsonMime) generationConfig.responseMimeType = 'application/json';
+
+      const sysText = reqOpts.appendJsonReminder
+        ? [baseSystemMsgs, 'Respond strictly with valid JSON only (no markdown fences or commentary).']
+            .filter(Boolean)
+            .join('\n\n')
+        : baseSystemMsgs;
+
+      const body: Record<string, unknown> = {
+        contents: contents.length > 0 ? contents : [{ role: 'user', parts: [{ text: '' }] }],
+        generationConfig,
+      };
+      if (sysText) {
+        body.systemInstruction = { parts: [{ text: sysText }] };
+      }
+
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': profile.apiKey,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const rawText = await res.text();
+      return { res, rawText };
+    };
+
+    let currentMaxTokens = opts.maxTokens;
+    let useJsonMime = Boolean(opts.jsonMode);
+    let appendJsonReminder = false;
+
+    let { res, rawText } = await sendRequest({
+      maxTokens: currentMaxTokens,
+      useJsonMime,
+      appendJsonReminder,
     });
 
-    const rawText = await res.text();
+    // If model rejects responseMimeType: 'application/json' with HTTP 400, fall back once
+    let jsonFallbackUsed = false;
+    if (!res.ok && res.status === 400 && useJsonMime) {
+      const detail = extractGeminiErrorDetail(rawText);
+      if (isJsonMimeConfigError(detail)) {
+        jsonFallbackUsed = true;
+        useJsonMime = false;
+        appendJsonReminder = true;
+        ({ res, rawText } = await sendRequest({
+          maxTokens: currentMaxTokens,
+          useJsonMime,
+          appendJsonReminder,
+        }));
+      }
+    }
+
     if (!res.ok) {
       const detail = extractGeminiErrorDetail(rawText);
       throw new AiHttpError(
@@ -773,25 +1045,58 @@ async function invokeGeminiChat(
       );
     }
 
-    const data = JSON.parse(rawText) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      usageMetadata?: {
-        promptTokenCount?: number;
-        candidatesTokenCount?: number;
-        totalTokenCount?: number;
-      };
-    };
-    const text = (data.candidates?.[0]?.content?.parts || [])
-      .map((p) => p.text || '')
-      .join('')
-      .trim();
+    let data = JSON.parse(rawText) as GeminiRawResponsePayload;
+    let info = extractGeminiPartsInfo(data);
 
-    if (!text) {
-      throw new Error('Gemini returned an empty response.');
+    // Retry once with a higher output budget when thinking tokens starve visible text
+    if (!info.visibleText && info.finishReason === 'MAX_TOKENS') {
+      currentMaxTokens = Math.max(2048, (currentMaxTokens || 512) * 2);
+      const retry = await sendRequest({
+        maxTokens: currentMaxTokens,
+        useJsonMime,
+        appendJsonReminder,
+      });
+      if (!retry.res.ok) {
+        const detail = extractGeminiErrorDetail(retry.rawText);
+        throw new AiHttpError(
+          formatGeminiErrorReason(retry.res.status, detail),
+          retry.res.status,
+          parseRetryAfterMs(retry.res.headers)
+        );
+      }
+      data = JSON.parse(retry.rawText) as GeminiRawResponsePayload;
+      info = extractGeminiPartsInfo(data);
+    }
+
+    // If responseMimeType: 'application/json' still yielded empty visible text (and not blocked),
+    // fall back once to plain-text JSON prompting.
+    if (!info.visibleText && useJsonMime && !jsonFallbackUsed && !info.blockReason) {
+      useJsonMime = false;
+      appendJsonReminder = true;
+      const fallbackMax = Math.max(2048, currentMaxTokens || 1024);
+      const retry = await sendRequest({
+        maxTokens: fallbackMax,
+        useJsonMime,
+        appendJsonReminder,
+      });
+      if (!retry.res.ok) {
+        const detail = extractGeminiErrorDetail(retry.rawText);
+        throw new AiHttpError(
+          formatGeminiErrorReason(retry.res.status, detail),
+          retry.res.status,
+          parseRetryAfterMs(retry.res.headers)
+        );
+      }
+      data = JSON.parse(retry.rawText) as GeminiRawResponsePayload;
+      info = extractGeminiPartsInfo(data);
+    }
+
+    if (!info.visibleText) {
+      throw new Error(diagnoseEmptyGeminiResponse(data, profile.model));
     }
 
     return {
-      text,
+      text: info.visibleText,
       usage: data.usageMetadata
         ? {
             inputTokens: data.usageMetadata.promptTokenCount,
@@ -990,18 +1295,14 @@ export async function transcribeAudioFile(params: {
       );
     }
 
-    const data = JSON.parse(rawText) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const transcript = (data.candidates?.[0]?.content?.parts || [])
-      .map((p) => p.text || '')
-      .join('')
-      .trim()
+    const data = JSON.parse(rawText) as GeminiRawResponsePayload;
+    const info = extractGeminiPartsInfo(data);
+    const transcript = info.visibleText
       .replace(/^```(?:srt|text)?\s*|\s*```$/gi, '')
       .trim();
 
     if (!transcript) {
-      throw new Error('Gemini returned an empty transcription.');
+      throw new Error(diagnoseEmptyGeminiResponse(data, cfg.chat.model));
     }
 
     return {

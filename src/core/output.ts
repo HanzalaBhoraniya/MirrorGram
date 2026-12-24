@@ -5,6 +5,7 @@ import {
   loadMirrorGramConfig,
   type MirrorGramConfig,
 } from './config.ts';
+import { clearActiveProgress } from './progress.ts';
 
 export interface GlobalCliOptions {
   dryRun: boolean;
@@ -132,6 +133,7 @@ export function writeLog(
         : level === 'error'
           ? c.red('✗')
           : c.cyan('•');
+  clearActiveProgress();
   stream.write(`${prefix} ${message}\n`);
 }
 

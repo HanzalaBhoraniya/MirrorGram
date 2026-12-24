@@ -26,6 +26,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import { resolveCliActiveAccount } from '../../core/qol.ts';
 import { resolveOrPromptSavedChannel } from '../../core/resolver.ts';
 import type { AiTranscriptDTO } from '../../types.ts';
@@ -292,7 +293,11 @@ export function registerAiTranscribeCommand(aiCmd: Command): void {
           interactive,
           'Select Telegram account to fetch audio messages:'
         );
-        const conn = await connectAccountClient(activeAccount);
+        const conn = await withSpinner(
+          'Connecting to Telegram...',
+          () => connectAccountClient(activeAccount),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
         client = conn.client;
 
         const savedChannelRow = db.getChannel(Number(saved.channel.channel_id), saved.channel.channel_type);
@@ -310,7 +315,11 @@ export function registerAiTranscribeCommand(aiCmd: Command): void {
           interactive,
           'Select Telegram account:'
         );
-        const conn = await connectAccountClient(activeAccount);
+        const conn = await withSpinner(
+          'Connecting to Telegram...',
+          () => connectAccountClient(activeAccount),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
         client = conn.client;
         writeLog(
           globalOpts,
@@ -326,24 +335,34 @@ export function registerAiTranscribeCommand(aiCmd: Command): void {
       try {
         await ensureConnected(client);
         const fetchedMsgs: Api.Message[] = [];
-        if (specificId !== null) {
-          const items = await client.getMessages(peer as never, { ids: [specificId] });
-          for (const m of items) {
-            if (m instanceof Api.Message) fetchedMsgs.push(m);
-          }
-        } else {
-          let scanned = 0;
-          for await (const m of client.iterMessages(peer as never, { limit: 300 })) {
-            if (!(m instanceof Api.Message)) continue;
-            if (range && (m.id < range.start || m.id > range.end)) continue;
-            scanned++;
-            if (getVoiceAudioMetadata(m)) {
-              fetchedMsgs.push(m);
-              if (fetchedMsgs.length >= limit) break;
+        await withSpinner(
+          `Scanning "${chatTitle}" for voice/audio messages...`,
+          async (update) => {
+            if (specificId !== null) {
+              const items = await client.getMessages(peer as never, { ids: [specificId] });
+              for (const m of items) {
+                if (m instanceof Api.Message) fetchedMsgs.push(m);
+              }
+              return;
             }
-            if (scanned >= 300) break;
-          }
-        }
+            let scanned = 0;
+            for await (const m of client.iterMessages(peer as never, { limit: 300 })) {
+              if (!(m instanceof Api.Message)) continue;
+              if (range && (m.id < range.start || m.id > range.end)) continue;
+              scanned++;
+              if (getVoiceAudioMetadata(m)) {
+                fetchedMsgs.push(m);
+                if (fetchedMsgs.length >= limit) break;
+              }
+              if (scanned % 25 === 0) {
+                update(`Scanning "${chatTitle}" (${scanned} msgs, ${fetchedMsgs.length} audio)...`);
+              }
+              if (scanned >= 300) break;
+            }
+            update(`Found ${fetchedMsgs.length} audio message(s)`);
+          },
+          { json: globalOpts.json, color: globalOpts.color }
+        );
 
         if (fetchedMsgs.length === 0) {
           throw new CliExitError(

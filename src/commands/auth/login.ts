@@ -11,6 +11,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   cancelAccountAuth,
   startAccountAuth,
@@ -125,16 +126,18 @@ export function registerAuthLoginCommand(authCmd: Command): void {
       await initializeCoreStorage();
 
       let authId: string | null = null;
-      const spinner = p.spinner();
       try {
-        spinner.start(`Sending Telegram verification code to ${maskPhone(phone)}...`);
-        const started = await startAccountAuth({
-          phone,
-          api_id: apiId,
-          api_hash: rawApiHash,
-        });
+        const started = await withSpinner(
+          `Sending Telegram verification code to ${maskPhone(phone)}...`,
+          () =>
+            startAccountAuth({
+              phone,
+              api_id: apiId,
+              api_hash: rawApiHash,
+            }),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
         authId = started.authId;
-        spinner.stop(`Verification code sent to ${maskPhone(started.phone)}.`);
 
         const codeInput = await p.text({
           message: 'Enter the verification code sent by Telegram:',
@@ -150,14 +153,18 @@ export function registerAuthLoginCommand(authCmd: Command): void {
           throw new CliCancelledError();
         }
 
-        spinner.start('Verifying login code with Telegram...');
-        let result = await verifyAccountAuth({
-          authId,
-          phoneCode: String(codeInput).trim(),
-        });
+        let result = await withSpinner(
+          'Verifying login code with Telegram...',
+          () =>
+            verifyAccountAuth({
+              authId: authId!,
+              phoneCode: String(codeInput).trim(),
+            }),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
 
         if (result.needsPassword) {
-          spinner.stop('Two-step verification (2FA) password is required.');
+          p.log.info('Two-step verification (2FA) password is required.');
           const pwdInput = await p.password({
             message: 'Enter your Telegram 2FA cloud password:',
             validate: (v) => (String(v || '').length > 0 ? undefined : 'Password cannot be empty.'),
@@ -167,15 +174,18 @@ export function registerAuthLoginCommand(authCmd: Command): void {
             authId = null;
             throw new CliCancelledError();
           }
-          spinner.start('Verifying 2FA password...');
-          result = await verifyAccountAuth({
-            authId,
-            password2fa: String(pwdInput),
-          });
+          result = await withSpinner(
+            'Verifying 2FA password...',
+            () =>
+              verifyAccountAuth({
+                authId: authId!,
+                password2fa: String(pwdInput),
+              }),
+            { json: globalOpts.json, color: globalOpts.color }
+          );
         }
 
         authId = null;
-        spinner.stop('Account authenticated and encrypted StringSession saved.');
 
         const acc = result.account;
         if (globalOpts.json) {
@@ -201,7 +211,6 @@ export function registerAuthLoginCommand(authCmd: Command): void {
           p.outro(`${c.green('Signed in:')} ${label}`);
         }
       } catch (err) {
-        spinner.stop('Authentication interrupted.');
         if (authId) {
           await cancelAccountAuth(authId).catch(() => {});
         }

@@ -12,6 +12,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   matchesMyMessageCleanFilter,
   parseBeforeDate,
@@ -150,7 +151,11 @@ export function registerCleanMyMessagesCommand(cleanCmd: Command): void {
         'Select Telegram account:'
       );
 
-      const { client } = await connectAccountClient(account);
+      const { client } = await withSpinner(
+        'Connecting to Telegram...',
+        () => connectAccountClient(account),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
       try {
         const me = (await client.getMe()) as { id?: unknown };
         const selfId = me?.id !== undefined && me?.id !== null ? String(me.id) : null;

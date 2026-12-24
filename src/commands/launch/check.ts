@@ -11,6 +11,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import { resolveCliActiveAccount } from '../../core/qol.ts';
 import { resolveChannelTarget, resolveOrPromptSavedChannel } from '../../core/resolver.ts';
 
@@ -233,14 +234,23 @@ export function registerLaunchCheckCommand(launchCmd: Command): void {
         interactive,
         'Select Telegram account to inspect group rules:'
       );
-      const { client } = await connectAccountClient(activeAccount);
+      const { client } = await withSpinner(
+        `Connecting to Telegram to inspect "${savedTitle || locator}"...`,
+        () => connectAccountClient(activeAccount),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
 
       try {
         await ensureConnected(client);
 
-        const entity = /^-?\d+$/.test(locator)
-          ? await client.getEntity(toBigIntArg(locator) as never)
-          : await client.getEntity(locator);
+        const entity = await withSpinner(
+          `Resolving group entity "${savedTitle || locator}"...`,
+          () =>
+            /^-?\d+$/.test(locator!)
+              ? client.getEntity(toBigIntArg(locator!) as never)
+              : client.getEntity(locator!),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
 
         const isChannel = entity instanceof Api.Channel;
         const isBasicGroup = entity instanceof Api.Chat;

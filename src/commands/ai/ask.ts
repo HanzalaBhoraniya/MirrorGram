@@ -8,6 +8,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import { resolveChannelTarget } from '../../core/resolver.ts';
 import type { AiSearchHitDTO } from '../../types.ts';
 
@@ -168,15 +169,20 @@ export function registerAiAskCommand(aiCmd: Command): void {
         }
       }
 
-      const result = await answerArchiveQuestion({
-        question,
-        chatId: chatIdFilter,
-        topK,
-        dryRun: globalOpts.dryRun,
-        model: cmdOpts.aiModel,
-        configPath: globalOpts.configPath,
-        ignoreConfig: globalOpts.ignoreConfig,
-      });
+      const result = await withSpinner(
+        globalOpts.dryRun ? 'Searching local archive...' : 'Searching archive & asking Gemini...',
+        () =>
+          answerArchiveQuestion({
+            question,
+            chatId: chatIdFilter,
+            topK,
+            dryRun: globalOpts.dryRun,
+            model: cmdOpts.aiModel,
+            configPath: globalOpts.configPath,
+            ignoreConfig: globalOpts.ignoreConfig,
+          }),
+        { json: globalOpts.json, color: globalOpts.color, delayMs: 80 }
+      );
 
       if (globalOpts.json) {
         emitJson(result);

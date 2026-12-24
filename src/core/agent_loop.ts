@@ -4,6 +4,7 @@ import {
   DEFAULT_MAX_AGENT_TURNS_V2,
   DEFAULT_MAX_READ_TOOLS_PER_TURN,
   buildStage2SystemPrompt,
+  detectDeterministicHandoff,
   parseStage2DecisionText,
   resolveHandoffTarget,
   runStage1DomainRouter,
@@ -335,7 +336,7 @@ export async function runAgentLoop(options: {
         config,
         jsonMode: true,
         temperature: 0.1,
-        maxTokens: 700,
+        maxTokens: 1536,
       }));
 
   const messages: AiChatMessage[] = [
@@ -599,7 +600,7 @@ export async function runAgentErrorRecovery(options: {
         config,
         jsonMode: true,
         temperature: 0.1,
-        maxTokens: 320,
+        maxTokens: 1024,
       }));
 
   try {
@@ -688,6 +689,19 @@ export async function runTwoStageAgentLoop(options: {
     Math.min(6, options.maxReadToolsPerTurn ?? DEFAULT_MAX_READ_TOOLS_PER_TURN)
   );
 
+  // Zero-LLM deterministic credential/account/API-key handoff before Stage 1
+  const fastHandoff = detectDeterministicHandoff(options.userRequest);
+  if (fastHandoff) {
+    return {
+      status: 'handoff',
+      domains: [],
+      handoff: fastHandoff,
+      turnsUsed: 0,
+      toolCallsMade: 0,
+      history: [],
+    };
+  }
+
   // Stage 1: tiny domain picker
   let route;
   try {
@@ -761,7 +775,7 @@ export async function runTwoStageAgentLoop(options: {
         config,
         jsonMode: true,
         temperature: 0.1,
-        maxTokens: 900,
+        maxTokens: 2048,
       }));
 
   const messages: AiChatMessage[] = [

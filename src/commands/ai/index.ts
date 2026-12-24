@@ -15,6 +15,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import { resolveCliActiveAccount } from '../../core/qol.ts';
 import { resolveOrPromptSavedChannel } from '../../core/resolver.ts';
 import type { AiArchiveMessageDTO } from '../../types.ts';
@@ -145,7 +146,11 @@ export function registerAiIndexCommand(aiCmd: Command): void {
         interactive,
         'Select Telegram account to read messages for indexing:'
       );
-      const { client } = await connectAccountClient(activeAccount);
+      const { client } = await withSpinner(
+        'Connecting to Telegram...',
+        () => connectAccountClient(activeAccount),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
 
       try {
         await ensureConnected(client);
@@ -162,12 +167,22 @@ export function registerAiIndexCommand(aiCmd: Command): void {
         const chatUsername = saved.channel.username;
         const batch: AiArchiveMessageDTO[] = [];
 
-        for await (const msg of client.iterMessages(peer as never, { limit })) {
-          if (!(msg instanceof Api.Message)) continue;
-          if (range && (msg.id < range.start || msg.id > range.end)) continue;
-          const dto = extractArchiveMessageFromTelegram(msg, chatId, chatTitle, chatUsername);
-          if (dto) batch.push(dto);
-        }
+        await withSpinner(
+          `Indexing messages from "${chatTitle}"...`,
+          async (update) => {
+            for await (const msg of client.iterMessages(peer as never, { limit })) {
+              if (!(msg instanceof Api.Message)) continue;
+              if (range && (msg.id < range.start || msg.id > range.end)) continue;
+              const dto = extractArchiveMessageFromTelegram(msg, chatId, chatTitle, chatUsername);
+              if (dto) batch.push(dto);
+              if (batch.length > 0 && batch.length % 25 === 0) {
+                update(`Indexing "${chatTitle}" (${batch.length} messages)...`);
+              }
+            }
+            update(`Indexed ${batch.length} message(s) from "${chatTitle}"`);
+          },
+          { json: globalOpts.json, color: globalOpts.color }
+        );
 
         const indexedCount = db.upsertAiArchiveMessages(batch);
         const stats = db.getAiArchiveStats(chatId);

@@ -15,6 +15,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { createItemProgress, withSpinner } from '../../core/progress.ts';
 import {
   resolveChannelTarget,
   resolveOrPromptSavedChannel,
@@ -155,7 +156,17 @@ export function registerCatalogListChannelCommand(catalogCmd: Command): void {
       process.on('SIGINT', onSigInt);
 
       let lastLogCount = jobManager.getState().logs.length;
+      let listBar: ReturnType<typeof createItemProgress> | null = null;
       const unsub = jobManager.subscribe((state) => {
+        if (!globalOpts.json && state.status === 'running' && state.overall_total && state.overall_total > 0) {
+          if (!listBar) {
+            listBar = createItemProgress('List channel', state.overall_total, {
+              json: globalOpts.json,
+              color: globalOpts.color,
+            });
+          }
+          listBar.set(state.overall_done, state.phase);
+        }
         if (state.logs.length > lastLogCount) {
           for (const entry of state.logs.slice(lastLogCount)) {
             writeLog(globalOpts, entry.level, entry.message);
@@ -173,12 +184,16 @@ export function registerCatalogListChannelCommand(catalogCmd: Command): void {
           const pool = new Map<string, TelegramClient>();
           try {
             if (!sourceRecord) {
-              writeLog(globalOpts, 'info', `Resolving source "${sourceLocator}"...`);
-              const resolved = await findWorkingAccountForChannel(sourceLocator, {
-                requireCanPost: false,
-                pool,
-                persist: false,
-              });
+              const resolved = await withSpinner(
+                `Resolving source "${sourceLocator}"...`,
+                () =>
+                  findWorkingAccountForChannel(sourceLocator, {
+                    requireCanPost: false,
+                    pool,
+                    persist: false,
+                  }),
+                { json: globalOpts.json, color: globalOpts.color }
+              );
               sourceRecord = resolved.channel;
             }
             writeLog(
@@ -196,6 +211,7 @@ export function registerCatalogListChannelCommand(catalogCmd: Command): void {
             });
             summary = `Image List Channel "${destRecord.title}" updated with ${indexedCount} new image post(s).`;
           } finally {
+            (listBar as ReturnType<typeof createItemProgress> | null)?.clear();
             for (const client of pool.values()) {
               await client.disconnect().catch(() => {});
             }
@@ -240,6 +256,7 @@ export function registerCatalogListChannelCommand(catalogCmd: Command): void {
           );
         }
       } finally {
+        (listBar as ReturnType<typeof createItemProgress> | null)?.clear();
         unsub();
         process.off('SIGINT', onSigInt);
       }

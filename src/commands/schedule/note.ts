@@ -12,6 +12,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import { resolveCliActiveAccount } from '../../core/qol.ts';
 import { accountDisplayName } from '../../../server/telegramClient.ts';
 
@@ -92,7 +93,11 @@ export async function executeQuickNoteAction(
     interactive,
     'Select Telegram account for Saved Messages:'
   );
-  const { client } = await connectAccountClient(account);
+  const { client } = await withSpinner(
+    'Connecting to Telegram...',
+    () => connectAccountClient(account),
+    { json: globalOpts.json, color: globalOpts.color }
+  );
   try {
     let sent: { id?: number } | null = null;
     if (mediaPath) {

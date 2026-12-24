@@ -13,6 +13,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   normalizeDialogItem,
   resolveCliActiveAccount,
@@ -82,22 +83,29 @@ export function registerInboxUnreadCommand(inboxCmd: Command): void {
         'Select Telegram account to inspect unread inbox:'
       );
 
-      const spinner = !globalOpts.json && process.stdout.isTTY ? p.spinner() : null;
-      spinner?.start(`Fetching unread dialogs for ${accountDisplayName(account)}...`);
-      const { client } = await connectAccountClient(account);
+      const { client } = await withSpinner(
+        `Connecting ${accountDisplayName(account)} to Telegram...`,
+        () => connectAccountClient(account),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
 
       try {
-        const rawDialogs = (await client.getDialogs({ limit: 500 })) as unknown as RawDialogLike[];
-        const normalized = rawDialogs
-          .map((d) => normalizeDialogItem(d))
-          .filter((d): d is NormalizedDialogItem => d !== null);
+        const unread = await withSpinner(
+          `Fetching unread dialogs for ${accountDisplayName(account)}...`,
+          async () => {
+            const rawDialogs = (await client.getDialogs({ limit: 500 })) as unknown as RawDialogLike[];
+            const normalized = rawDialogs
+              .map((d) => normalizeDialogItem(d))
+              .filter((d): d is NormalizedDialogItem => d !== null);
 
-        const unread = filterUnreadDialogs(
-          normalized,
-          typeNorm as DialogCategory | 'all',
-          limit
+            return filterUnreadDialogs(
+              normalized,
+              typeNorm as DialogCategory | 'all',
+              limit
+            );
+          },
+          { json: globalOpts.json, color: globalOpts.color }
         );
-        spinner?.stop(`Found ${unread.length} unread dialog(s).`);
 
         if (globalOpts.json) {
           emitJson({
@@ -212,7 +220,6 @@ export function registerInboxUnreadCommand(inboxCmd: Command): void {
           writeLog(globalOpts, 'success', `Marked "${target.title}" as read (${method}).`);
         }
       } finally {
-        spinner?.stop('');
         await client.disconnect().catch(() => {});
       }
     });

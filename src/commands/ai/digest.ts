@@ -22,6 +22,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   normalizeDialogItem,
   resolveCliActiveAccount,
@@ -302,7 +303,11 @@ export function registerAiDigestCommand(aiCmd: Command): void {
         interactive,
         'Select Telegram account to read messages for digest:'
       );
-      const { client } = await connectAccountClient(activeAccount);
+      const { client } = await withSpinner(
+        'Connecting to Telegram for digest...',
+        () => connectAccountClient(activeAccount),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
       const collected: DigestSourceMessage[] = [];
 
       try {

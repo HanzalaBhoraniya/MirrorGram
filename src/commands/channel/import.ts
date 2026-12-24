@@ -10,6 +10,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import { normalizeRoleFilter, parseChannelInput } from '../../core/resolver.ts';
 import {
   listAccountChannelDialogs,
@@ -78,33 +79,29 @@ export function registerChannelImportCommand(channelCmd: Command): void {
           return;
         }
 
-        const spinner = !globalOpts.json && process.stdout.isTTY ? p.spinner() : null;
-        spinner?.start(`Resolving ${locator}...`);
-        try {
-          const channel = await registerChannelManual(locator, channelType);
-          spinner?.stop(`Registered "${channel.title}".`);
-          const payload = {
-            ok: true,
-            mode: 'manual',
-            channel: {
-              channel_id: String(channel.channel_id),
-              title: channel.title,
-              channel_type: channel.channel_type,
-              username: channel.username ? `@${channel.username}` : null,
-            },
-          };
-          if (globalOpts.json) {
-            emitJson(payload);
-          } else {
-            writeLog(
-              globalOpts,
-              'success',
-              `Registered ${c.bold(channel.title)} (${c.dim(String(channel.channel_id))}) as ${c.cyan(channel.channel_type.toUpperCase())}.`
-            );
-          }
-        } catch (err) {
-          spinner?.stop('Manual registration failed.');
-          throw err;
+        const channel = await withSpinner(
+          `Resolving ${locator}...`,
+          () => registerChannelManual(locator, channelType),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
+        const payload = {
+          ok: true,
+          mode: 'manual',
+          channel: {
+            channel_id: String(channel.channel_id),
+            title: channel.title,
+            channel_type: channel.channel_type,
+            username: channel.username ? `@${channel.username}` : null,
+          },
+        };
+        if (globalOpts.json) {
+          emitJson(payload);
+        } else {
+          writeLog(
+            globalOpts,
+            'success',
+            `Registered ${c.bold(channel.title)} (${c.dim(String(channel.channel_id))}) as ${c.cyan(channel.channel_type.toUpperCase())}.`
+          );
         }
         return;
       }
@@ -165,16 +162,11 @@ export function registerChannelImportCommand(channelCmd: Command): void {
         return;
       }
 
-      const spinner = !globalOpts.json && process.stdout.isTTY ? p.spinner() : null;
-      spinner?.start(`Fetching channel dialogs for ${selectedAccount.masked_phone}...`);
-      let dialogs: DialogChannelPreview[];
-      try {
-        dialogs = await listAccountChannelDialogs(selectedAccount.phone);
-        spinner?.stop(`Found ${dialogs.length} channel dialog(s).`);
-      } catch (err) {
-        spinner?.stop('Failed to fetch channel dialogs.');
-        throw err;
-      }
+      const dialogs: DialogChannelPreview[] = await withSpinner(
+        `Fetching channel dialogs for ${selectedAccount.masked_phone}...`,
+        () => listAccountChannelDialogs(selectedAccount!.phone),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
 
       if (dialogs.length === 0) {
         if (globalOpts.json) {

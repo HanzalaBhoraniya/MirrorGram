@@ -2,6 +2,12 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import {
+  createStepTracker,
+  formatBytes,
+  withSpinner,
+  type ProgressBaseOptions,
+} from './progress.ts';
 
 export const UPDATE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const UPDATE_CHECK_TIMEOUT_MS = 1500; // 1.5 seconds max network wait
@@ -160,30 +166,53 @@ export async function runSelfUpdate(options: {
   arch?: string;
   execPath?: string;
   fetchImpl?: typeof fetch;
+  /** Optional live progress display options (strictly stderr, silenced when json: true). */
+  progress?: ProgressBaseOptions | false;
 }): Promise<UpdateResult> {
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
   const execPath = options.execPath ?? process.execPath;
   const assetName = resolvePlatformAssetName(platform, arch);
+  const progressOpts = options.progress && typeof options.progress === 'object' ? options.progress : null;
+  const showFullSteps = Boolean(progressOpts) && !options.checkOnly && !options.dryRun;
+  const tracker = showFullSteps
+    ? createStepTracker(
+        [
+          'Checking latest GitHub release',
+          `Downloading ${assetName}`,
+          'Verifying SHA-256 & installing',
+        ],
+        progressOpts!
+      )
+    : null;
 
-  const response = await fetchFn(GITHUB_RELEASES_LATEST_URL, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': `MirrorGram-CLI/${options.currentVersion}`,
-    },
-  });
+  const fetchRelease = async () => {
+    const response = await fetchFn(GITHUB_RELEASES_LATEST_URL, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `MirrorGram-CLI/${options.currentVersion}`,
+      },
+    });
 
-  if (!response.ok) {
-    throw new Error(
-      `Failed to query GitHub Releases (${response.status} ${response.statusText}).`
-    );
-  }
+    if (!response.ok) {
+      throw new Error(
+        `Failed to query GitHub Releases (${response.status} ${response.statusText}).`
+      );
+    }
 
-  const release = (await response.json()) as GitHubReleasePayload;
-  if (!release?.tag_name) {
-    throw new Error('GitHub Releases API returned an invalid payload (missing tag_name).');
-  }
+    const payload = (await response.json()) as GitHubReleasePayload;
+    if (!payload?.tag_name) {
+      throw new Error('GitHub Releases API returned an invalid payload (missing tag_name).');
+    }
+    return payload;
+  };
+
+  const release = tracker
+    ? await tracker.runSpinnerStep(0, 'Checking latest GitHub release...', fetchRelease)
+    : progressOpts
+      ? await withSpinner('Checking GitHub Releases...', fetchRelease, progressOpts)
+      : await fetchRelease();
 
   const latestVersion = release.tag_name.replace(/^v/i, '');
   const updateAvailable = compareSemver(options.currentVersion, latestVersion) < 0;
@@ -263,23 +292,86 @@ export async function runSelfUpdate(options: {
     );
   }
 
-  const binBuf = Buffer.from(await binRes.arrayBuffer());
-  if (binBuf.length === 0) {
-    throw new Error(`Downloaded binary ${assetName} was empty.`);
+  const contentLengthHeader =
+    typeof binRes.headers?.get === 'function' ? Number(binRes.headers.get('content-length')) : NaN;
+  const expectedTotalBytes =
+    Number.isFinite(contentLengthHeader) && contentLengthHeader > 0
+      ? contentLengthHeader
+      : typeof binaryAsset.size === 'number' && binaryAsset.size > 0
+        ? binaryAsset.size
+        : 0;
+
+  const dlBar = tracker
+    ? tracker.createByteStep(1, `Downloading ${assetName}`, expectedTotalBytes)
+    : null;
+
+  let binBuf: Buffer;
+  try {
+    const reader =
+      binRes.body && typeof binRes.body.getReader === 'function'
+        ? binRes.body.getReader()
+        : null;
+    if (reader) {
+      const chunks: Uint8Array[] = [];
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          chunks.push(value);
+          received += value.byteLength;
+          dlBar?.update(received);
+        }
+      }
+      binBuf = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+    } else {
+      binBuf = Buffer.from(await binRes.arrayBuffer());
+      dlBar?.update(binBuf.length);
+    }
+
+    if (binBuf.length === 0) {
+      throw new Error(`Downloaded binary ${assetName} was empty.`);
+    }
+    dlBar?.finish(`[2/3] Downloaded ${assetName} (${formatBytes(binBuf.length)})`);
+  } catch (err) {
+    dlBar?.fail(err instanceof Error ? err.message : String(err));
+    throw err;
   }
 
   let sha256Verified = false;
-  if (expectedSha) {
-    const actualSha = computeBufferSha256(binBuf);
-    if (actualSha !== expectedSha) {
-      throw new Error(
-        `SHA-256 verification failed for ${assetName} (expected ${expectedSha}, got ${actualSha}). Aborting update.`
-      );
+  const verifyBar = tracker
+    ? tracker.createByteStep(2, 'Verifying SHA-256 & installing', binBuf.length)
+    : null;
+  try {
+    if (expectedSha) {
+      const hasher = crypto.createHash('sha256');
+      const chunkSize = 256 * 1024;
+      for (let offset = 0; offset < binBuf.length; offset += chunkSize) {
+        const slice = binBuf.subarray(offset, Math.min(offset + chunkSize, binBuf.length));
+        hasher.update(slice);
+        verifyBar?.update(Math.min(offset + chunkSize, binBuf.length));
+      }
+      const actualSha = hasher.digest('hex');
+      if (actualSha !== expectedSha) {
+        throw new Error(
+          `SHA-256 verification failed for ${assetName} (expected ${expectedSha}, got ${actualSha}). Aborting update.`
+        );
+      }
+      sha256Verified = true;
+    } else {
+      verifyBar?.update(binBuf.length);
     }
-    sha256Verified = true;
-  }
 
-  replaceBinaryAtomically(execPath, binBuf, platform);
+    replaceBinaryAtomically(execPath, binBuf, platform);
+    verifyBar?.finish(
+      `[3/3] Updated v${options.currentVersion} -> v${latestVersion}${
+        sha256Verified ? ' (SHA-256 verified)' : ''
+      }`
+    );
+  } catch (err) {
+    verifyBar?.fail(err instanceof Error ? err.message : String(err));
+    throw err;
+  }
 
   return {
     ok: true,

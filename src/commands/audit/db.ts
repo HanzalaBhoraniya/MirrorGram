@@ -13,6 +13,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.floor(bytes))} B`;
@@ -56,7 +57,11 @@ export function registerAuditDbCommand(auditCmd: Command): void {
       await initializeCoreStorage();
 
       if (mode === 'verify') {
-        const integrity = db.verifyIntegrity();
+        const integrity = await withSpinner(
+          'Running SQLite integrity check...',
+          async () => db.verifyIntegrity(),
+          { json: globalOpts.json, color: globalOpts.color, delayMs: 80 }
+        );
         const stats = db.getStats();
         const backups = db.listBackups();
 
@@ -117,7 +122,11 @@ export function registerAuditDbCommand(auditCmd: Command): void {
           return;
         }
 
-        const snapshot = db.createSafetyBackup('cli');
+        const snapshot = await withSpinner(
+          'Creating SQLite safety snapshot...',
+          async () => db.createSafetyBackup('cli'),
+          { json: globalOpts.json, color: globalOpts.color, delayMs: 80 }
+        );
         const fullPath = path.join(DB_BACKUP_DIR, snapshot.filename);
         const backups = db.listBackups();
 
@@ -179,7 +188,11 @@ export function registerAuditDbCommand(auditCmd: Command): void {
         }
       }
 
-      const result = db.runIntegrityAndRepair();
+      const result = await withSpinner(
+        'Snapshotting database and running REINDEX + VACUUM recovery...',
+        async () => db.runIntegrityAndRepair(),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
       const stats = db.getStats();
       const backups = db.listBackups();
 

@@ -7,6 +7,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import packageJson from '../package.json' with { type: 'json' };
+import { consumeAgentManualRedirect } from './commands/agent/do.ts';
 import { registerAgentCommands, registerDoAliasCommand } from './commands/agent/index.ts';
 import { registerAiCommands } from './commands/ai/index.ts';
 import { formatGeminiHeaderBadge } from './commands/ai/status.ts';
@@ -289,6 +290,7 @@ async function handleSelfUpdateCommand(
     checkOnly: Boolean(opts.check),
     dryRun: globalOpts.dryRun,
     force: Boolean(opts.force),
+    progress: globalOpts.json ? false : { json: globalOpts.json, color: globalOpts.color },
   });
 
   if (!globalOpts.dryRun) {
@@ -327,6 +329,7 @@ export async function runInteractiveUpdateFlow(params: {
   runUpdate?: typeof runSelfUpdate;
   onCacheWrite?: typeof writeUpdateCache;
   onStatus?: (level: 'info' | 'success' | 'error', msg: string) => void;
+  progress?: import('./core/progress.ts').ProgressBaseOptions | false;
 }): Promise<{
   updated: boolean;
   updateNotice: { update_available: boolean; latest_version: string } | null;
@@ -341,7 +344,10 @@ export async function runInteractiveUpdateFlow(params: {
     updateNotice: { update_available: boolean; latest_version: string } | null;
     latestVersion?: string;
   }> => {
-    const installed = await execUpdate({ currentVersion: params.version });
+    const installed = await execUpdate({
+      currentVersion: params.version,
+      progress: params.progress,
+    });
     persistCache({
       checked_at: Date.now(),
       latest_version: installed.latest_version,
@@ -369,7 +375,11 @@ export async function runInteractiveUpdateFlow(params: {
     return await installNow();
   }
 
-  const check = await execUpdate({ currentVersion: params.version, checkOnly: true });
+  const check = await execUpdate({
+    currentVersion: params.version,
+    checkOnly: true,
+    progress: params.progress,
+  });
   persistCache({
     checked_at: Date.now(),
     latest_version: check.latest_version,
@@ -635,27 +645,17 @@ async function runInteractiveLauncher(version: string): Promise<void> {
       }
 
       if (door === '__self_update__') {
-        const sp = p.spinner();
-        sp.start('Downloading latest MirrorGram release & verifying SHA-256...');
         try {
-          let spinnerStopped = false;
-          const stopSpinner = (msg?: string) => {
-            if (!spinnerStopped) {
-              sp.stop(msg);
-              spinnerStopped = true;
-            }
-          };
           const outcome = await runInteractiveUpdateFlow({
             version,
             installImmediately: true,
+            progress: { color: useColor },
             onStatus: (level, msg) => {
-              stopSpinner();
               if (level === 'success') p.log.success(c.green(msg));
               else if (level === 'error') p.log.error(msg);
               else p.log.info(c.cyan(msg));
             },
           });
-          stopSpinner();
           updateNotice = outcome.updateNotice
             ? {
                 current_version: version,
@@ -670,7 +670,6 @@ async function runInteractiveLauncher(version: string): Promise<void> {
             return;
           }
         } catch (err) {
-          sp.stop('Update failed');
           p.log.error(err instanceof Error ? err.message : String(err));
         }
         continue;
@@ -678,6 +677,9 @@ async function runInteractiveLauncher(version: string): Promise<void> {
 
       if (door === '__door_ai_assistant__') {
         await runParsedSubArgs(['agent']);
+        if (consumeAgentManualRedirect()) {
+          view = 'manual';
+        }
         continue;
       }
 
@@ -700,6 +702,9 @@ async function runInteractiveLauncher(version: string): Promise<void> {
           });
           if (!p.isCancel(launchNow) && launchNow) {
             await runParsedSubArgs(['agent']);
+            if (consumeAgentManualRedirect()) {
+              view = 'manual';
+            }
           }
         }
         continue;
@@ -730,44 +735,25 @@ async function runInteractiveLauncher(version: string): Promise<void> {
     let subArgs: string[] | null = null;
 
     if (selectedDomain === '__self_update__' || selectedDomain === '__update__') {
-      const sp = p.spinner();
       const installImmediately = selectedDomain === '__self_update__';
-      sp.start(
-        installImmediately
-          ? 'Downloading latest MirrorGram release & verifying SHA-256...'
-          : 'Checking GitHub Releases for updates...'
-      );
       try {
-        let spinnerStopped = false;
-        const stopSpinner = (msg?: string) => {
-          if (!spinnerStopped) {
-            sp.stop(msg);
-            spinnerStopped = true;
-          }
-        };
-
         const outcome = await runInteractiveUpdateFlow({
           version,
           installImmediately,
+          progress: { color: useColor },
           onStatus: (level, msg) => {
-            stopSpinner();
             if (level === 'success') p.log.success(c.green(msg));
             else if (level === 'error') p.log.error(msg);
             else p.log.info(c.cyan(msg));
           },
           confirmInstall: async (check) => {
-            stopSpinner(`Update available: v${version} -> v${check.latest_version}`);
             const yes = await p.confirm({
               message: `Download, verify SHA-256, and install MirrorGram v${check.latest_version} now?`,
               initialValue: true,
             });
-            if (p.isCancel(yes) || !yes) return false;
-            sp.start(`Downloading v${check.latest_version} & verifying SHA-256...`);
-            spinnerStopped = false;
-            return true;
+            return !p.isCancel(yes) && Boolean(yes);
           },
         });
-        stopSpinner();
 
         if (outcome.updateNotice) {
           updateNotice = {
@@ -790,7 +776,6 @@ async function runInteractiveLauncher(version: string): Promise<void> {
           return;
         }
       } catch (err) {
-        sp.stop('Update failed');
         p.log.error(err instanceof Error ? err.message : String(err));
       }
       continue;

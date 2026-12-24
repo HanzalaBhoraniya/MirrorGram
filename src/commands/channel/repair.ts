@@ -9,6 +9,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   normalizeRoleFilter,
   resolveOrPromptSavedChannel,
@@ -107,17 +108,11 @@ export function registerChannelRepairCommand(channelCmd: Command): void {
 
       let repairResult: { verifiedAccounts: number; title: string } | null = null;
       if (doRepair) {
-        const spinner = !globalOpts.json && process.stdout.isTTY ? p.spinner() : null;
-        spinner?.start(`Repairing entity for "${channel.title}"...`);
-        try {
-          repairResult = await repairSavedChannelEntity(channelId, activeType);
-          spinner?.stop(
-            `Repaired "${repairResult.title}" (${repairResult.verifiedAccounts} account(s) verified).`
-          );
-        } catch (err) {
-          spinner?.stop('Channel entity repair failed.');
-          throw err;
-        }
+        repairResult = await withSpinner(
+          `Repairing entity for "${channel.title}"...`,
+          () => repairSavedChannelEntity(channelId, activeType),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
       }
 
       const payload = {

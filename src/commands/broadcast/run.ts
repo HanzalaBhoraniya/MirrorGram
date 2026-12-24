@@ -25,6 +25,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { createItemProgress, withSpinner } from '../../core/progress.ts';
 import { accountDisplayName, toBigIntArg } from '../../../server/telegramClient.ts';
 import type { AccountRecord } from '../../../server/db.ts';
 
@@ -419,37 +420,40 @@ export async function executeBroadcastRunAction(
       }
     } else {
       preSelectedAccount = await resolveSendingAccount(cmdOpts.account, interactive);
-      const spinner = !globalOpts.json && process.stdout.isTTY ? p.spinner() : null;
-      spinner?.start(`Connecting ${accountDisplayName(preSelectedAccount)} to resolve recipients...`);
-      const { client } = await connectAccountClient(preSelectedAccount);
-      try {
-        if (useAllChats) {
-          spinner?.message(
-            mutualOnly ? 'Fetching mutual private DM dialogs...' : 'Fetching all private DM dialogs...'
-          );
-          const dialogs = await fetchPrivateDialogsFromTelegram(client, { mutualOnly });
-          recipients.push(...dialogs);
-          targetParts.push(mutualOnly ? 'mutual-dialogs' : 'all-dialogs');
-        }
-        if (adhocUsers.length > 0) {
-          spinner?.message(`Resolving ${adhocUsers.length} @username/ID target(s)...`);
-          const res = await resolveUsersViaTelegram(client, adhocUsers);
-          let resolvedUsers = res.resolved;
-          if (mutualOnly) {
-            resolvedUsers = resolvedUsers.filter((r) => r.is_mutual);
-          }
-          recipients.push(...resolvedUsers);
-          targetParts.push(`to:${adhocUsers.join(',')}`);
-          for (const f of res.failed) {
-            if (!globalOpts.json) {
-              writeLog(globalOpts, 'warn', `Skipped unresolved target "${f.query}": ${f.reason}`);
+      await withSpinner(
+        `Connecting ${accountDisplayName(preSelectedAccount)} to resolve recipients...`,
+        async (update) => {
+          const { client } = await connectAccountClient(preSelectedAccount!);
+          try {
+            if (useAllChats) {
+              update(
+                mutualOnly ? 'Fetching mutual private DM dialogs...' : 'Fetching all private DM dialogs...'
+              );
+              const dialogs = await fetchPrivateDialogsFromTelegram(client, { mutualOnly });
+              recipients.push(...dialogs);
+              targetParts.push(mutualOnly ? 'mutual-dialogs' : 'all-dialogs');
             }
+            if (adhocUsers.length > 0) {
+              update(`Resolving ${adhocUsers.length} @username/ID target(s)...`);
+              const res = await resolveUsersViaTelegram(client, adhocUsers);
+              let resolvedUsers = res.resolved;
+              if (mutualOnly) {
+                resolvedUsers = resolvedUsers.filter((r) => r.is_mutual);
+              }
+              recipients.push(...resolvedUsers);
+              targetParts.push(`to:${adhocUsers.join(',')}`);
+              for (const f of res.failed) {
+                if (!globalOpts.json) {
+                  writeLog(globalOpts, 'warn', `Skipped unresolved target "${f.query}": ${f.reason}`);
+                }
+              }
+            }
+          } finally {
+            await client.disconnect().catch(() => {});
           }
-        }
-        spinner?.stop(`Resolved recipients.`);
-      } finally {
-        await client.disconnect().catch(() => {});
-      }
+        },
+        { json: globalOpts.json, color: globalOpts.color }
+      );
     }
   }
 
@@ -601,10 +605,39 @@ async function executeLiveCampaign(
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
 
-  const { client, label } = await connectAccountClient(account);
+  const { client, label } = await withSpinner(
+    `Connecting sender account ${accountDisplayName(account)}...`,
+    () => connectAccountClient(account),
+    { json: globalOpts.json, color: globalOpts.color }
+  );
   if (!globalOpts.json) {
     writeLog(globalOpts, 'info', `Connected sender account ${c.bold(label)}. Starting paced delivery...`);
   }
+
+  let broadcastBar: ReturnType<typeof createItemProgress> | null = null;
+  let countdownTimer: ReturnType<typeof setInterval> | null = null;
+  const clearCountdown = () => {
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+  };
+  const startCountdown = (msg: string, totalSec: number) => {
+    clearCountdown();
+    if (!broadcastBar || globalOpts.json) return;
+    let rem = Math.max(0, Math.ceil(totalSec));
+    broadcastBar.renderPause(msg, rem);
+    if (!process.stderr.isTTY) return;
+    countdownTimer = setInterval(() => {
+      rem--;
+      if (rem <= 0) {
+        clearCountdown();
+        return;
+      }
+      broadcastBar?.renderPause(msg, rem);
+    }, 1000);
+    if (typeof countdownTimer.unref === 'function') countdownTimer.unref();
+  };
 
   try {
     const summary = await runBroadcastCampaign({
@@ -633,46 +666,49 @@ async function executeLiveCampaign(
       },
       onEvent: (ev) => {
         if (globalOpts.json) return;
+        if (!broadcastBar) {
+          broadcastBar = createItemProgress('Broadcast', ev.total, {
+            json: globalOpts.json,
+            color: globalOpts.color,
+          });
+        }
         const labelRecip = formatRecipientDisplayName(ev.recipient);
         if (ev.type === 'sent') {
-          writeLog(
-            globalOpts,
-            'success',
-            `[${ev.index}/${ev.total}] Sent to ${c.bold(labelRecip)}`
-          );
+          clearCountdown();
+          broadcastBar.set(ev.index, `sent ${labelRecip}`);
         } else if (ev.type === 'skipped') {
-          writeLog(
-            globalOpts,
-            'warn',
-            `[${ev.index}/${ev.total}] Skipped ${labelRecip} (${ev.reason || 'skipped'})`
-          );
+          clearCountdown();
+          broadcastBar.skip(ev.reason || 'skipped', 1);
+          broadcastBar.set(ev.index, `skip ${labelRecip}`);
         } else if (ev.type === 'failed') {
-          writeLog(
-            globalOpts,
-            'error',
-            `[${ev.index}/${ev.total}] Failed ${labelRecip}: ${ev.reason || 'unknown error'}`
-          );
+          clearCountdown();
+          broadcastBar.fail(ev.reason || 'error', 1);
+          broadcastBar.set(ev.index, `fail ${labelRecip}`);
         } else if (ev.type === 'flood_wait') {
-          writeLog(
-            globalOpts,
-            'warn',
-            `[${ev.index}/${ev.total}] Telegram FloodWait on ${labelRecip} — waiting ${ev.waitSeconds}s before retry...`
-          );
+          startCountdown(`FloodWait on ${labelRecip}`, ev.waitSeconds || 5);
         } else if (ev.type === 'peer_flood') {
+          clearCountdown();
+          broadcastBar.abort(`PEER_FLOOD on ${labelRecip}`);
           writeLog(
             globalOpts,
             'error',
             `[${ev.index}/${ev.total}] PEER_FLOOD circuit-breaker triggered on ${labelRecip} (${ev.reason}).`
           );
         } else if (ev.type === 'delay') {
-          writeLog(
-            globalOpts,
-            'info',
-            c.dim(`Waiting ${ev.waitSeconds}s before next recipient...`)
-          );
+          startCountdown('Pacing cooldown', ev.waitSeconds || 1);
         }
       },
     });
+    clearCountdown();
+    if (broadcastBar) {
+      if (summary.halted_reason === 'completed') {
+        (broadcastBar as ReturnType<typeof createItemProgress>).finish(
+          `Broadcast #${summary.campaign.id}: ${summary.campaign.sent_count} sent, ${summary.campaign.skipped_count} skipped, ${summary.campaign.failed_count} failed`
+        );
+      } else {
+        (broadcastBar as ReturnType<typeof createItemProgress>).clear();
+      }
+    }
 
     db.flush();
 

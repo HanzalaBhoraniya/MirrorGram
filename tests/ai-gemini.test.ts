@@ -62,7 +62,7 @@ test('listGeminiModels sends x-goog-api-key header, follows nextPageToken pagina
   try {
     const out = runIsolatedScript(tmpDir, `
       import assert from 'node:assert/strict';
-      import { listGeminiModels, formatTokenLimit } from './src/core/ai_client.ts';
+      import { listGeminiModels, listGeminiModelsWithMeta, formatTokenLimit } from './src/core/ai_client.ts';
 
       const fakeKey = 'AIzaSyLiveModelsSecretKey1234567890';
       const seenUrls = [];
@@ -130,24 +130,121 @@ test('listGeminiModels sends x-goog-api-key header, follows nextPageToken pagina
               displayName: 'Gemini Flash TTS',
               supportedGenerationMethods: ['generateContent'],
             },
+            {
+              name: 'models/gemini-4-helium',
+              displayName: 'Gemini 4 Helium',
+              description: 'General-purpose reasoning model',
+              inputTokenLimit: 1048576,
+              outputTokenLimit: 65536,
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/imagen-3.0-generate-002',
+              displayName: 'Imagen 3',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/gemini-2.5-flash-image',
+              displayName: 'Gemini Flash Image',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/veo-2.0-generate-001',
+              displayName: 'Veo 2',
+              description: 'Video generation model',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/lyria-realtime-exp',
+              displayName: 'Lyria',
+              description: 'Music generation model',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/gemini-live-2.5-flash-preview',
+              displayName: 'Gemini Live',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/gemini-2.5-flash-native-audio',
+              displayName: 'Native Audio',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/gemini-robotics-er-1.5-preview',
+              displayName: 'Gemini Robotics',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/gemini-2.5-computer-use-preview',
+              displayName: 'Computer Use',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/deep-research-pro-preview',
+              displayName: 'Deep Research',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/aqa',
+              displayName: 'AQA',
+              description: 'Attributed Question Answering',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/nano-banana-pro',
+              displayName: 'Nano Banana',
+              description: 'Image editing model',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/gemini-bidi-exp',
+              displayName: 'Gemini Bidi',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/gemini-multimodal-out',
+              displayName: 'Gemini Text+Image Out',
+              outputModalities: ['TEXT', 'IMAGE'],
+              supportedGenerationMethods: ['generateContent'],
+            },
           ],
         }), { status: 200 });
       };
 
-      const models = await listGeminiModels(fakeKey, { fetchImpl: mockFetch });
+      const meta = await listGeminiModelsWithMeta(fakeKey, { fetchImpl: mockFetch });
       assert.equal(seenUrls.length, 2, 'Should follow nextPageToken pagination');
 
-      const ids = models.map((m) => m.id);
+      const ids = meta.models.map((m) => m.id);
       assert.equal(ids.some((id) => id.startsWith('models/')), false, 'models/ prefix must be stripped');
       assert.equal(ids.includes('text-embedding-004'), false, 'Embedding-only models must be excluded');
       assert.equal(ids.includes('gemini-embedding-001'), false, 'Embedding-only models must be excluded');
+      assert.equal(ids.includes('gemini-2.5-flash-tts'), false, 'TTS models must be hidden by default');
+      assert.equal(ids.includes('imagen-3.0-generate-002'), false, 'Imagen must be hidden');
+      assert.equal(ids.includes('gemini-2.5-flash-image'), false, 'Image gen must be hidden');
+      assert.equal(ids.includes('veo-2.0-generate-001'), false, 'Veo must be hidden');
+      assert.equal(ids.includes('lyria-realtime-exp'), false, 'Lyria must be hidden');
+      assert.equal(ids.includes('gemini-live-2.5-flash-preview'), false, 'Live must be hidden');
+      assert.equal(ids.includes('gemini-2.5-flash-native-audio'), false, 'Native audio must be hidden');
+      assert.equal(ids.includes('gemini-robotics-er-1.5-preview'), false, 'Robotics must be hidden');
+      assert.equal(ids.includes('gemini-2.5-computer-use-preview'), false, 'Computer use must be hidden');
+      assert.equal(ids.includes('deep-research-pro-preview'), false, 'Deep research must be hidden');
+      assert.equal(ids.includes('aqa'), false, 'AQA must be hidden');
+      assert.equal(ids.includes('nano-banana-pro'), false, 'Nano banana must be hidden');
+      assert.equal(ids.includes('gemini-bidi-exp'), false, 'Bidi must be hidden');
+      assert.equal(ids.includes('gemini-multimodal-out'), false, 'Non-text output modality must be hidden');
       assert.deepEqual(ids, [
         'gemini-2.0-flash',
         'gemini-2.5-flash',
         'gemini-2.5-pro',
-        'gemini-2.5-flash-tts',
+        'gemini-4-helium',
         'gemma-3-27b-it',
       ]);
+      assert.ok(meta.hiddenCount >= 13, 'Should report hidden specialized count');
+
+      const allModels = await listGeminiModels(fakeKey, { fetchImpl: mockFetch, includeAll: true });
+      assert.equal(allModels.some((m) => m.id === 'gemini-2.5-flash-tts'), true, 'includeAll should return TTS model');
+      assert.equal(allModels.some((m) => m.id === 'imagen-3.0-generate-002'), true, 'includeAll should return Imagen model');
       assert.equal(formatTokenLimit(1048576), '1M tokens');
       assert.equal(formatTokenLimit(131072), '131K tokens');
 
@@ -381,3 +478,151 @@ test('Unconfigured Gemini leaves non-AI commands unaffected and reports ○ Gemi
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('callAiChat handles thought:true parts, retries MAX_TOKENS once, diagnoses blockReason, and redacts AQ. keys', () => {
+  const tmpDir = createTempDir('mirrorgram-gemini-helium-');
+  try {
+    const out = runIsolatedScript(tmpDir, `
+      import assert from 'node:assert/strict';
+      import { callAiChat, verifyGeminiConnection } from './src/core/ai_client.ts';
+      import { redactText } from './server/paths.ts';
+
+      const aqSecret = 'AQ.Ab8RN6SampleGeminiKey1234567890_xyz';
+      const aizaSecret = 'AIzaSySampleLegacyGeminiKey1234567890';
+      const redacted = redactText('keys: ' + aqSecret + ' and ' + aizaSecret);
+      assert.equal(redacted.includes(aqSecret), false, 'AQ. key must be redacted');
+      assert.equal(redacted.includes(aizaSecret), false, 'AIza key must be redacted');
+      assert.equal((redacted.match(/<AI_KEY_REDACTED>/g) || []).length, 2);
+
+      const baseCfg = {
+        chat: {
+          provider: 'gemini',
+          model: 'gemini-4-helium',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          apiKey: aqSecret,
+        },
+        fallback: null,
+        stt: {
+          provider: 'gemini',
+          model: 'gemini-4-helium',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          apiKey: aqSecret,
+        },
+        configured: true,
+        sttConfigured: true,
+        sources: { provider: 'gemini', apiKey: 'test', model: 'test' },
+      };
+
+      // 1. Filters out thought:true parts and joins remaining visible text parts
+      const thoughtResp = await callAiChat({
+        messages: [{ role: 'user', content: 'Route this' }],
+        config: baseCfg,
+        jsonMode: true,
+        maxTokens: 1024,
+        fetchImpl: async () => new Response(JSON.stringify({
+          candidates: [{
+            content: {
+              parts: [
+                { text: 'internal chain of thought', thought: true },
+                { text: '{"domains":["download"],' },
+                { text: '"handoff":null,"direct_reply":null}' },
+              ],
+            },
+            finishReason: 'STOP',
+          }],
+          usageMetadata: { thoughtsTokenCount: 120, candidatesTokenCount: 18 },
+        }), { status: 200 }),
+      });
+      assert.equal(thoughtResp.text, '{"domains":["download"],"handoff":null,"direct_reply":null}');
+
+      // 2. MAX_TOKENS with empty visible text retries once with higher maxOutputTokens
+      let maxTokenAttempts = 0;
+      const seenMaxBudgets = [];
+      const retryOk = await callAiChat({
+        messages: [{ role: 'user', content: 'Hello' }],
+        config: baseCfg,
+        maxTokens: 512,
+        fetchImpl: async (_url, init) => {
+          maxTokenAttempts++;
+          const body = JSON.parse(String(init.body));
+          seenMaxBudgets.push(body.generationConfig.maxOutputTokens);
+          if (maxTokenAttempts === 1) {
+            return new Response(JSON.stringify({
+              candidates: [{
+                content: { parts: [{ text: 'thinking...', thought: true }] },
+                finishReason: 'MAX_TOKENS',
+              }],
+              usageMetadata: { thoughtsTokenCount: 512 },
+            }), { status: 200 });
+          }
+          return new Response(JSON.stringify({
+            candidates: [{
+              content: { parts: [{ text: 'Recovered answer' }] },
+              finishReason: 'STOP',
+            }],
+          }), { status: 200 });
+        },
+      });
+      assert.equal(maxTokenAttempts, 2);
+      assert.ok(seenMaxBudgets[1] >= 2048);
+      assert.equal(retryOk.text, 'Recovered answer');
+
+      // 3. MAX_TOKENS still empty returns clear diagnostic error (not bare empty response)
+      await assert.rejects(
+        () => callAiChat({
+          messages: [{ role: 'user', content: 'Hello' }],
+          config: baseCfg,
+          maxTokens: 512,
+          fetchImpl: async () => new Response(JSON.stringify({
+            candidates: [{
+              content: { parts: [{ text: 'thinking', thought: true }] },
+              finishReason: 'MAX_TOKENS',
+            }],
+            usageMetadata: { thoughtsTokenCount: 2048 },
+          }), { status: 200 }),
+        }),
+        /MAX_TOKENS.*thoughtsTokenCount: 2048/i
+      );
+
+      // 4. promptFeedback.blockReason surfaces clear plain-English error
+      await assert.rejects(
+        () => callAiChat({
+          messages: [{ role: 'user', content: 'Blocked prompt' }],
+          config: baseCfg,
+          fetchImpl: async () => new Response(JSON.stringify({
+            promptFeedback: { blockReason: 'SAFETY' },
+            candidates: [],
+          }), { status: 200 }),
+        }),
+        /blockReason: SAFETY/i
+      );
+
+      // 5. verifyGeminiConnection omits thinkingConfig cleanly on HTTP 400 mentioning thinking
+      let verifyCalls = 0;
+      const verifyRes = await verifyGeminiConnection(aqSecret, 'gemini-4-helium', {
+        fetchImpl: async (_url, init) => {
+          verifyCalls++;
+          const body = JSON.parse(String(init.body));
+          if (verifyCalls === 1) {
+            assert.ok(body.generationConfig.thinkingConfig);
+            return new Response(JSON.stringify({
+              error: { message: 'Invalid argument: thinkingConfig is not supported on this model' },
+            }), { status: 400 });
+          }
+          assert.equal(body.generationConfig.thinkingConfig, undefined);
+          return new Response(JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'OK' }] }, finishReason: 'STOP' }],
+          }), { status: 200 });
+        },
+      });
+      assert.equal(verifyRes.connected, true);
+      assert.equal(verifyCalls, 2);
+
+      console.log('HELIUM_HARDENING_OK');
+    `);
+    assert.equal(out, 'HELIUM_HARDENING_OK');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

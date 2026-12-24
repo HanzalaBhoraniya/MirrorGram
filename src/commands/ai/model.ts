@@ -2,7 +2,8 @@ import * as p from '@clack/prompts';
 import type { Command } from 'commander';
 import {
   formatTokenLimit,
-  listGeminiModels,
+  isTextGenerationModel,
+  listGeminiModelsWithMeta,
   maskSecret,
   resolveAiConfig,
   saveGeminiVerificationStatus,
@@ -23,15 +24,18 @@ import {
   type Colorizer,
   type GlobalCliOptions,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import { printConnectedCard } from './status.ts';
 
 interface AiModelCmdOptions {
   list?: boolean;
+  all?: boolean;
   set?: string;
 }
 
 export interface RunChangeGeminiModelOptions {
   list?: boolean;
+  all?: boolean;
   set?: string;
   globalOpts: GlobalCliOptions;
   interactive: boolean;
@@ -75,22 +79,29 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
   }
 
   const maskedKey = maskSecret(resolved.chat.apiKey);
-  let spinner: ReturnType<typeof p.spinner> | null = null;
-  if (interactive && !globalOpts.json) {
-    spinner = p.spinner();
-    spinner.start('Connecting to Gemini & fetching available models...');
-  }
+  const includeAll = Boolean(opts.list && opts.all);
 
   let models: GeminiModelInfo[];
+  let allModels: GeminiModelInfo[];
+  let textModelCount = 0;
+  let hiddenCount = 0;
   try {
-    models = await listGeminiModels(resolved.chat.apiKey, {
-      fetchImpl: opts.fetchImpl,
-      baseUrl: resolved.chat.baseUrl,
-    });
-    if (spinner) spinner.stop(`Found ${models.length} live Gemini model(s).`);
+    const meta = await withSpinner(
+      'Connecting to Gemini & fetching available models...',
+      () =>
+        listGeminiModelsWithMeta(resolved.chat.apiKey, {
+          fetchImpl: opts.fetchImpl,
+          baseUrl: resolved.chat.baseUrl,
+          includeAll,
+        }),
+      { json: globalOpts.json, color: globalOpts.color }
+    );
+    models = meta.models;
+    allModels = meta.allModels;
+    hiddenCount = meta.hiddenCount;
+    textModelCount = meta.totalGenerateContent - meta.hiddenCount;
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    if (spinner) spinner.stop('Connection Failed');
     if (globalOpts.json) {
       emitJson({
         ok: false,
@@ -103,7 +114,8 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
     throw new CliExitError(`● Connection Failed — ${reason}`, 1);
   }
 
-  if (models.length === 0) {
+  const effectivePool = opts.set ? allModels : models;
+  if (effectivePool.length === 0) {
     throw new CliExitError(
       'No Gemini models supporting generateContent were returned for this API key.',
       1
@@ -117,7 +129,9 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
         provider: 'gemini',
         api_key_masked: maskedKey,
         current_model: resolved.chat.model,
+        include_all: includeAll,
         count: models.length,
+        hidden_count: includeAll ? 0 : hiddenCount,
         models: models.map((m) => ({
           id: m.id,
           display_name: m.displayName,
@@ -125,6 +139,7 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
           input_token_limit: m.inputTokenLimit,
           output_token_limit: m.outputTokenLimit,
           current: m.id === resolved.chat.model,
+          text_model: isTextGenerationModel(m),
         })),
       });
       return;
@@ -140,7 +155,12 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
       ]),
       c
     );
-    process.stdout.write(`\n${table}\n\n${c.dim(`${models.length} model(s) available for ${maskedKey}.`)}\n`);
+    const summaryLine = includeAll
+      ? `Showing all ${models.length} generateContent model(s) for ${maskedKey}.`
+      : `Showing ${models.length} text model(s)${
+          hiddenCount > 0 ? ` (${hiddenCount} non-text/specialized models hidden)` : ''
+        } for ${maskedKey}.`;
+    process.stdout.write(`\n${table}\n\n${c.dim(summaryLine)}\n`);
     return;
   }
 
@@ -148,7 +168,7 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
 
   if (opts.set) {
     const normalizedTarget = opts.set.trim().replace(/^models\//, '');
-    selectedModel = models.find(
+    selectedModel = allModels.find(
       (m) => m.id.toLowerCase() === normalizedTarget.toLowerCase()
     );
     if (!selectedModel) {
@@ -161,6 +181,13 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
         2
       );
     }
+    if (!isTextGenerationModel(selectedModel) && !globalOpts.json) {
+      writeLog(
+        globalOpts,
+        'warn',
+        `"${selectedModel.id}" appears to be a specialized/non-text model and may not work reliably with AI Assistant chat.`
+      );
+    }
   } else {
     if (!interactive) {
       throw new CliExitError(
@@ -169,8 +196,21 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
       );
     }
 
+    if (models.length === 0) {
+      throw new CliExitError(
+        'No general-purpose text Gemini models supporting generateContent were returned for this API key.',
+        1
+      );
+    }
+
+    if (hiddenCount > 0) {
+      p.log.message(
+        c.dim(`Showing ${models.length} text models (${hiddenCount} non-text/specialized models hidden)`)
+      );
+    }
+
     const pickedId = await p.select({
-      message: 'Select active Gemini model:',
+      message: 'Select active Gemini text model:',
       initialValue: models.some((m) => m.id === resolved.chat.model)
         ? resolved.chat.model
         : models[0].id,
@@ -193,7 +233,7 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
       previous_model: resolved.chat.model,
       next_model: selectedModel.id,
       display_name: selectedModel.displayName,
-      available_model_count: models.length,
+      available_model_count: textModelCount,
     };
     if (globalOpts.json) {
       emitJson(payload);
@@ -207,27 +247,22 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
     return;
   }
 
-  let testSpinner: ReturnType<typeof p.spinner> | null = null;
-  if (interactive && !globalOpts.json) {
-    testSpinner = p.spinner();
-    testSpinner.start(`Testing live connection with ${selectedModel.id}...`);
-  }
-
-  const verification = await verifyGeminiConnection(resolved.chat.apiKey, selectedModel.id, {
-    fetchImpl: opts.fetchImpl,
-    baseUrl: resolved.chat.baseUrl,
-    displayName: selectedModel.displayName,
-    availableModelCount: models.length,
-  });
-
-  if (testSpinner) {
-    testSpinner.stop(verification.connected ? 'Live connection verified.' : 'Connection Failed');
-  }
+  const verification = await withSpinner(
+    `Testing live connection with ${selectedModel.id}...`,
+    () =>
+      verifyGeminiConnection(resolved.chat.apiKey, selectedModel.id, {
+        fetchImpl: opts.fetchImpl,
+        baseUrl: resolved.chat.baseUrl,
+        displayName: selectedModel.displayName,
+        availableModelCount: textModelCount,
+      }),
+    { json: globalOpts.json, color: globalOpts.color }
+  );
 
   if (!verification.connected) {
     saveGeminiVerificationStatus(verification, {
       displayName: selectedModel.displayName,
-      availableModelCount: models.length,
+      availableModelCount: textModelCount,
     });
     if (globalOpts.json) {
       emitJson({
@@ -252,7 +287,7 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
   db.setAiSetting('ai.model', selectedModel.id);
   saveGeminiVerificationStatus(verification, {
     displayName: selectedModel.displayName,
-    availableModelCount: models.length,
+    availableModelCount: textModelCount,
   });
 
   if (globalOpts.json) {
@@ -266,7 +301,7 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
       display_name: selectedModel.displayName,
       latency_ms: verification.latencyMs,
       checked_at: verification.checkedAt,
-      available_model_count: models.length,
+      available_model_count: textModelCount,
     });
     return;
   }
@@ -275,7 +310,7 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
     status: verification,
     maskedKey,
     displayName: selectedModel.displayName,
-    availableModelCount: models.length,
+    availableModelCount: textModelCount,
     c,
     interactive,
     showTip: false,
@@ -286,7 +321,8 @@ export function registerAiModelCommand(aiCmd: Command): void {
   aiCmd
     .command('model')
     .description('Switch or list live Gemini models using your saved API key (no re-entry needed)')
-    .option('--list', 'List all live generateContent models available to your Gemini API key')
+    .option('--list', 'List live general-purpose text Gemini models available to your API key')
+    .option('--all', 'With --list, include specialized/non-text generateContent models for debugging')
     .option('--set <model_id>', 'Validate and switch directly to the given Gemini model ID')
     .action(async (cmdOpts: AiModelCmdOptions, command: Command) => {
       const globalOpts = resolveGlobalOptions(command);
@@ -296,6 +332,7 @@ export function registerAiModelCommand(aiCmd: Command): void {
       await initializeCoreStorage();
       await runChangeGeminiModel({
         list: Boolean(cmdOpts.list),
+        all: Boolean(cmdOpts.all),
         set: cmdOpts.set,
         globalOpts,
         interactive,

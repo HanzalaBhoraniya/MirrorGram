@@ -23,6 +23,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   parseChannelInput,
   resolveChannelTarget,
@@ -982,13 +983,16 @@ export async function executeExportAction(
 
   try {
     const locator = sourceRecord ? String(sourceRecord.channel_id) : externalLocator!;
-    writeLog(globalOpts, 'info', `Connecting to "${channelTitle}" for export...`);
-
-    const reader = await findWorkingAccountForChannel(locator, {
-      requireCanPost: false,
-      pool,
-      persist: false,
-    });
+    const reader = await withSpinner(
+      `Connecting to "${channelTitle}" for export...`,
+      () =>
+        findWorkingAccountForChannel(locator, {
+          requireCanPost: false,
+          pool,
+          persist: false,
+        }),
+      { json: globalOpts.json, color: globalOpts.color }
+    );
     const resolvedChannel = sourceRecord || reader.channel;
     const finalOutputDir = resolveExportOutputDir(
       cmdOpts.output,
@@ -1004,10 +1008,13 @@ export async function executeExportAction(
 
     let members: ExportedMemberRecord[] | undefined;
     if (membersOnly || cmdOpts.members) {
-      writeLog(globalOpts, 'info', `Fetching accessible members for "${resolvedChannel.title}"...`);
       members = [];
       try {
-        const participants = await reader.client.getParticipants(reader.peer, { limit: 10000 });
+        const participants = await withSpinner(
+          `Fetching accessible members for "${resolvedChannel.title}"...`,
+          () => reader.client.getParticipants(reader.peer, { limit: 10000 }),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
         for (const pUser of participants) {
           const mapped = mapTelegramUserToMember(pUser);
           if (mapped) members.push(mapped);

@@ -19,6 +19,7 @@ import {
   type Colorizer,
   type GlobalCliOptions,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 
 export function formatGeminiHeaderBadge(cached: CachedGeminiStatus, c: Colorizer): string {
   switch (cached.state) {
@@ -58,7 +59,7 @@ export function buildConnectedCardLines(params: {
   ];
   const count = params.availableModelCount ?? status.availableModelCount;
   if (typeof count === 'number' && count >= 0) {
-    lines.push(`Available models: ${count} found`);
+    lines.push(`Available text models: ${count} found`);
   }
   if (params.showTip !== false) {
     lines.push(c.dim("Tip: Run 'mirrorgram ai model' anytime to switch models."));
@@ -232,18 +233,17 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
     ignoreConfig: globalOpts.ignoreConfig,
   });
 
-  let spinner: ReturnType<typeof p.spinner> | null = null;
-  if (interactive && !globalOpts.json) {
-    spinner = p.spinner();
-    spinner.start(`Testing live connection to ${resolved.chat.model}...`);
-  }
-
-  const live = await verifyGeminiConnection(resolved.chat.apiKey, resolved.chat.model, {
-    fetchImpl: opts.fetchImpl,
-    baseUrl: resolved.chat.baseUrl,
-    displayName: cachedMeta.displayName || resolved.chat.model,
-    availableModelCount: cachedMeta.availableModelCount ?? undefined,
-  });
+  const live = await withSpinner(
+    `Testing live connection to ${resolved.chat.model}...`,
+    () =>
+      verifyGeminiConnection(resolved.chat.apiKey, resolved.chat.model, {
+        fetchImpl: opts.fetchImpl,
+        baseUrl: resolved.chat.baseUrl,
+        displayName: cachedMeta.displayName || resolved.chat.model,
+        availableModelCount: cachedMeta.availableModelCount ?? undefined,
+      }),
+    { json: globalOpts.json, color: globalOpts.color }
+  );
 
   if (!globalOpts.dryRun) {
     try {
@@ -254,14 +254,6 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
   }
 
   const maskedKey = maskSecret(resolved.chat.apiKey);
-
-  if (spinner) {
-    if (live.connected) {
-      spinner.stop(`Gemini Connected & Live (${live.latencyMs ?? 0} ms)`);
-    } else {
-      spinner.stop('Gemini Connection Error');
-    }
-  }
 
   if (globalOpts.json) {
     emitJson({

@@ -21,6 +21,7 @@ import {
   type ResolvedAiConfig,
 } from '../../core/ai_client.ts';
 import { db, initializeCoreStorage } from '../../core/db.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   attachFilterOptions,
   compileMessageFilter,
@@ -450,13 +451,17 @@ export async function executeWatchAction(
   };
 
   try {
-    writeLog(globalOpts, 'info', `Connecting watch listener to "${sourceRecord.title}"...`);
-    const reader = await findWorkingAccountForChannel(String(sourceRecord.channel_id), {
-      requireCanPost: false,
-      pool,
-      persist: false,
-      channelType: 'source',
-    });
+    const reader = await withSpinner(
+      `Connecting watch listener to "${sourceRecord.title}"...`,
+      () =>
+        findWorkingAccountForChannel(String(sourceRecord.channel_id), {
+          requireCanPost: false,
+          pool,
+          persist: false,
+          channelType: 'source',
+        }),
+      { json: globalOpts.json, color: globalOpts.color }
+    );
     readerClient = reader.client;
 
     eventBuilder = new NewMessage({ chats: [reader.peer] });

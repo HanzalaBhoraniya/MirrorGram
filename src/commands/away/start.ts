@@ -17,6 +17,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { withSpinner } from '../../core/progress.ts';
 import {
   buildAwayExcludeSet,
   evaluateAwayIncomingEvent,
@@ -170,7 +171,11 @@ export async function executeAwayAction(
     interactive,
     'Select Telegram account for Away auto-responder:'
   );
-  const { client, label } = await connectAccountClient(account);
+  const { client, label } = await withSpinner(
+    'Connecting Away auto-responder to Telegram...',
+    () => connectAccountClient(account),
+    { json: globalOpts.json, color: globalOpts.color }
+  );
 
   let repliesSent = 0;
   let suppressedCooldown = 0;

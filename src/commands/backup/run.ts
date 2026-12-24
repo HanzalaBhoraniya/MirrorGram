@@ -31,6 +31,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { createItemProgress, withSpinner } from '../../core/progress.ts';
 import {
   parseChannelInput,
   resolveChannelTarget,
@@ -292,13 +293,17 @@ export function registerBackupRunCommand(backupCmd: Command): void {
       if (!sourceRecord && externalSourceLocator) {
         const pool = new Map<string, TelegramClient>();
         try {
-          writeLog(globalOpts, 'info', `Resolving unregistered source "${externalSourceLocator}"...`);
-          const found = await findWorkingAccountForChannel(externalSourceLocator, {
-            requireCanPost: false,
-            pool,
-            persist: false,
-            channelType: 'source',
-          });
+          const found = await withSpinner(
+            `Resolving unregistered source "${externalSourceLocator}"...`,
+            () =>
+              findWorkingAccountForChannel(externalSourceLocator!, {
+                requireCanPost: false,
+                pool,
+                persist: false,
+                channelType: 'source',
+              }),
+            { json: globalOpts.json, color: globalOpts.color }
+          );
           sourceRecord = found.channel;
         } catch (err) {
           if (globalOpts.dryRun) {
@@ -327,7 +332,57 @@ export function registerBackupRunCommand(backupCmd: Command): void {
       process.on('SIGINT', onSigInt);
 
       let lastLogCount = jobManager.getState().logs.length;
+      let backupBar: ReturnType<typeof createItemProgress> | null = null;
+      let lastFloodUntil = 0;
+      let floodTimer: ReturnType<typeof setInterval> | null = null;
+      const clearFloodTimer = () => {
+        if (floodTimer) {
+          clearInterval(floodTimer);
+          floodTimer = null;
+        }
+      };
+
       const unsub = jobManager.subscribe((state) => {
+        if (!globalOpts.json && state.status === 'running') {
+          if (state.overall_total && state.overall_total > 0 && !backupBar) {
+            backupBar = createItemProgress('Backup', state.overall_total, {
+              json: globalOpts.json,
+              color: globalOpts.color,
+            });
+          }
+          if (state.flood_wait_until && state.flood_wait_until > Date.now()) {
+            if (state.flood_wait_until !== lastFloodUntil) {
+              lastFloodUntil = state.flood_wait_until;
+              clearFloodTimer();
+              const label = state.flood_label || 'Telegram FloodWait';
+              const tickWait = () => {
+                const rem = Math.ceil((lastFloodUntil - Date.now()) / 1000);
+                if (rem <= 0) {
+                  clearFloodTimer();
+                  return;
+                }
+                backupBar?.renderPause(label, rem);
+              };
+              tickWait();
+              if (process.stderr.isTTY) {
+                floodTimer = setInterval(tickWait, 1000);
+                if (typeof floodTimer.unref === 'function') floodTimer.unref();
+              }
+            }
+          } else {
+            clearFloodTimer();
+            lastFloodUntil = 0;
+            if (backupBar) {
+              const detail =
+                state.download_progress && state.download_progress.bytes_total > 0
+                  ? `dl ${Math.round((state.download_progress.bytes_done * 100) / state.download_progress.bytes_total)}%`
+                  : state.upload_progress && state.upload_progress.bytes_total > 0
+                    ? `ul ${Math.round((state.upload_progress.bytes_done * 100) / state.upload_progress.bytes_total)}%`
+                    : state.phase;
+              backupBar.set(state.overall_done, detail);
+            }
+          }
+        }
         if (state.logs.length > lastLogCount) {
           for (const entry of state.logs.slice(lastLogCount)) {
             writeLog(globalOpts, entry.level, entry.message);
@@ -412,6 +467,8 @@ export function registerBackupRunCommand(backupCmd: Command): void {
         }
         throw err;
       } finally {
+        clearFloodTimer();
+        (backupBar as ReturnType<typeof createItemProgress> | null)?.clear();
         unsub();
         process.off('SIGINT', onSigInt);
       }
