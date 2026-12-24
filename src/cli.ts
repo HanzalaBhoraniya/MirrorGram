@@ -18,6 +18,7 @@ import { registerBackupCommands } from './commands/backup/index.ts';
 import { registerBroadcastCommands } from './commands/broadcast/index.ts';
 import { registerCatalogCommands } from './commands/catalog/index.ts';
 import { registerChannelCommands } from './commands/channel/index.ts';
+import { registerChatCommands } from './commands/chat/index.ts';
 import { registerCleanCommands } from './commands/clean/index.ts';
 import { registerDownloadCommands } from './commands/download/index.ts';
 import { registerDoctorCommand } from './commands/doctor.ts';
@@ -26,6 +27,7 @@ import { registerGroupCommands } from './commands/group/index.ts';
 import { registerInboxCommands } from './commands/inbox/index.ts';
 import { registerLaunchCommands } from './commands/launch/index.ts';
 import { registerMcpCommands } from './commands/mcp/index.ts';
+import { registerMsgCommands } from './commands/msg/index.ts';
 import { registerRebrandCommands } from './commands/rebrand/index.ts';
 import { registerScheduleCommands } from './commands/schedule/index.ts';
 import { registerWatchCommands } from './commands/watch/index.ts';
@@ -540,6 +542,8 @@ export function createCliProgram(argv: string[] = process.argv): Command {
   registerLaunchCommands(program);
   registerAuditCommands(program);
   registerDoctorCommand(program);
+  registerChatCommands(program);
+  registerMsgCommands(program);
 
   // In-place self-updater command (`mirrorgram update [--check] [--force]`)
   program

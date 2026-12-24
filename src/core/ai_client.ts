@@ -1434,9 +1434,11 @@ export async function verifyGeminiConnection(
     if (includeTemp && !gemini4) {
       generationConfig.temperature = 0;
     }
-    if (thinkingMode === 'MINIMAL') {
+    const effectiveThinkingMode =
+      gemini4 && thinkingMode === 'MINIMAL' ? 'LOW' : thinkingMode;
+    if (effectiveThinkingMode === 'MINIMAL') {
       generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
-    } else if (thinkingMode === 'LOW') {
+    } else if (effectiveThinkingMode === 'LOW') {
       generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
     }
     const res = await fetchImpl(url, {
@@ -1457,7 +1459,7 @@ export async function verifyGeminiConnection(
 
   try {
     let maxOutputTokens = 16;
-    let thinkingMode: 'MINIMAL' | 'LOW' | 'OMIT' = 'MINIMAL';
+    let thinkingMode: 'MINIMAL' | 'LOW' | 'OMIT' = gemini4 ? 'LOW' : 'MINIMAL';
     let includeTemp = !gemini4;
 
     let { res, rawText } = await sendPing(maxOutputTokens, thinkingMode, includeTemp);
@@ -1635,11 +1637,26 @@ export function normalizeGeminiContents(messages: AiChatMessage[]): GeminiConten
   return contents;
 }
 
+export function refreshRuntimeLineInSystemText(
+  sysText: string,
+  modelId: string,
+  modelMode: AiModelMode
+): string {
+  const modeLabel = modelMode === 'auto' ? 'Auto' : 'Manual';
+  const runtimeLine = `Runtime: model=${modelId}, mode=${modeLabel}`;
+  if (!sysText) return sysText;
+  if (/^Runtime:\s*model=.*$/m.test(sysText)) {
+    return sysText.replace(/^Runtime:\s*model=.*$/m, runtimeLine);
+  }
+  return sysText;
+}
+
 async function invokeGeminiChat(
   profile: AiChatProfile,
   opts: AiChatRequestOptions,
   fetchImpl: FetchLike,
-  isAutoAttempt: boolean
+  isAutoAttempt: boolean,
+  effectiveMode: AiModelMode = opts.config?.modelMode === 'auto' ? 'auto' : 'manual'
 ): Promise<{
   text: string;
   latencyMs: number;
@@ -1701,17 +1718,24 @@ async function invokeGeminiChat(
       }
       if (reqOpts.maxTokens) generationConfig.maxOutputTokens = reqOpts.maxTokens;
       if (reqOpts.useJsonMime) generationConfig.responseMimeType = 'application/json';
-      if (reqOpts.thinkingMode === 'MINIMAL') {
+      const effectiveThinkingMode =
+        gemini4 && reqOpts.thinkingMode === 'MINIMAL' ? 'LOW' : reqOpts.thinkingMode;
+      if (effectiveThinkingMode === 'MINIMAL') {
         generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
-      } else if (reqOpts.thinkingMode === 'LOW') {
+      } else if (effectiveThinkingMode === 'LOW') {
         generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
       }
 
+      const refreshedSys = refreshRuntimeLineInSystemText(
+        baseSystemMsgs,
+        profile.model,
+        effectiveMode
+      );
       const sysText = reqOpts.appendJsonReminder
-        ? [baseSystemMsgs, 'Respond strictly with valid JSON only (no markdown fences or commentary).']
+        ? [refreshedSys, 'Respond strictly with valid JSON only (no markdown fences or commentary).']
             .filter(Boolean)
             .join('\n\n')
-        : baseSystemMsgs;
+        : refreshedSys;
 
       const body: Record<string, unknown> = {
         contents: contents.length > 0 ? contents : [{ role: 'user', parts: [{ text: '' }] }],
@@ -1748,7 +1772,9 @@ async function invokeGeminiChat(
     let currentMaxTokens = opts.maxTokens;
     let useJsonMime = Boolean(opts.jsonMode);
     let appendJsonReminder = false;
-    let thinkingMode: 'MINIMAL' | 'LOW' | 'OMIT' = wantsMinimalThinking ? 'MINIMAL' : 'OMIT';
+    let thinkingMode: 'MINIMAL' | 'LOW' | 'OMIT' = wantsMinimalThinking
+      ? (gemini4 ? 'LOW' : 'MINIMAL')
+      : 'OMIT';
     let includeTemp = !gemini4;
 
     let { res, rawText } = await sendRequest({
@@ -1981,10 +2007,11 @@ export async function generateWithAutoFailover(
       tried.add(modelId);
 
       const profile: AiChatProfile = { ...cfg.chat, model: modelId };
+      const effectiveMode: AiModelMode = isAutoMode ? 'auto' : 'manual';
       try {
         let res;
         try {
-          res = await invokeGeminiChat(profile, opts, fetchImpl, canFailover);
+          res = await invokeGeminiChat(profile, opts, fetchImpl, canFailover, effectiveMode);
         } catch (innerErr) {
           const isManualShort429 =
             !canFailover &&
@@ -1996,7 +2023,7 @@ export async function generateWithAutoFailover(
           if (innerErr.retryAfterMs && innerErr.retryAfterMs > 0) {
             await new Promise((resolve) => setTimeout(resolve, innerErr.retryAfterMs!));
           }
-          res = await invokeGeminiChat(profile, opts, fetchImpl, canFailover);
+          res = await invokeGeminiChat(profile, opts, fetchImpl, canFailover, effectiveMode);
         }
         recordModelSuccess(modelId, res.latencyMs, res.usage);
         if (isAutoMode) {
@@ -2229,14 +2256,15 @@ export async function transcribeAudioFile(params: {
 
     try {
       let includeTemp = !gemini4;
-      let thinkingMode: 'MINIMAL' | 'LOW' | 'OMIT' = 'MINIMAL';
+      let thinkingMode: 'MINIMAL' | 'LOW' | 'OMIT' = gemini4 ? 'LOW' : 'MINIMAL';
 
       const sendOnce = async () => {
         const generationConfig: Record<string, unknown> = {};
         if (includeTemp && !gemini4) generationConfig.temperature = 0;
-        if (thinkingMode === 'MINIMAL') {
+        const effectiveThinking = gemini4 && thinkingMode === 'MINIMAL' ? 'LOW' : thinkingMode;
+        if (effectiveThinking === 'MINIMAL') {
           generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
-        } else if (thinkingMode === 'LOW') {
+        } else if (effectiveThinking === 'LOW') {
           generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
         }
         const res = await fetchImpl(url, {

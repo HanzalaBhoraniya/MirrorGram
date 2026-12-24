@@ -1,5 +1,10 @@
 import { redactText } from '../../server/paths.ts';
-import { getActionByName, getScopedActionsForDomains, type ActionDomain } from './action_registry.ts';
+import {
+  getActionByName,
+  getScopedActionsForDomains,
+  parseStepReference,
+  type ActionDomain,
+} from './action_registry.ts';
 import {
   DEFAULT_MAX_AGENT_TURNS_V2,
   DEFAULT_MAX_READ_TOOLS_PER_TURN,
@@ -10,6 +15,7 @@ import {
   parseStage2DecisionText,
   resolveHandoffTarget,
   runStage1DomainRouter,
+  type AssistantRuntimeMeta,
   type Stage2AskUserDecision,
   type Stage2ConfirmPlanDecision,
   type Stage2Decision,
@@ -18,6 +24,7 @@ import type { SessionMemory } from './agent_session.ts';
 import {
   callAiChat,
   recordAiUsageSafe,
+  refreshRuntimeLineInSystemText,
   type AiChatMessage,
   type AiChatResponse,
   type AiFailoverEvent,
@@ -807,6 +814,38 @@ function summarizeLocalToolForMemory(toolName: string, value: unknown): string {
   return `Ran ${toolName} locally.`;
 }
 
+/**
+ * Deterministically resolves typed `$step<N>.<outputKey>` pipe references against
+ * recorded prior step outputs. Pure lookup (no eval/code execution).
+ */
+export function resolveStepReferences(
+  params: Record<string, unknown>,
+  stepOutputs: Map<number, Record<string, unknown>>
+): Record<string, unknown> {
+  const resolved: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(params)) {
+    const ref = parseStepReference(value);
+    if (!ref) {
+      resolved[key] = value;
+      continue;
+    }
+    const prior = stepOutputs.get(ref.stepIndex);
+    if (!prior) {
+      throw new Error(
+        `Cannot resolve pipe reference "${ref.raw}" for parameter "${key}": step ${ref.stepIndex} produced no output.`
+      );
+    }
+    if (!(ref.outputKey in prior) || prior[ref.outputKey] === undefined) {
+      const available = Object.keys(prior).join(', ') || '(none)';
+      throw new Error(
+        `Cannot resolve pipe reference "${ref.raw}" for parameter "${key}": output "${ref.outputKey}" missing from step ${ref.stepIndex} (available: ${available}).`
+      );
+    }
+    resolved[key] = prior[ref.outputKey];
+  }
+  return resolved;
+}
+
 export async function runTwoStageAgentLoop(options: {
   userRequest: string;
   config: ResolvedAiConfig;
@@ -842,11 +881,26 @@ export async function runTwoStageAgentLoop(options: {
     thoughtTokens: 0,
     totalTokens: 0,
   };
-  let activeModel: string | undefined;
+  const runtimeMeta: AssistantRuntimeMeta = {
+    activeModel: options.config.chat.model,
+    modelMode: options.config.modelMode === 'auto' ? 'auto' : 'manual',
+  };
+  let activeModel: string | undefined = runtimeMeta.activeModel;
   let failoverFrom: string | undefined;
+  let stage2SystemRef: AiChatMessage | null = null;
 
   const trackResponse = (resp: AiChatResponse) => {
-    if (resp.model) activeModel = resp.model;
+    if (resp.model && resp.model !== activeModel) {
+      activeModel = resp.model;
+      runtimeMeta.activeModel = resp.model;
+      if (stage2SystemRef) {
+        stage2SystemRef.content = refreshRuntimeLineInSystemText(
+          stage2SystemRef.content,
+          resp.model,
+          runtimeMeta.modelMode === 'auto' ? 'auto' : 'manual'
+        );
+      }
+    }
     if (resp.failoverFrom && resp.failoverFrom.length > 0 && !failoverFrom) {
       failoverFrom = resp.failoverFrom[0];
     }
@@ -858,8 +912,8 @@ export async function runTwoStageAgentLoop(options: {
     }
   };
 
-  // Zero-token fast path 1: Greetings, small talk, help & capabilities
-  const localGreeting = detectLocalGreetingOrHelp(options.userRequest);
+  // Zero-token fast path 1: Greetings, small talk, creator/model identity, help & capabilities
+  const localGreeting = detectLocalGreetingOrHelp(options.userRequest, runtimeMeta);
   if (localGreeting) {
     recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
     options.sessionMemory?.recordTurn(options.userRequest, localGreeting);
@@ -871,6 +925,7 @@ export async function runTwoStageAgentLoop(options: {
       turnsUsed: 0,
       toolCallsMade: 0,
       usage,
+      activeModel,
       history: [],
     };
   }
@@ -1056,9 +1111,13 @@ export async function runTwoStageAgentLoop(options: {
     : safeStage2Request;
 
   const messages: AiChatMessage[] = [
-    { role: 'system', content: buildStage2SystemPrompt(route.domains, { allowBeta }) },
+    {
+      role: 'system',
+      content: buildStage2SystemPrompt(route.domains, { allowBeta, runtime: runtimeMeta }),
+    },
     { role: 'user', content: stage2InitialUser },
   ];
+  stage2SystemRef = messages[0];
 
   const history: TwoStageLoopResult['history'] = [];
   let turnsUsed = 0;
@@ -1125,6 +1184,9 @@ export async function runTwoStageAgentLoop(options: {
         reason: parseErr,
         turnsUsed,
         toolCallsMade,
+        usage,
+        activeModel,
+        failoverFrom,
         history,
       };
     }
@@ -1182,6 +1244,22 @@ export async function runTwoStageAgentLoop(options: {
     consecutiveReadTools = 0;
     turnsUsed++;
 
+    if (decision.type === 'direct_reply') {
+      options.sessionMemory?.recordTurn(options.userRequest, decision.message);
+      history.push({ step: history.length + 1, decision });
+      return {
+        status: 'direct_reply',
+        domains: route.domains,
+        directReply: decision.message,
+        turnsUsed,
+        toolCallsMade,
+        usage,
+        activeModel,
+        failoverFrom,
+        history,
+      };
+    }
+
     if (decision.type === 'ask_user') {
       const answer = await options.askUser(decision);
       if (answer === null) {
@@ -1192,6 +1270,9 @@ export async function runTwoStageAgentLoop(options: {
           reason: 'User cancelled prompt.',
           turnsUsed,
           toolCallsMade,
+          usage,
+          activeModel,
+          failoverFrom,
           history,
         };
       }

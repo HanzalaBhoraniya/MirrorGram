@@ -29,12 +29,16 @@ import {
   buildStage1SystemPrompt,
   buildStage2SystemPrompt,
   detectDeterministicHandoff,
+  detectLocalGreetingOrHelp,
+  detectLocalReadOnlyOneLiner,
   parseStage1RouteOutput,
   validateStage2Decision,
 } from '../src/core/agent_router.ts';
-import type {
-  CachedGeminiStatus,
-  ResolvedAiConfig,
+import { createSessionMemory } from '../src/core/agent_session.ts';
+import {
+  refreshRuntimeLineInSystemText,
+  type CachedGeminiStatus,
+  type ResolvedAiConfig,
 } from '../src/core/ai_client.ts';
 import { loadMirrorGramConfig } from '../src/core/config.ts';
 import { createColorizer, type GlobalCliOptions } from '../src/core/output.ts';
@@ -568,3 +572,150 @@ test('AI Assistant recovery flow stays inside session on transient failure and s
   assert.equal(redirected, true);
 });
 
+test('Identity/version/runtime injected in systemInstruction and updated dynamically on Auto failover', async () => {
+  const s1 = buildStage1SystemPrompt({
+    version: '2.3.4',
+    activeModel: 'gemini-3.5-flash-lite',
+    modelMode: 'auto',
+  });
+  assert.match(s1, /Hanzala Bhoraniya/);
+  assert.match(s1, /https:\/\/github\.com\/HanzalaBhoraniya\/MirrorGram/);
+  assert.match(s1, /v2\.3\.4/);
+  assert.match(s1, /^Runtime: model=gemini-3\.5-flash-lite, mode=Auto$/m);
+
+  const s2 = buildStage2SystemPrompt(['msg'], {
+    runtime: { version: '2.3.4', activeModel: 'gemini-3.5-flash-lite', modelMode: 'auto' },
+  });
+  assert.match(s2, /Hanzala Bhoraniya/);
+  assert.match(s2, /v2\.3\.4/);
+  assert.match(s2, /^Runtime: model=gemini-3\.5-flash-lite, mode=Auto$/m);
+
+  const refreshed = refreshRuntimeLineInSystemText(s2, 'gemini-2.5-flash', 'auto');
+  assert.match(refreshed, /^Runtime: model=gemini-2\.5-flash, mode=Auto$/m);
+  assert.ok(!refreshed.includes('Runtime: model=gemini-3.5-flash-lite'));
+
+  // Verify live failover updates Stage 2 system prompt on subsequent turns inside loop
+  const seenStage2Sys: string[] = [];
+  let stage2Call = 0;
+  const loopRes = await runTwoStageAgentLoop({
+    userRequest: 'explain how msg.search works',
+    config: { ...makeFakeAiConfig(), modelMode: 'auto', chat: { ...makeFakeAiConfig().chat, model: 'gemini-3.5-flash-lite' } },
+    callAiStage1: async () => ({
+      text: JSON.stringify({ domains: ['msg'], handoff: null, direct_reply: null }),
+      provider: 'gemini',
+      model: 'gemini-2.5-flash',
+      usedFallback: true,
+      failoverFrom: ['gemini-3.5-flash-lite'],
+    }),
+    callAiStage2: async (msgs) => {
+      seenStage2Sys.push(msgs[0].content);
+      stage2Call++;
+      if (stage2Call === 1) {
+        return {
+          text: JSON.stringify({
+            type: 'call_tool',
+            tool: 'channel.list',
+            args: {},
+            thought_summary: 'check',
+          }),
+          provider: 'gemini',
+          model: 'gemini-2.5-pro',
+          usedFallback: true,
+          failoverFrom: ['gemini-2.5-flash'],
+        };
+      }
+      return {
+        text: JSON.stringify({
+          type: 'direct_reply',
+          message: 'msg.search queries messages inside a peer by text, sender, type, extension, and date.',
+        }),
+        provider: 'gemini',
+        model: 'gemini-2.5-pro',
+        usedFallback: false,
+      };
+    },
+    runReadTool: async () => ({ count: 0, channels: [] }),
+    askUser: async () => {
+      throw new Error('must not ask_user for informational direct_reply');
+    },
+    confirmPlan: async () => false,
+  });
+
+  assert.equal(loopRes.status, 'direct_reply');
+  assert.match(loopRes.directReply || '', /msg\.search/);
+  assert.equal(loopRes.activeModel, 'gemini-2.5-pro');
+  assert.match(seenStage2Sys[0], /Runtime: model=gemini-2\.5-flash, mode=Auto/);
+  assert.match(seenStage2Sys[1], /Runtime: model=gemini-2\.5-pro, mode=Auto/);
+});
+
+test('Zero-token local fast-paths handle identity, creator, name origin, reactions, and capability questions without hijacking actions', async () => {
+  const mem = createSessionMemory();
+  const cfg: ResolvedAiConfig = {
+    ...makeFakeAiConfig(),
+    modelMode: 'auto',
+    chat: { ...makeFakeAiConfig().chat, model: 'gemini-3.5-flash-lite' },
+  };
+  let aiCalls = 0;
+
+  const prompts = [
+    { q: 'who made you?', expect: /Hanzala Bhoraniya/i },
+    { q: 'who are you and in which model you are working.', expect: /gemini-3\.5-flash-lite.*Auto/i },
+    { q: 'why your name is mirrorgram', expect: /mirroring/i },
+    { q: 'haha', expect: /ready|next|glad/i },
+    {
+      q: 'Okay, now list me your some mindblowing powers you can do with mirrorgram',
+      expect: /Core Pipelines.*Atomic Tools/s,
+    },
+  ];
+
+  for (const item of prompts) {
+    const res = await runTwoStageAgentLoop({
+      userRequest: item.q,
+      config: cfg,
+      sessionMemory: mem,
+      callAiStage1: async () => {
+        aiCalls++;
+        throw new Error(`Must not invoke AI for "${item.q}"`);
+      },
+      runReadTool: async () => ({}),
+      askUser: async () => {
+        throw new Error(`Must not ask_user for "${item.q}"`);
+      },
+      confirmPlan: async () => false,
+    });
+    assert.equal(res.status, 'direct_reply', `failed for "${item.q}"`);
+    assert.equal(res.localFastPath, true, `not local for "${item.q}"`);
+    assert.match(res.directReply || '', item.expect, `unexpected reply for "${item.q}"`);
+  }
+  assert.equal(aiCalls, 0);
+  assert.ok(mem.turns.length >= 2, 'local fast-path replies should be recorded in SessionMemory');
+
+  // Guard: real action requests must NOT be hijacked by capability fast-path
+  assert.equal(detectLocalGreetingOrHelp('list my channels'), null);
+  assert.equal(detectLocalGreetingOrHelp('download videos from Course Vault'), null);
+  assert.equal(detectLocalGreetingOrHelp('show all your powers?')?.includes('Core Pipelines'), true);
+  assert.equal(detectLocalReadOnlyOneLiner('list my channels')?.tool, 'channel.list');
+
+  // Informational Stage 1 query uses direct_reply (never ask_user)
+  const infoRes = await runTwoStageAgentLoop({
+    userRequest: 'explain how noforwards relay works',
+    config: cfg,
+    callAiStage1: async () => ({
+      text: JSON.stringify({
+        domains: [],
+        handoff: null,
+        direct_reply: 'Protected (noforwards) relay downloads each message to a temp buffer and re-uploads it cleanly to your destination channel.',
+      }),
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+      usedFallback: false,
+    }),
+    runReadTool: async () => ({}),
+    askUser: async () => {
+      throw new Error('must not ask_user');
+    },
+    confirmPlan: async () => false,
+  });
+  assert.equal(infoRes.status, 'direct_reply');
+  assert.match(infoRes.directReply || '', /noforwards/i);
+});

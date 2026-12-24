@@ -1,3 +1,4 @@
+import packageJson from '../../package.json' with { type: 'json' };
 import { Api, type TelegramClient } from 'telegram';
 import { readRecentLogs, redactText } from '../../server/paths.ts';
 import { accountDisplayName, findWorkingAccountForChannel } from '../../server/telegramClient.ts';
@@ -18,9 +19,28 @@ import {
 import { extractFilterableFromTelegramMessage } from './filters.ts';
 import type { GlobalCliOptions } from './output.ts';
 import { resolveChannelTarget } from './resolver.ts';
+import {
+  deleteMessagesInPeer,
+  editMessageInPeer,
+  forwardMessagesBetweenPeers,
+  joinChatOrInvite,
+  leaveChatPeer,
+  listMembersInPeer,
+  pinMessageInPeer,
+  reactToMessageInPeer,
+  readMessagesInPeer,
+  resolvePeerRecord,
+  searchMessagesInPeer,
+  sendMessageToPeer,
+  setDialogUnreadFlag,
+  setPeerFolderId,
+} from './tg_primitives.ts';
+import { runSelfUpdate } from './updater.ts';
 
 export const ACTION_DOMAINS = [
   'channel',
+  'chat',
+  'msg',
   'backup',
   'download',
   'catalog',
@@ -28,6 +48,7 @@ export const ACTION_DOMAINS = [
   'export',
   'watch',
   'audit',
+  'update',
   'inbox',
   'launch',
   'ai',
@@ -43,12 +64,18 @@ export type RiskTier = 'read' | 'confirm' | 'destructive';
 export type ActionStatus = 'core' | 'beta';
 
 export interface ParamPropertySchema {
-  type: 'string' | 'number' | 'boolean';
+  type: 'string' | 'number' | 'boolean' | 'array';
   description: string;
+  items?: { type: 'string' | 'number' };
   enum?: readonly string[];
   default?: string | number | boolean;
   minimum?: number;
   maximum?: number;
+}
+
+export interface OutputFieldSchema {
+  type: 'string' | 'number' | 'boolean' | 'string[]' | 'number[]';
+  description: string;
 }
 
 export interface ParamsJsonSchema {
@@ -78,13 +105,31 @@ export interface AgentActionDef {
   status: ActionStatus;
   summary: string;
   paramsSchema: ParamsJsonSchema;
+  outputsSchema?: Record<string, OutputFieldSchema>;
   validate: (rawParams: unknown) => ValidationResult;
   buildCommand: (params: Record<string, unknown>) => string;
   run: (params: Record<string, unknown>, ctx: ActionRunContext) => Promise<unknown>;
 }
 
+export const STEP_REF_RE = /^\$step([1-9]\d*)\.([a-zA-Z_][a-zA-Z0-9_]*)$/;
+
+export function parseStepReference(
+  value: unknown
+): { stepIndex: number; outputKey: string; raw: string } | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const match = STEP_REF_RE.exec(trimmed);
+  if (!match) return null;
+  return {
+    stepIndex: Number(match[1]),
+    outputKey: match[2],
+    raw: trimmed,
+  };
+}
+
 export const UNIVERSAL_READ_ONLY_ACTIONS: readonly string[] = [
   'channel.list',
+  'chat.resolve',
   'account.list',
   'fs.inspect_folder',
 ];
@@ -122,6 +167,8 @@ export interface DomainSummaryInfo {
 
 export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
   { domain: 'channel', summary: 'List saved channels, inspect permission matrix, or repair/toggle role (repair is beta)', status: 'core' },
+  { domain: 'chat', summary: 'Resolve any DM/group/channel/"me", list members, unread flag, archive/folders, join, leave', status: 'core' },
+  { domain: 'msg', summary: 'Search, read, send, forward/copy, edit, pin, react, or delete specific messages', status: 'core' },
   { domain: 'backup', summary: 'Adaptive forward/relay backups, Forum Topics, protected relay, and catch-up sync', status: 'core' },
   { domain: 'download', summary: 'Search videos, preflight range/disk space, and download ranges or filtered media', status: 'core' },
   { domain: 'catalog', summary: 'Build A4 Pure Photo Book / Visual Catalog PDFs and image list channels', status: 'core' },
@@ -129,6 +176,7 @@ export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
   { domain: 'export', summary: 'Export channel history to JSON, NDJSON, Markdown, or dark-mode HTML', status: 'core' },
   { domain: 'watch', summary: 'Start real-time live mirroring daemon (with optional Gemini filter/translate)', status: 'core' },
   { domain: 'audit', summary: 'Verify SQLite integrity and inspect redacted diagnostic logs', status: 'core' },
+  { domain: 'update', summary: 'Check GitHub Releases and apply verified self-update in-place', status: 'core' },
   { domain: 'inbox', summary: 'List unread dialogs (core); bulk mark-read and mute/unmute (beta)', status: 'core' },
   { domain: 'launch', summary: 'Preflight-check Telegram group rules, slowmode, permissions, and mod bots', status: 'core' },
   { domain: 'ai', summary: 'Check cached Gemini connection status and local archive stats', status: 'core' },
@@ -306,15 +354,114 @@ function validateEndpoint(
 }
 
 interface FieldSpec {
-  type: 'string' | 'int' | 'boolean' | 'endpoint';
+  type: 'string' | 'int' | 'boolean' | 'endpoint' | 'string[]' | 'int[]';
   required?: boolean;
   allowShellMeta?: boolean;
   maxLen?: number;
+  maxItems?: number;
   pattern?: RegExp;
   patternHint?: string;
   enumValues?: readonly string[];
   min?: number;
   max?: number;
+}
+
+function validateSafeStringArray(
+  raw: Record<string, unknown>,
+  key: string,
+  spec: FieldSpec
+): { ok: true; value: string[] | undefined } | { ok: false; error: string } {
+  const v = raw[key];
+  if (v === undefined || v === null || v === '') {
+    if (spec.required) return { ok: false, error: `Missing required string array "${key}".` };
+    return { ok: true, value: undefined };
+  }
+  const items: string[] = [];
+  if (Array.isArray(v)) {
+    for (const el of v) {
+      if (typeof el !== 'string') return { ok: false, error: `All entries in "${key}" must be strings.` };
+      const t = el.trim();
+      if (t) items.push(t);
+    }
+  } else if (typeof v === 'string') {
+    for (const part of v.split(',')) {
+      const t = part.trim();
+      if (t) items.push(t);
+    }
+  } else {
+    return { ok: false, error: `Argument "${key}" must be an array of strings.` };
+  }
+  if (items.length === 0) {
+    if (spec.required) return { ok: false, error: `Argument "${key}" cannot be empty.` };
+    return { ok: true, value: undefined };
+  }
+  const maxItems = spec.maxItems ?? 20;
+  if (items.length > maxItems) {
+    return { ok: false, error: `Argument "${key}" cannot exceed ${maxItems} items.` };
+  }
+  for (const item of items) {
+    if (!spec.allowShellMeta && hasControlOrShellMeta(item)) {
+      return { ok: false, error: `Argument "${key}" contains disallowed shell metacharacters.` };
+    }
+    if (spec.maxLen && item.length > spec.maxLen) {
+      return { ok: false, error: `Item in "${key}" exceeds max length (${spec.maxLen}).` };
+    }
+    if (spec.enumValues && !spec.enumValues.includes(item.toLowerCase())) {
+      return { ok: false, error: `Invalid value "${item}" in "${key}".` };
+    }
+    if (spec.pattern && !spec.pattern.test(item)) {
+      return {
+        ok: false,
+        error: `Invalid format "${item}" in "${key}"${spec.patternHint ? ` (${spec.patternHint})` : ''}.`,
+      };
+    }
+  }
+  return { ok: true, value: items };
+}
+
+function validateSafeIntArray(
+  raw: Record<string, unknown>,
+  key: string,
+  spec: FieldSpec
+): { ok: true; value: number[] | undefined } | { ok: false; error: string } {
+  const v = raw[key];
+  if (v === undefined || v === null || v === '') {
+    if (spec.required) return { ok: false, error: `Missing required integer array "${key}".` };
+    return { ok: true, value: undefined };
+  }
+  const rawList = Array.isArray(v)
+    ? v
+    : typeof v === 'string'
+      ? v.split(',').map((s) => s.trim()).filter(Boolean)
+      : typeof v === 'number'
+        ? [v]
+        : null;
+  if (!rawList) {
+    return { ok: false, error: `Argument "${key}" must be an array of integers.` };
+  }
+  const out: number[] = [];
+  for (const el of rawList) {
+    const n = typeof el === 'number' ? el : Number(String(el).replace(/^#/, ''));
+    if (!Number.isInteger(n)) {
+      return { ok: false, error: `All entries in "${key}" must be integers.` };
+    }
+    if (spec.min !== undefined && n < spec.min) {
+      return { ok: false, error: `Entries in "${key}" must be >= ${spec.min}.` };
+    }
+    if (spec.max !== undefined && n > spec.max) {
+      return { ok: false, error: `Entries in "${key}" must be <= ${spec.max}.` };
+    }
+    out.push(n);
+  }
+  if (out.length === 0) {
+    if (spec.required) return { ok: false, error: `Argument "${key}" cannot be empty.` };
+    return { ok: true, value: undefined };
+  }
+  const maxItems = spec.maxItems ?? 50;
+  if (out.length > maxItems) {
+    return { ok: false, error: `Argument "${key}" cannot exceed ${maxItems} items.` };
+  }
+  return { ok: true, value: out };
 }
 
 function buildValidator(specs: Record<string, FieldSpec>): (rawParams: unknown) => ValidationResult {
@@ -329,6 +476,13 @@ function buildValidator(specs: Record<string, FieldSpec>): (rawParams: unknown) 
 
     const out: Record<string, unknown> = {};
     for (const [key, spec] of Object.entries(specs)) {
+      // Allow safe typed `$stepN.outputKey` pipe references; Stage 2 validates index & schema
+      const stepRef = parseStepReference(obj[key]);
+      if (stepRef) {
+        out[key] = stepRef.raw;
+        continue;
+      }
+
       if (spec.type === 'string') {
         const res = validateSafeString(obj, key, {
           required: spec.required,
@@ -354,6 +508,14 @@ function buildValidator(specs: Record<string, FieldSpec>): (rawParams: unknown) 
         if (res.value !== undefined) out[key] = res.value;
       } else if (spec.type === 'endpoint') {
         const res = validateEndpoint(obj, key, spec.required);
+        if (!res.ok) return res;
+        if (res.value !== undefined) out[key] = res.value;
+      } else if (spec.type === 'string[]') {
+        const res = validateSafeStringArray(obj, key, spec);
+        if (!res.ok) return res;
+        if (res.value !== undefined) out[key] = res.value;
+      } else if (spec.type === 'int[]') {
+        const res = validateSafeIntArray(obj, key, spec);
         if (!res.ok) return res;
         if (res.value !== undefined) out[key] = res.value;
       }
@@ -1084,6 +1246,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         dest: { type: 'string', description: 'Destination channel title, ID, @username, or t.me link' },
         range: { type: 'string', description: 'Inclusive ID range like 100-500' },
         topic: { type: 'number', description: 'Optional Forum Topic ID in destination supergroup', minimum: 1 },
+        relay: { type: 'boolean', description: 'Alias for relay_only: force download/re-upload relay mode' },
         relay_only: { type: 'boolean', description: 'Force download/re-upload relay mode' },
         rebrand: { type: 'boolean', description: 'Enable caption rebranding rules' },
         sync_list: { type: 'boolean', description: 'Sync linked Image List Channel after backup' },
@@ -1096,6 +1259,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       dest: { type: 'string', required: true, maxLen: 200 },
       range: { type: 'string', pattern: SAFE_RANGE_RE, patternHint: 'start-end' },
       topic: { type: 'int', min: 1 },
+      relay: { type: 'boolean' },
       relay_only: { type: 'boolean' },
       rebrand: { type: 'boolean' },
       sync_list: { type: 'boolean' },
@@ -1106,7 +1270,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         optFlag('-d', p.dest),
         optFlag('--range', p.range),
         optFlag('--topic', p.topic),
-        boolFlag('--relay-only', p.relay_only),
+        boolFlag('--relay-only', p.relay_only === true || p.relay === true),
         boolFlag('--rebrand', p.rebrand),
         boolFlag('--sync-list', p.sync_list),
       ]),
@@ -1116,7 +1280,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       pushFlag(argv, '-d', params.dest);
       pushFlag(argv, '--range', params.range);
       pushFlag(argv, '--topic', params.topic);
-      if (params.relay_only === true) argv.push('--relay-only');
+      if (params.relay_only === true || params.relay === true) argv.push('--relay-only');
       if (params.rebrand === true) argv.push('--rebrand');
       if (params.sync_list === true) argv.push('--sync-list');
       return runCliSubcommandInProcess(argv, ctx);
@@ -1690,6 +1854,576 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       if (params.toggle_role === true) argv.push('--toggle-role');
       return runCliSubcommandInProcess(argv, ctx);
     },
+  },
+
+  // =========================================================================
+  // ATOMIC "LEGO BRICK" PRIMITIVES (Tier 1 read / Tier 2 confirm / Tier 3 destructive)
+  // =========================================================================
+  {
+    name: 'chat.resolve',
+    domain: 'chat',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Fuzzy-resolve a person/DM, @username, group, channel, or "me" (Saved Messages) into cached peer metadata.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Name, @username, numeric ID, t.me link, or "me"' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      peer: { type: 'string', description: 'Resolved canonical peer ID or "me"' },
+      peerId: { type: 'string', description: 'Resolved peer ID' },
+      title: { type: 'string', description: 'Display name or title' },
+      username: { type: 'string', description: '@username if available' },
+      type: { type: 'string', description: 'user | group | channel | me' },
+    },
+    validate: buildValidator({
+      query: { type: 'string', required: true, maxLen: 200 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram chat resolve', [
+        optFlag('-q', p.query),
+        optFlag('--account', p.account),
+      ]),
+    run: async (params, ctx) => {
+      const r = await resolvePeerRecord(String(params.query), ctx.pool, {
+        account: typeof params.account === 'string' ? params.account : undefined,
+      });
+      return {
+        peer: r.peer,
+        peerId: r.peerId,
+        accessHashCached: r.accessHashCached,
+        title: r.title,
+        username: r.username,
+        type: r.type,
+      };
+    },
+  },
+  {
+    name: 'msg.search',
+    domain: 'msg',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Search messages inside a peer (q, from, types, ext, after, before, limit<=50).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Resolved peer ID, @username, title, or "me"' },
+        q: { type: 'string', description: 'Search keyword query' },
+        from: { type: 'string', description: 'Optional sender filter' },
+        types: { type: 'array', items: { type: 'string' }, description: 'Media types (doc,photo,video,audio,voice,gif)' },
+        ext: { type: 'array', items: { type: 'string' }, description: 'File extensions (e.g. .pdf,.mp4)' },
+        after: { type: 'string', description: 'Min date YYYY-MM-DD' },
+        before: { type: 'string', description: 'Max date YYYY-MM-DD' },
+        limit: { type: 'number', description: 'Max results (1-50)', default: 20, minimum: 1, maximum: 50 },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['peer'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      ids: { type: 'number[]', description: 'Matched message IDs' },
+      count: { type: 'number', description: 'Number of matched messages' },
+      peer: { type: 'string', description: 'Resolved peer ID' },
+    },
+    validate: buildValidator({
+      peer: { type: 'string', required: true, maxLen: 200 },
+      q: { type: 'string', maxLen: 160 },
+      from: { type: 'string', maxLen: 120 },
+      types: { type: 'string[]', maxItems: 10, maxLen: 20, enumValues: ['doc', 'document', 'file', 'pdf', 'photo', 'image', 'video', 'audio', 'music', 'voice', 'gif', 'animation', 'text'] },
+      ext: { type: 'string[]', maxItems: 10, maxLen: 16, pattern: /^\.?[A-Za-z0-9]+$/, patternHint: 'e.g. .pdf or mp4' },
+      after: { type: 'string', pattern: SAFE_DATE_RE, patternHint: 'YYYY-MM-DD' },
+      before: { type: 'string', pattern: SAFE_DATE_RE, patternHint: 'YYYY-MM-DD' },
+      limit: { type: 'int', min: 1, max: 50 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram msg search', [
+        optFlag('-p', p.peer),
+        optFlag('-q', p.q),
+        optFlag('--from', p.from),
+        Array.isArray(p.types) ? optFlag('--types', p.types.join(',')) : optFlag('--types', p.types),
+        Array.isArray(p.ext) ? optFlag('--ext', p.ext.join(',')) : optFlag('--ext', p.ext),
+        optFlag('--after', p.after),
+        optFlag('--before', p.before),
+        optFlag('--limit', p.limit),
+      ]),
+    run: async (params, ctx) => searchMessagesInPeer(params, ctx.pool),
+  },
+  {
+    name: 'msg.read',
+    domain: 'msg',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Fetch specific message IDs or latest N (<=25) messages from a peer.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Peer ID, @username, title, or "me"' },
+        ids: { type: 'array', items: { type: 'number' }, description: 'Specific message IDs (max 25)' },
+        limit: { type: 'number', description: 'Latest N messages when ids omitted (1-25)', default: 10, minimum: 1, maximum: 25 },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['peer'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      ids: { type: 'number[]', description: 'Fetched message IDs' },
+      count: { type: 'number', description: 'Number of messages' },
+      peer: { type: 'string', description: 'Resolved peer ID' },
+    },
+    validate: buildValidator({
+      peer: { type: 'string', required: true, maxLen: 200 },
+      ids: { type: 'int[]', min: 1, maxItems: 25 },
+      limit: { type: 'int', min: 1, max: 25 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram msg read', [
+        optFlag('-p', p.peer),
+        Array.isArray(p.ids) ? optFlag('--ids', p.ids.join(',')) : optFlag('--ids', p.ids),
+        optFlag('--limit', p.limit),
+      ]),
+    run: async (params, ctx) => readMessagesInPeer(params, ctx.pool),
+  },
+  {
+    name: 'member.list',
+    domain: 'chat',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'List accessible participants of a group/channel (compact cap <=50 + total count).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Group/channel ID, @username, or title' },
+        q: { type: 'string', description: 'Optional search filter' },
+        limit: { type: 'number', description: 'Max members (1-50)', default: 25, minimum: 1, maximum: 50 },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['peer'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      count: { type: 'number', description: 'Returned members count' },
+      total: { type: 'number', description: 'Total reported members' },
+      ids: { type: 'string[]', description: 'Member user IDs' },
+    },
+    validate: buildValidator({
+      peer: { type: 'string', required: true, maxLen: 200 },
+      q: { type: 'string', maxLen: 100 },
+      limit: { type: 'int', min: 1, max: 50 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram chat members', [
+        optFlag('-p', p.peer),
+        optFlag('-q', p.q),
+        optFlag('--limit', p.limit),
+      ]),
+    run: async (params, ctx) => listMembersInPeer(params, ctx.pool),
+  },
+  {
+    name: 'update.check',
+    domain: 'update',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Check GitHub Releases for a newer MirrorGram CLI version (read-only).',
+    paramsSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      latest_version: { type: 'string', description: 'Latest release version' },
+      update_available: { type: 'boolean', description: 'Whether an update is available' },
+    },
+    validate: buildValidator({}),
+    buildCommand: () => 'mirrorgram update --check',
+    run: async (_params, ctx) => {
+      const version = typeof packageJson?.version === 'string' ? packageJson.version : '1.0.0';
+      return await runSelfUpdate({
+        currentVersion: version,
+        checkOnly: true,
+        progress: ctx.globalOpts.json
+          ? false
+          : { json: ctx.globalOpts.json, color: ctx.globalOpts.color, noAnim: ctx.globalOpts.noAnim },
+      });
+    },
+  },
+  {
+    name: 'msg.send',
+    domain: 'msg',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Send one immediate text message (optional reply_to or local file) to a single resolved peer.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        to: { type: 'string', description: 'Recipient peer ID, @username, name, or "me"' },
+        text: { type: 'string', description: 'Message text or caption' },
+        reply_to: { type: 'number', description: 'Optional message ID to reply to', minimum: 1 },
+        file: { type: 'string', description: 'Optional local file path to attach' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['to'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      id: { type: 'number', description: 'Sent message ID' },
+      peer: { type: 'string', description: 'Recipient peer ID' },
+    },
+    validate: buildValidator({
+      to: { type: 'string', required: true, maxLen: 200 },
+      text: { type: 'string', allowShellMeta: true, maxLen: 4000 },
+      reply_to: { type: 'int', min: 1 },
+      file: { type: 'string', maxLen: 260 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram msg send', [
+        optFlag('-t', p.to),
+        optFlag('-m', p.text),
+        optFlag('--reply-to', p.reply_to),
+        optFlag('--file', p.file),
+      ]),
+    run: async (params, ctx) => sendMessageToPeer(params, ctx.pool, ctx.dryRun),
+  },
+  {
+    name: 'msg.forward',
+    domain: 'msg',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Forward or copy (drop_author:true) specific message IDs between peers (including "me").',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'string', description: 'Source peer ID, @username, title, or "me"' },
+        to: { type: 'string', description: 'Destination peer ID, @username, title, or "me"' },
+        ids: { type: 'array', items: { type: 'number' }, description: 'Message IDs to forward' },
+        drop_author: { type: 'boolean', description: 'Copy without forwarded-from header' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['from', 'to', 'ids'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      ids: { type: 'number[]', description: 'Forwarded message IDs' },
+      count: { type: 'number', description: 'Number of forwarded messages' },
+      to: { type: 'string', description: 'Destination peer ID' },
+    },
+    validate: buildValidator({
+      from: { type: 'string', required: true, maxLen: 200 },
+      to: { type: 'string', required: true, maxLen: 200 },
+      ids: { type: 'int[]', required: true, min: 1, maxItems: 50 },
+      drop_author: { type: 'boolean' },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram msg forward', [
+        optFlag('--from', p.from),
+        optFlag('--to', p.to),
+        Array.isArray(p.ids) ? optFlag('--ids', p.ids.join(',')) : optFlag('--ids', p.ids),
+        boolFlag('--drop-author', p.drop_author),
+      ]),
+    run: async (params, ctx) => forwardMessagesBetweenPeers(params, ctx.pool, ctx.dryRun),
+  },
+  {
+    name: 'msg.edit',
+    domain: 'msg',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Edit text or caption of an outgoing/permitted message.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Peer ID, @username, title, or "me"' },
+        id: { type: 'number', description: 'Message ID to edit', minimum: 1 },
+        text: { type: 'string', description: 'New message text/caption' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['peer', 'id', 'text'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      id: { type: 'number', description: 'Edited message ID' },
+      peer: { type: 'string', description: 'Resolved peer ID' },
+    },
+    validate: buildValidator({
+      peer: { type: 'string', required: true, maxLen: 200 },
+      id: { type: 'int', required: true, min: 1 },
+      text: { type: 'string', required: true, allowShellMeta: true, maxLen: 4000 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram msg edit', [
+        optFlag('-p', p.peer),
+        optFlag('--id', p.id),
+        optFlag('-m', p.text),
+      ]),
+    run: async (params, ctx) => editMessageInPeer(params, ctx.pool, ctx.dryRun),
+  },
+  {
+    name: 'msg.pin',
+    domain: 'msg',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Pin or unpin a specific message ID inside a peer.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Peer ID, @username, title, or "me"' },
+        id: { type: 'number', description: 'Message ID to pin/unpin', minimum: 1 },
+        unpin: { type: 'boolean', description: 'Unpin instead of pin' },
+        silent: { type: 'boolean', description: 'Pin silently (default true)', default: true },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['peer', 'id'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      id: { type: 'number', description: 'Pinned message ID' },
+      peer: { type: 'string', description: 'Resolved peer ID' },
+    },
+    validate: buildValidator({
+      peer: { type: 'string', required: true, maxLen: 200 },
+      id: { type: 'int', required: true, min: 1 },
+      unpin: { type: 'boolean' },
+      silent: { type: 'boolean' },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram msg pin', [
+        optFlag('-p', p.peer),
+        optFlag('--id', p.id),
+        boolFlag('--unpin', p.unpin),
+      ]),
+    run: async (params, ctx) => pinMessageInPeer(params, ctx.pool, ctx.dryRun),
+  },
+  {
+    name: 'msg.react',
+    domain: 'msg',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Add or clear a reaction emoji on a message ID.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Peer ID, @username, title, or "me"' },
+        id: { type: 'number', description: 'Message ID', minimum: 1 },
+        emoji: { type: 'string', description: 'Reaction emoji (empty string clears reaction)' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['peer', 'id', 'emoji'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      id: { type: 'number', description: 'Reacted message ID' },
+      peer: { type: 'string', description: 'Resolved peer ID' },
+    },
+    validate: buildValidator({
+      peer: { type: 'string', required: true, maxLen: 200 },
+      id: { type: 'int', required: true, min: 1 },
+      emoji: { type: 'string', maxLen: 16 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram msg react', [
+        optFlag('-p', p.peer),
+        optFlag('--id', p.id),
+        optFlag('--emoji', p.emoji),
+      ]),
+    run: async (params, ctx) => reactToMessageInPeer(params, ctx.pool, ctx.dryRun),
+  },
+  {
+    name: 'chat.unread_flag',
+    domain: 'chat',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Mark a dialog unread or read manually.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Peer ID, @username, or title' },
+        unread: { type: 'boolean', description: 'true=mark unread, false=clear flag', default: true },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['peer'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      peer: { type: 'string', description: 'Resolved peer ID' },
+      unread: { type: 'boolean', description: 'Applied unread flag' },
+    },
+    validate: buildValidator({
+      peer: { type: 'string', required: true, maxLen: 200 },
+      unread: { type: 'boolean' },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram chat unread-flag', [
+        optFlag('-p', p.peer),
+        p.unread === false ? '--read' : '--unread',
+      ]),
+    run: async (params, ctx) => setDialogUnreadFlag(params, ctx.pool, ctx.dryRun),
+  },
+  {
+    name: 'chat.folder',
+    domain: 'chat',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Archive/unarchive (folder_id: 1 or 0) or move a peer to a Telegram folder ID.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Peer ID, @username, or title' },
+        folder_id: { type: 'number', description: '0=main/unarchive, 1=archive', default: 1, minimum: 0, maximum: 255 },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['peer', 'folder_id'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      peer: { type: 'string', description: 'Resolved peer ID' },
+      folder_id: { type: 'number', description: 'Assigned folder ID' },
+    },
+    validate: buildValidator({
+      peer: { type: 'string', required: true, maxLen: 200 },
+      folder_id: { type: 'int', required: true, min: 0, max: 255 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram chat folder', [
+        optFlag('-p', p.peer),
+        optFlag('--folder-id', p.folder_id),
+      ]),
+    run: async (params, ctx) => setPeerFolderId(params, ctx.pool, ctx.dryRun),
+  },
+  {
+    name: 'chat.join',
+    domain: 'chat',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Join a public @username channel/group or private t.me/+ invite hash.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: '@username, public t.me link, or private invite hash/link' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['target'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      peer: { type: 'string', description: 'Joined peer ID' },
+      peerId: { type: 'string', description: 'Joined peer ID' },
+      title: { type: 'string', description: 'Chat title' },
+    },
+    validate: buildValidator({
+      target: { type: 'string', required: true, maxLen: 200 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram chat join', [optFlag('-t', p.target)]),
+    run: async (params, ctx) => joinChatOrInvite(params, ctx.pool, ctx.dryRun),
+  },
+  {
+    name: 'update.apply',
+    domain: 'update',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Download, SHA-256 verify, and install the latest MirrorGram CLI release in-place.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        force: { type: 'boolean', description: 'Reinstall even if already on latest version' },
+      },
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      updated: { type: 'boolean', description: 'Whether binary was updated' },
+      latest_version: { type: 'string', description: 'Target release version' },
+    },
+    validate: buildValidator({
+      force: { type: 'boolean' },
+    }),
+    buildCommand: (p) => formatFlagPairs('mirrorgram update', [boolFlag('--force', p.force)]),
+    run: async (params, ctx) => {
+      const version = typeof packageJson?.version === 'string' ? packageJson.version : '1.0.0';
+      return await runSelfUpdate({
+        currentVersion: version,
+        checkOnly: false,
+        dryRun: ctx.dryRun,
+        force: Boolean(params.force),
+        progress: ctx.globalOpts.json
+          ? false
+          : { json: ctx.globalOpts.json, color: ctx.globalOpts.color, noAnim: ctx.globalOpts.noAnim },
+      });
+    },
+  },
+  {
+    name: 'msg.delete',
+    domain: 'msg',
+    riskTier: 'destructive',
+    status: 'core',
+    summary: 'Delete specific message IDs (revoke:true for DMs/basic groups, channels.deleteMessages for channels). Dry-run preview mandatory; ignores -y in AI mode.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Peer ID, @username, title, or "me"' },
+        ids: { type: 'array', items: { type: 'number' }, description: 'Message IDs to delete' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['peer', 'ids'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      ids: { type: 'number[]', description: 'Deleted message IDs' },
+      method: { type: 'string', description: 'MTProto delete method used' },
+    },
+    validate: buildValidator({
+      peer: { type: 'string', required: true, maxLen: 200 },
+      ids: { type: 'int[]', required: true, min: 1, maxItems: 50 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram msg delete', [
+        optFlag('-p', p.peer),
+        Array.isArray(p.ids) ? optFlag('--ids', p.ids.join(',')) : optFlag('--ids', p.ids),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => deleteMessagesInPeer(params, ctx.pool, ctx.dryRun),
+  },
+  {
+    name: 'chat.leave',
+    domain: 'chat',
+    riskTier: 'destructive',
+    status: 'core',
+    summary: 'Leave a Telegram channel or group. Dry-run preview mandatory; ignores -y in AI mode.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Channel/group ID, @username, or title' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['peer'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      peer: { type: 'string', description: 'Left peer ID' },
+      title: { type: 'string', description: 'Chat title' },
+    },
+    validate: buildValidator({
+      peer: { type: 'string', required: true, maxLen: 200 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram chat leave', [optFlag('-p', p.peer), '--dry-run']),
+    run: async (params, ctx) => leaveChatPeer(params, ctx.pool, ctx.dryRun),
   },
 ];
 

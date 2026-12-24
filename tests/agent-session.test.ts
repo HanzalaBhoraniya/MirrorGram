@@ -185,7 +185,10 @@ test('Capability fast-path runs locally with 0 AI calls AND records turn in Sess
   // Follow-up recall receives [SESSION CONTEXT] while static system prompt stays unchanged at top
   let seenSystemPrompt = '';
   let seenUserPrompt = '';
-  const staticSys = buildStage1SystemPrompt();
+  const staticSys = buildStage1SystemPrompt({
+    activeModel: cfg.chat.model,
+    modelMode: cfg.modelMode === 'auto' ? 'auto' : 'manual',
+  });
   const second = await runTwoStageAgentLoop({
     userRequest: 'what did we discuss in the previous message?',
     config: cfg,

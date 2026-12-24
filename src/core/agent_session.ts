@@ -13,6 +13,8 @@ export interface SessionMemoryTurn {
 
 export interface SessionFacts {
   lastChannel?: { id: string; title: string };
+  lastPeer?: { id: string; title: string; username?: string | null; type?: string };
+  lastMessageIds?: number[];
   lastRange?: { from: number; to: number };
   lastFolder?: string;
   lastExportPath?: string;
@@ -108,6 +110,29 @@ export class SessionMemory {
         this._facts.lastChannel = { id, title: title || id };
       }
     }
+    if (patch.lastPeer && patch.lastPeer.id !== undefined) {
+      const id = redactText(String(patch.lastPeer.id)).trim();
+      const title = sanitizeAndClamp(String(patch.lastPeer.title || id), 80);
+      if (id && !id.startsWith('$step')) {
+        this._facts.lastPeer = {
+          id,
+          title: title || id,
+          username: patch.lastPeer.username
+            ? sanitizeAndClamp(String(patch.lastPeer.username), 40)
+            : null,
+          type: patch.lastPeer.type ? sanitizeAndClamp(String(patch.lastPeer.type), 20) : undefined,
+        };
+      }
+    }
+    if (Array.isArray(patch.lastMessageIds)) {
+      const cleaned = patch.lastMessageIds
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0)
+        .slice(0, 10);
+      if (cleaned.length > 0) {
+        this._facts.lastMessageIds = cleaned;
+      }
+    }
     if (patch.lastRange) {
       const from = Number(patch.lastRange.from);
       const to = Number(patch.lastRange.to);
@@ -176,6 +201,57 @@ export class SessionMemory {
       }
     }
 
+    // Peer extraction (chat.resolve / msg.* / chat.*)
+    const peerIdVal = resObj.peerId ?? resObj.peer_id ?? (typeof resObj.peer === 'string' ? resObj.peer : undefined);
+    if (peerIdVal !== undefined && peerIdVal !== null && String(peerIdVal).trim()) {
+      const pid = String(peerIdVal).trim();
+      if (!pid.startsWith('$step')) {
+        patch.lastPeer = {
+          id: pid,
+          title: String(resObj.title || argObj.query || argObj.peer || argObj.to || pid),
+          username: typeof resObj.username === 'string' ? resObj.username : null,
+          type: typeof resObj.type === 'string' ? resObj.type : undefined,
+        };
+      }
+    } else if (isPlainObject(resObj.peer) && (resObj.peer.peerId ?? resObj.peer.id) !== undefined) {
+      const pid = String(resObj.peer.peerId ?? resObj.peer.id).trim();
+      if (pid && !pid.startsWith('$step')) {
+        patch.lastPeer = {
+          id: pid,
+          title: String(resObj.peer.title || pid),
+          username: typeof resObj.peer.username === 'string' ? resObj.peer.username : null,
+          type: typeof resObj.peer.type === 'string' ? resObj.peer.type : undefined,
+        };
+      }
+    }
+
+    // Message ID extraction
+    const extractedIds: number[] = [];
+    if (Array.isArray(resObj.ids)) {
+      for (const id of resObj.ids) {
+        const n = Number(id);
+        if (Number.isInteger(n) && n > 0) extractedIds.push(n);
+      }
+    } else if (typeof resObj.id === 'number' && Number.isInteger(resObj.id) && resObj.id > 0) {
+      extractedIds.push(resObj.id);
+    } else if (Array.isArray(resObj.messages)) {
+      for (const m of resObj.messages) {
+        if (isPlainObject(m) && typeof m.id === 'number' && Number.isInteger(m.id) && m.id > 0) {
+          extractedIds.push(m.id);
+        }
+      }
+    } else if (Array.isArray(argObj.ids)) {
+      for (const id of argObj.ids) {
+        const n = Number(id);
+        if (Number.isInteger(n) && n > 0) extractedIds.push(n);
+      }
+    } else if (typeof argObj.id === 'number' && Number.isInteger(argObj.id) && argObj.id > 0) {
+      extractedIds.push(argObj.id);
+    }
+    if (extractedIds.length > 0) {
+      patch.lastMessageIds = extractedIds.slice(0, 10);
+    }
+
     // Range extraction
     const range =
       parseRangeValue(argObj.from, argObj.to, argObj.range) ??
@@ -225,13 +301,32 @@ export class SessionMemory {
       const patch: Partial<SessionFacts> = { lastAction: step.tool };
 
       const ch = p.channel ?? p.source;
-      if (typeof ch === 'string' && ch.trim()) {
+      if (typeof ch === 'string' && ch.trim() && !ch.trim().startsWith('$step')) {
         const existing = this._facts.lastChannel;
         const reuseTitle =
           existing && (existing.id === ch.trim() || existing.title === ch.trim())
             ? existing.title
             : ch.trim();
         patch.lastChannel = { id: ch.trim(), title: reuseTitle };
+      }
+
+      const peerCand = p.peer ?? p.to ?? p.from ?? p.chat;
+      if (typeof peerCand === 'string' && peerCand.trim() && !peerCand.trim().startsWith('$step')) {
+        const pid = peerCand.trim();
+        const existing = this._facts.lastPeer;
+        patch.lastPeer = {
+          id: pid,
+          title: existing && (existing.id === pid || existing.title === pid) ? existing.title : pid,
+          username: existing && existing.id === pid ? existing.username : null,
+          type: existing && existing.id === pid ? existing.type : undefined,
+        };
+      }
+
+      if (Array.isArray(p.ids)) {
+        const ids = p.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+        if (ids.length > 0) patch.lastMessageIds = ids.slice(0, 10);
+      } else if (typeof p.id === 'number' && Number.isInteger(p.id) && p.id > 0) {
+        patch.lastMessageIds = [p.id];
       }
 
       const range = parseRangeValue(p.from, p.to, p.range);
@@ -266,6 +361,18 @@ export class SessionMemory {
       parts.push(
         title && title !== id ? `lastChannel=${title} (${id})` : `lastChannel=${id}`
       );
+    }
+    if (this._facts.lastPeer) {
+      const { id, title, username } = this._facts.lastPeer;
+      const handle = username ? ` @${username.replace(/^@+/, '')}` : '';
+      parts.push(
+        title && title !== id
+          ? `lastPeer=${title}${handle} (${id})`
+          : `lastPeer=${id}${handle}`
+      );
+    }
+    if (this._facts.lastMessageIds && this._facts.lastMessageIds.length > 0) {
+      parts.push(`lastMessageIds=[${this._facts.lastMessageIds.slice(0, 6).join(',')}]`);
     }
     if (this._facts.lastRange) {
       parts.push(`lastRange=${this._facts.lastRange.from}..${this._facts.lastRange.to}`);

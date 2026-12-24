@@ -1,9 +1,11 @@
+import packageJson from '../../package.json' with { type: 'json' };
 import { redactText } from '../../server/paths.ts';
 import {
   DOMAIN_SUMMARIES,
   HANDOFF_TOPICS,
   getActionByName,
   getScopedActionsForDomains,
+  parseStepReference,
   type ActionDomain,
   type AgentActionDef,
   type RiskTier,
@@ -16,6 +18,38 @@ import {
   type AiFailoverEvent,
   type ResolvedAiConfig,
 } from './ai_client.ts';
+import { CREATOR_NAME, REPO_URL } from './progress.ts';
+
+export interface AssistantRuntimeMeta {
+  version?: string;
+  activeModel?: string;
+  modelMode?: 'auto' | 'manual';
+}
+
+function getCliVersion(override?: string): string {
+  if (override && override.trim()) return override.trim();
+  return typeof packageJson?.version === 'string' && packageJson.version.trim()
+    ? packageJson.version.trim()
+    : '1.0.0';
+}
+
+function formatRuntimeLine(runtime?: AssistantRuntimeMeta): string {
+  const model = runtime?.activeModel?.trim();
+  if (!model) return '';
+  const modeLabel = runtime?.modelMode === 'auto' ? 'Auto' : 'Manual';
+  return `Runtime: model=${model}, mode=${modeLabel}`;
+}
+
+export function buildAssistantIdentityPrefix(versionOverride?: string): string {
+  const version = getCliVersion(versionOverride);
+  return `You are MirrorGram AI Assistant, built inside MirrorGram CLI v${version}, created by ${CREATOR_NAME} (${REPO_URL}). Operate Telegram strictly through registered MirrorGram tools—never invent IDs, never write ad-hoc code, and never claim an action ran without calling a tool.`;
+}
+
+export function buildAssistantIdentityInstruction(runtime?: AssistantRuntimeMeta): string {
+  const prefix = buildAssistantIdentityPrefix(runtime?.version);
+  const rtLine = formatRuntimeLine(runtime);
+  return rtLine ? `${prefix}\n${rtLine}` : prefix;
+}
 
 export const MAX_STAGE1_DOMAINS = 3;
 export const DEFAULT_MAX_AGENT_TURNS_V2 = 8;
@@ -76,6 +110,11 @@ export interface Stage2HandoffDecision {
   reason: string;
 }
 
+export interface Stage2DirectReplyDecision {
+  type: 'direct_reply';
+  message: string;
+}
+
 export interface Stage2AbortDecision {
   type: 'abort';
   reason: string;
@@ -85,6 +124,7 @@ export type Stage2Decision =
   | Stage2CallToolDecision
   | Stage2AskUserDecision
   | Stage2ConfirmPlanDecision
+  | Stage2DirectReplyDecision
   | Stage2HandoffDecision
   | Stage2AbortDecision;
 
@@ -100,18 +140,22 @@ function stripJsonFence(text: string): string {
     .trim();
 }
 
-export function buildStage1SystemPrompt(): string {
+export function buildStage1SystemPrompt(runtime?: AssistantRuntimeMeta): string {
   const domainLines = DOMAIN_SUMMARIES.map((d) => `${d.domain}:${d.summary}`);
   const handoffKeys = Object.keys(HANDOFF_TOPICS).filter((k) => k !== 'credentials');
+  const rtLine = formatRuntimeLine(runtime);
 
-  return [
+  const lines = [
+    buildAssistantIdentityPrefix(runtime?.version),
     'MirrorGram Stage-1 Router. Pick<=3 domains or handoff. JSON only, no fences.',
     'Schema:{"domains":["..."],"handoff":"topic|null","direct_reply":"text|null"}',
     `Handoff topics(empty domains):${handoffKeys.join(',')}`,
-    'Rules: login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff. Recall/meta about session=>empty domains+direct_reply from [SESSION CONTEXT]. Unrelated=>empty domains+short direct_reply.',
+    'Rules: login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff. Informational/overview/"how does X work"/"what can you do"/"explain"/creator/model/unsupported/session-recall=>empty domains+direct_reply (NEVER force ask_user for info questions). Never claim runtime states (up to date, 0 unread, sent, downloaded) without a real tool call.',
     'Domains:',
     ...domainLines,
-  ].join('\n');
+  ];
+  if (rtLine) lines.push(rtLine);
+  return lines.join('\n');
 }
 
 export function parseStage1RouteOutput(rawText: string): Stage1RouteResult {
@@ -240,41 +284,101 @@ export interface LocalReadOnlyOneLinerMatch {
   summary: string;
 }
 
-const LOCAL_GREETING_HELP_RE =
-  /^(?:hi+|hello+|hey+|yo+|good\s+(?:morning|afternoon|evening)|thanks?|thank\s+you|thx|ok(?:ay)?|bye+|exit|quit|help|examples?|features?|capabilities?|what\s+(?:things\s+)?(?:can\s+you|you\s+can)\s+do(?:\s+for\s+me)?|what\s+do\s+you\s+do(?:\s+for\s+me)?|what\s+are\s+your\s+(?:features|capabilities)|how\s+can\s+you\s+help(?:\s+me)?)[!.?\s]*$/i;
+const LOCAL_CREATOR_RE =
+  /^(?:(?:hey|hi|ok(?:ay)?|so|tell\s+me|who\s+is)\s+)*(?:who\s+(?:made|built|created|developed|wrote|owns|authored)\s+(?:you|this|mirrorgram(?:\s+cli)?)|(?:your\s+|mirrorgram(?:'s|\s+)?)(?:creator|developer|author|maker|owner)|creator|developer)[!.?\s]*$/i;
 
-const LOCAL_CAPABILITIES_RE =
-  /^(?:features?|capabilities?|what\s+(?:things\s+)?(?:can\s+you|you\s+can)\s+do(?:\s+for\s+me)?|what\s+do\s+you\s+do(?:\s+for\s+me)?|what\s+are\s+your\s+(?:features|capabilities)|how\s+can\s+you\s+help(?:\s+me)?)[!.?\s]*$/i;
+const LOCAL_MODEL_IDENTITY_RE =
+  /\b(?:who\s+are\s+you|what\s+(?:ai\s+)?model|which\s+(?:ai\s+)?model|in\s+which\s+model|what\s+model\s+are\s+you(?:\s+running|\s+using|\s+working)?|running\s+on\s+which\s+model|your\s+model)\b/i;
+
+const LOCAL_NAME_ORIGIN_RE =
+  /\b(?:why\s+(?:the\s+name\s+|is\s+(?:it|your\s+name)\s+|your\s+name\s+is\s+)?mirrorgram|what\s+does\s+mirrorgram\s+mean|meaning\s+of\s+mirrorgram)\b/i;
+
+const LOCAL_CASUAL_REACTION_RE =
+  /^(?:ha+h*a*|he+h*e*|lol+|lmao+|rofl|nice+|cool+|awesome+|great+|good|sweet+|wow+|neat|op|lit|sick|fire|okay+|ok+|kk+|alright|hm+|hmm+|uh+|yep|yup|yeah|yes\s+cool|thanks?(?:\s+(?:a\s+lot|so\s+much|bro|man|buddy))?|thank\s+you(?:\s+(?:so\s+much|a\s+lot))?|thx|ty)[!.?\s]*$/i;
+
+const LOCAL_GREETING_RE =
+  /^(?:hi+|hello+|hey+|yo+|good\s+(?:morning|afternoon|evening)|bye+|exit|quit|help|examples?)[!.?\s]*$/i;
+
+const REAL_ACTION_TARGET_GUARD_RE =
+  /\b(?:list|show|get|fetch|find|search|read)\s+(?:my\s+|all\s+|recent\s+|last\s+)?(?:channels?|chats?|messages?|videos?|unread|logs?|accounts?|members?|folders?|files?|pdfs?|backups?|groups?)\b/i;
+
+const REAL_MUTATION_GUARD_RE =
+  /\b(?:download|backup|relay|forward|send|delete|export|pin|unpin|react|edit|leave|join|mute|unmute|clean|schedule|transcribe|digest|index|sync)\b/i;
+
+const LOCAL_CAPABILITIES_PHRASE_RE =
+  /\b(?:mind[\s-]?blowing\s+powers?|super\s*powers?|your\s+(?:powers?|features?|capabilities|tools|commands|skills)|list\s+(?:me\s+)?(?:some\s+|all\s+|your\s+)?(?:mind[\s-]?blowing\s+)?(?:powers?|features?|capabilities|tools)|all\s+(?:your\s+)?features?|what\s+(?:things\s+)?(?:can\s+you|you\s+can)\s+do|what\s+do\s+you\s+do|what\s+tools\s+(?:do\s+you|you)\s+have|what\s+are\s+your\s+(?:features|capabilities|powers|tools)|show\s+(?:me\s+)?(?:all\s+)?(?:your\s+)?(?:features|capabilities|powers)|how\s+can\s+you\s+help)\b/i;
+
+function buildCapabilitiesSummaryText(): string {
+  return [
+    'Here are my core capabilities in MirrorGram (no choice menu needed — just ask naturally):',
+    '  • Core Pipelines: backup/relay (including noforwards), watch live mirroring, parallel video/media download, export (JSON/NDJSON/MD/HTML), catalog PDFs & list channels, HTML caption rebrand',
+    '  • Atomic Tools: chat.resolve, msg.search/read/send/forward/edit/pin/react/delete, member.list, unread flag, archive/folders, join & leave',
+    '  • Automation & AI: broadcast campaigns, inbox triage, clean hygiene, schedule/notes, away auto-responder, AI digest/ask/transcribe, update check/apply & doctor diagnostics',
+    'Try: "resolve Rahul and search his PDFs", "list my channels", or "download videos #10-#30 into ./videos".',
+  ].join('\n');
+}
 
 /**
- * Zero-token local fast-path for greetings, small talk, help, and capability questions.
+ * Zero-token local fast-path for creator/model identity, name origin, casual reactions,
+ * greetings, help, and flexible capability questions.
  */
-export function detectLocalGreetingOrHelp(userRequest: string): string | null {
+export function detectLocalGreetingOrHelp(
+  userRequest: string,
+  runtime?: AssistantRuntimeMeta
+): string | null {
   const text = String(userRequest || '').trim();
-  if (!text || text.length > 64) return null;
-  if (!LOCAL_GREETING_HELP_RE.test(text)) return null;
+  if (!text || text.length > 180) return null;
 
-  if (LOCAL_CAPABILITIES_RE.test(text)) {
-    return [
-      'Here’s what I can do for you in MirrorGram:',
-      '  • Channels & inbox: list channels, check unread chats, inspect permissions',
-      '  • Downloads: grab video ranges/media into any folder with resume support',
-      '  • Backups & catalogs: run channel backups, build PDF catalogs, export chats',
-      '  • Maintenance & AI: check logs/DB health, transcribe audio, summarize digests',
-      'Type /clear anytime to reset session memory.',
-    ].join('\n');
+  const version = getCliVersion(runtime?.version);
+  const activeModel = runtime?.activeModel?.trim() || 'auto-selected Gemini model';
+  const modeLabel = runtime?.modelMode === 'auto' ? 'Auto' : 'Manual';
+
+  // 1. Creator / developer questions
+  if (LOCAL_CREATOR_RE.test(text) || /\bwho\s+(?:made|built|created|developed)\s+(?:you|mirrorgram)\b/i.test(text)) {
+    return `MirrorGram CLI was created by ${CREATOR_NAME} (${REPO_URL}).`;
   }
-  if (/^(?:thanks?|thank\s+you|thx)[!.?\s]*$/i.test(text)) {
-    return 'You’re welcome! Try asking:\n  • "list channels"\n  • "download videos from #10 to #30 into ./videos"\n  • "check unread"';
+
+  // 2. Identity & live active model questions
+  if (LOCAL_MODEL_IDENTITY_RE.test(text) && !REAL_MUTATION_GUARD_RE.test(text)) {
+    return `I'm MirrorGram AI Assistant (v${version}), created by ${CREATOR_NAME}. Currently running on ${activeModel} (${modeLabel} mode).`;
   }
+
+  // 3. Name origin
+  if (LOCAL_NAME_ORIGIN_RE.test(text)) {
+    return 'It’s called MirrorGram because it specializes in mirroring, backing up, and syncing Telegram channels reliably.';
+  }
+
+  // 4. Flexible capability / powers questions (guarded against real action requests)
+  const strippedFillers = text
+    .replace(/^(?:(?:okay|ok|alright|now|so|hey|hi|please|well|and|tell\s+me|can\s+you|could\s+you|just)[,\s]+)+/i, '')
+    .trim();
+  const isBareCapability = /^(?:features?|capabilities?|powers?|superpowers?)[!.?\s]*$/i.test(strippedFillers);
+  if (
+    (isBareCapability || LOCAL_CAPABILITIES_PHRASE_RE.test(strippedFillers)) &&
+    !REAL_ACTION_TARGET_GUARD_RE.test(text) &&
+    !REAL_MUTATION_GUARD_RE.test(text)
+  ) {
+    return buildCapabilitiesSummaryText();
+  }
+
+  // 5. Casual reactions & thanks
+  if (LOCAL_CASUAL_REACTION_RE.test(text)) {
+    if (/^(?:thanks?|thank\s+you|thx|ty)\b/i.test(text)) {
+      return 'Anytime! Just tell me what you want to do next in MirrorGram.';
+    }
+    if (/^(?:ok(?:ay)?|kk+|alright)\b/i.test(text)) {
+      return 'Got it — ready whenever you are.';
+    }
+    return 'Glad you like it! Let me know what you want to run next.';
+  }
+
+  // 6. Greetings, goodbye & bare help
+  if (!LOCAL_GREETING_RE.test(text)) return null;
   if (/^(?:bye+|exit|quit)[!.?\s]*$/i.test(text)) {
     return 'All set—see you next time!';
   }
-  if (/^(?:ok(?:ay)?)[!.?\s]*$/i.test(text)) {
-    return 'Got it. Tell me what you’d like to do, e.g.:\n  • "list channels"\n  • "download videos from Course Vault into ./videos"\n  • "check unread"';
-  }
   return [
-    'Hi! I’m MirrorGram AI Assistant. Try one of these:',
+    `Hi! I’m MirrorGram AI Assistant (v${version}). Try one of these:`,
     '  1. "list channels"',
     '  2. "download videos from Course Vault from #10 to #35 into ./lectures"',
     '  3. "check unread"',
@@ -294,7 +398,7 @@ export function detectLocalReadOnlyOneLiner(
     .replace(/\s+/g, ' ');
   if (!text || text.length > 40) return null;
 
-  if (/^(?:list|show|my)\s+channels?$/.test(text)) {
+  if (/^(?:(?:list|show)(?:\s+my)?|my)\s+channels?$/.test(text)) {
     return { tool: 'channel.list', args: {}, summary: 'Listing saved channels' };
   }
   if (/^(?:unread|check\s+unread|show\s+unread)$/.test(text)) {
@@ -338,8 +442,13 @@ export async function runStage1DomainRouter(options: {
     ? options.sessionMemory.buildUserPromptWithContext(safeRequest)
     : safeRequest;
 
+  const runtimeMeta: AssistantRuntimeMeta = {
+    activeModel: options.config.chat.model,
+    modelMode: options.config.modelMode === 'auto' ? 'auto' : 'manual',
+  };
+
   const messages: AiChatMessage[] = [
-    { role: 'system', content: buildStage1SystemPrompt() },
+    { role: 'system', content: buildStage1SystemPrompt(runtimeMeta) },
     { role: 'user', content: userContent },
   ];
 
@@ -364,13 +473,15 @@ export async function runStage1DomainRouter(options: {
 }
 
 function formatActionSchemaLine(action: AgentActionDef): string {
-  const badge = action.status === 'beta' ? ` [beta/${action.riskTier}]` : '';
-  return `- ${action.name}${badge}: ${action.summary} | schema=${JSON.stringify(action.paramsSchema)}`;
+  const badge = action.status === 'beta' ? ` [beta/${action.riskTier}]` : action.riskTier === 'destructive' ? ' [destructive]' : '';
+  const outKeys = action.outputsSchema ? Object.keys(action.outputsSchema) : [];
+  const outPart = outKeys.length > 0 ? ` | outputs=${outKeys.join(',')}` : '';
+  return `- ${action.name}${badge}: ${action.summary} | schema=${JSON.stringify(action.paramsSchema)}${outPart}`;
 }
 
 export function buildStage2SystemPrompt(
   domains: readonly string[],
-  options: { allowBeta?: boolean } = {}
+  options: { allowBeta?: boolean; runtime?: AssistantRuntimeMeta } = {}
 ): string {
   const scoped = getScopedActionsForDomains(domains, { allowBeta: options.allowBeta });
 
@@ -379,17 +490,20 @@ export function buildStage2SystemPrompt(
   const disabledBetaLines = scoped.disabledBetaActions.map(
     (a) => `- ${a.name}(beta off): ${a.summary} | dry-run: ${a.buildCommand({})}`
   );
+  const rtLine = formatRuntimeLine(options.runtime);
 
   const lines = [
+    buildAssistantIdentityPrefix(options.runtime?.version),
     'MirrorGram AI Operator. Strict JSON only, no prose/fences.',
-    'Rules: 1)Never invent IDs/counts/sizes/names. 2)Inspect state with call_tool before confirm_plan. 3)No shell commands. 4)Secrets/login/vault/API key=>handoff. 5)Missing/ambiguous/risky=>one ask_user question.',
+    'Rules: 1)Never invent IDs/counts/sizes/names. 2)Inspect state with call_tool before confirm_plan. 3)No shell commands or ad-hoc code. 4)Secrets/login/vault/API key=>handoff. 5)Informational/"how does X work"/"what can you do"/"explain"/unsupported requests MUST use direct_reply (plain text)—NEVER emit ask_user just to ask what to explore next. 6)Reserve ask_user strictly for real execution ambiguity/safety checks (multiple matching chats, reversed range, missing folder, mixed PDFs in video range, low disk, unclear send/delete target). 7)Never claim runtime states (up to date, 0 unread, sent, downloaded) without calling a real tool. 8)In confirm_plan.steps, prior-step outputs may be piped using "$step<N>.<outputKey>" (e.g. "$step1.peer", "$step2.ids").',
     'Shapes:',
     '{"type":"call_tool","tool":"<read>","args":{},"thought_summary":"short"}',
+    '{"type":"direct_reply","message":"..."}',
     '{"type":"ask_user","question":"...","options":["..."],"allow_custom":true}',
     '{"type":"confirm_plan","summary":"...","steps":[{"tool":"<action>","args":{},"warnings":[]}],"notes":[]}',
     '{"type":"handoff","command":"mirrorgram auth login|auth vault --status|auth logout|ai setup|ai model","reason":"..."}',
     '{"type":"abort","reason":"..."}',
-    'READ TOOLS(max 4/turn):',
+    'READ TOOLS(max 4/turn; may also lead confirm_plan chains):',
     ...(readLines.length > 0 ? readLines : ['(none)']),
     'ACTION TOOLS(confirm_plan only):',
     ...(planLines.length > 0 ? planLines : ['(none)']),
@@ -401,6 +515,7 @@ export function buildStage2SystemPrompt(
       ...disabledBetaLines
     );
   }
+  if (rtLine) lines.push(rtLine);
 
   return lines.join('\n');
 }
@@ -484,6 +599,22 @@ export function validateStage2Decision(
     };
   }
 
+  if (type === 'direct_reply') {
+    const msg =
+      typeof raw.message === 'string' && raw.message.trim()
+        ? raw.message.trim()
+        : typeof raw.direct_reply === 'string' && raw.direct_reply.trim()
+          ? raw.direct_reply.trim()
+          : '';
+    if (!msg) {
+      throw new Error('direct_reply requires a non-empty "message" string.');
+    }
+    return {
+      type: 'direct_reply',
+      message: redactText(msg).slice(0, 2000),
+    };
+  }
+
   if (type === 'confirm_plan') {
     const summary = typeof raw.summary === 'string' ? raw.summary.trim() : '';
     if (!summary) {
@@ -535,6 +666,11 @@ export function validateStage2Decision(
       });
     }
 
+    const refCheck = validatePlanStepReferences(steps);
+    if (!refCheck.ok) {
+      throw new Error(refCheck.error);
+    }
+
     const notes = Array.isArray(raw.notes)
       ? raw.notes
           .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
@@ -574,6 +710,44 @@ export function validateStage2Decision(
   }
 
   throw new Error(`Unsupported assistant decision type "${type}".`);
+}
+
+export function validatePlanStepReferences(
+  steps: Array<{ tool: string; params: Record<string, unknown> }>
+): { ok: true } | { ok: false; error: string } {
+  for (let i = 0; i < steps.length; i++) {
+    const currentStepNumber = i + 1;
+    const step = steps[i];
+    for (const [paramKey, rawVal] of Object.entries(step.params)) {
+      if (typeof rawVal === 'string' && rawVal.trim().startsWith('$step')) {
+        const ref = parseStepReference(rawVal);
+        if (!ref) {
+          return {
+            ok: false,
+            error: `Invalid pipe reference "${rawVal}" in step ${currentStepNumber} (${step.tool}.${paramKey}). Expected $step<N>.<outputKey>.`,
+          };
+        }
+        if (ref.stepIndex < 1 || ref.stepIndex >= currentStepNumber) {
+          return {
+            ok: false,
+            error: `Pipe reference "${ref.raw}" in step ${currentStepNumber} (${step.tool}.${paramKey}) cannot reference step ${ref.stepIndex} (must reference an earlier step < ${currentStepNumber}).`,
+          };
+        }
+        const priorStep = steps[ref.stepIndex - 1];
+        const priorDef = getActionByName(priorStep.tool);
+        if (!priorDef?.outputsSchema || !(ref.outputKey in priorDef.outputsSchema)) {
+          const declared = priorDef?.outputsSchema
+            ? Object.keys(priorDef.outputsSchema).join(', ')
+            : '(none)';
+          return {
+            ok: false,
+            error: `Pipe reference "${ref.raw}" in step ${currentStepNumber} references undeclared output "${ref.outputKey}" on "${priorStep.tool}". Declared outputs: ${declared}.`,
+          };
+        }
+      }
+    }
+  }
+  return { ok: true };
 }
 
 export function parseStage2DecisionText(

@@ -4,6 +4,7 @@ import readline from 'readline';
 import type { TelegramClient } from 'telegram';
 import { getActionByName } from '../../core/action_registry.ts';
 import {
+  resolveStepReferences,
   runAgentErrorRecovery,
   runTwoStageAgentLoop,
 } from '../../core/agent_loop.ts';
@@ -315,6 +316,33 @@ async function askUserInteractive(
   return trimmed;
 }
 
+function formatStepDetailLine(step: ValidatedPlanStep): string | null {
+  const p = step.params || {};
+  if (step.tool === 'msg.send') {
+    const to = p.to !== undefined ? String(p.to) : '(unknown)';
+    const text = typeof p.text === 'string' ? p.text.replace(/\s+/g, ' ').trim() : '';
+    const preview = text ? `"${text.length > 60 ? `${text.slice(0, 57)}...` : text}"` : p.file ? `[file: ${String(p.file)}]` : '(empty)';
+    return `Target: ${to} · Message: ${preview}`;
+  }
+  if (step.tool === 'msg.forward') {
+    const from = p.from !== undefined ? String(p.from) : '?';
+    const to = p.to !== undefined ? String(p.to) : '?';
+    const ids = Array.isArray(p.ids) ? p.ids.join(',') : String(p.ids ?? '?');
+    const mode = p.drop_author ? ' (copy without author)' : '';
+    return `From: ${from} → To: ${to} · IDs: ${ids}${mode}`;
+  }
+  if (step.tool === 'msg.delete') {
+    const peer = p.peer !== undefined ? String(p.peer) : '?';
+    const ids = Array.isArray(p.ids) ? p.ids.join(',') : String(p.ids ?? '?');
+    return `Target: ${peer} · Delete IDs: ${ids} (mandatory dry-run preview; ignores --yes)`;
+  }
+  if (step.tool === 'chat.leave') {
+    const peer = p.peer !== undefined ? String(p.peer) : '?';
+    return `Leave peer: ${peer} (mandatory dry-run preview; ignores --yes)`;
+  }
+  return null;
+}
+
 function renderPlanCard(
   plan: Stage2ConfirmPlanDecision,
   preflight: DownloadPreflightResult | null,
@@ -336,8 +364,14 @@ function renderPlanCard(
     const badge =
       step.status === 'beta'
         ? c.yellow(`[beta/${step.riskTier}]`)
-        : c.dim(`[${step.riskTier}]`);
+        : step.riskTier === 'destructive'
+          ? c.red(`[${step.riskTier}]`)
+          : c.dim(`[${step.riskTier}]`);
     lines.push(`  Step ${i + 1}  : ${c.cyan(step.tool)} ${badge}`);
+    const detail = formatStepDetailLine(step);
+    if (detail) {
+      lines.push(`            ${detail}`);
+    }
     lines.push(`            ${c.dim(step.equivalent_command)}`);
     for (const w of step.warnings) {
       lines.push(`            ${c.yellow(`! ${w}`)}`);
@@ -370,22 +404,33 @@ export interface ExecutePlanOptions {
   pool: Map<string, TelegramClient>;
   onPreflightCaptured: (pf: DownloadPreflightResult) => void;
   c: Colorizer;
+  sessionMemory?: SessionMemory;
   confirmStep?: (message: string, defaultValue: boolean) => Promise<boolean>;
 }
 
 /**
  * Executes a validated Stage-2 confirm_plan enforcing risk-tier guardrails:
+ * - Resolves typed `$step<N>.<outputKey>` pipe references deterministically before each step.
  * - Tier 2 (`confirm`, core): runs after confirmation (or immediately when `-y` was set).
- * - Tier 3 (`beta`): runs a mandatory `dryRun: true` preview first.
+ * - Tier 3 (`beta`) AND ALL `destructive` actions (core or beta): run a mandatory
+ *   `dryRun: true` preview first.
  * - Destructive (`riskTier === 'destructive'`): IGNORES `-y/--yes` in AI mode and requires
  *   explicit interactive confirmation after previewing.
  */
 export async function executeValidatedPlanSteps(
   opts: ExecutePlanOptions
-): Promise<{ ok: boolean; executed: string[]; skipped: string[]; blocked?: string }> {
+): Promise<{
+  ok: boolean;
+  executed: string[];
+  skipped: string[];
+  blocked?: string;
+  stepOutputs?: Record<number, Record<string, unknown>>;
+}> {
   const { plan, globalOpts, interactive, allowBeta, pool, aiConfig, c } = opts;
   const executed: string[] = [];
   const skipped: string[] = [];
+  const stepOutputs = new Map<number, Record<string, unknown>>();
+  const stepOutputsRecord: Record<number, Record<string, unknown>> = {};
 
   const askConfirm =
     opts.confirmStep ??
@@ -395,7 +440,25 @@ export async function executeValidatedPlanSteps(
       return !p.isCancel(ok) && Boolean(ok);
     });
 
-  for (const step of plan.steps) {
+  const recordStepOutput = (
+    stepNum: number,
+    actionName: string,
+    resolvedParams: Record<string, unknown>,
+    result: unknown
+  ) => {
+    if (result && typeof result === 'object' && !Array.isArray(result)) {
+      const obj = result as Record<string, unknown>;
+      stepOutputs.set(stepNum, obj);
+      stepOutputsRecord[stepNum] = obj;
+      if (!(obj as { error?: boolean }).error) {
+        opts.sessionMemory?.updateFactsFromToolResult(actionName, resolvedParams, obj);
+      }
+    }
+  };
+
+  for (let i = 0; i < plan.steps.length; i++) {
+    const step = plan.steps[i];
+    const stepNum = i + 1;
     const action = getActionByName(step.tool);
     if (!action) {
       throw new CliExitError(`Refusing unknown action "${step.tool}".`, 2);
@@ -406,15 +469,30 @@ export async function executeValidatedPlanSteps(
         executed,
         skipped,
         blocked: `Experimental (beta) action "${action.name}" is disabled without --allow-beta. Direct dry-run command: ${step.equivalent_command}`,
+        stepOutputs: stepOutputsRecord,
       };
     }
 
-    // Tier 3 (beta) mandatory dry-run preview first
-    if (action.status === 'beta') {
+    let resolvedParams: Record<string, unknown>;
+    try {
+      resolvedParams = resolveStepReferences(step.params, stepOutputs);
+    } catch (err) {
+      return {
+        ok: false,
+        executed,
+        skipped,
+        blocked: err instanceof Error ? err.message : String(err),
+        stepOutputs: stepOutputsRecord,
+      };
+    }
+
+    // Mandatory dry-run preview for ALL beta and destructive actions (core or beta)
+    if (action.status === 'beta' || action.riskTier === 'destructive') {
+      const previewTag = action.status === 'beta' ? '[beta preview]' : '[destructive preview]';
       if (!globalOpts.json) {
-        writeLog(globalOpts, 'info', `${c.yellow('[beta preview]')} Running dry-run preview for ${action.name}...`);
+        writeLog(globalOpts, 'info', `${c.yellow(previewTag)} Running dry-run preview for ${action.name}...`);
       }
-      await action.run(step.params, {
+      await action.run(resolvedParams, {
         globalOpts,
         dryRun: true,
         pool,
@@ -424,11 +502,13 @@ export async function executeValidatedPlanSteps(
       if (action.riskTier === 'destructive') {
         if (!interactive) {
           skipped.push(action.name);
+          const kindLabel = action.status === 'beta' ? 'Destructive beta action' : 'Destructive action';
           return {
             ok: false,
             executed,
             skipped,
-            blocked: `Destructive beta action "${action.name}" ignores --yes inside AI mode and requires interactive confirmation after dry-run preview.`,
+            blocked: `${kindLabel} "${action.name}" ignores --yes inside AI mode and requires interactive confirmation after dry-run preview.`,
+            stepOutputs: stepOutputsRecord,
           };
         }
         const proceed = await askConfirm(
@@ -437,23 +517,24 @@ export async function executeValidatedPlanSteps(
         );
         if (!proceed) {
           skipped.push(action.name);
-          return { ok: false, executed, skipped };
+          return { ok: false, executed, skipped, stepOutputs: stepOutputsRecord };
         }
       }
     }
 
     // Run download actions with sanitized error recovery support
     if (action.name === 'download.range' || action.name === 'download.filtered') {
-      const mutableParams: Record<string, unknown> = { ...step.params };
+      const mutableParams: Record<string, unknown> = { ...resolvedParams };
       let stepDone = false;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          await action.run(mutableParams, {
+          const dlRes = await action.run(mutableParams, {
             globalOpts,
             dryRun: false,
             pool,
             onPreflightCaptured: opts.onPreflightCaptured,
           });
+          recordStepOutput(stepNum, action.name, mutableParams, dlRes);
           executed.push(action.name);
           stepDone = true;
           break;
@@ -479,12 +560,12 @@ export async function executeValidatedPlanSteps(
           );
           if (recovery.decision.type === 'abort') {
             writeLog(globalOpts, 'warn', recovery.decision.reason);
-            return { ok: false, executed, skipped };
+            return { ok: false, executed, skipped, stepOutputs: stepOutputsRecord };
           }
           const choice = await askUserInteractive(recovery.decision, globalOpts);
           if (!choice || /\b(stop|cancel|exit|abort|quit)\b/i.test(choice)) {
             writeLog(globalOpts, 'warn', 'Stopped safely. Any completed .part blocks are preserved.');
-            return { ok: false, executed, skipped };
+            return { ok: false, executed, skipped, stepOutputs: stepOutputsRecord };
           }
           if (/\bfolder|dir\b/i.test(choice) && !/^(retry|wait)/i.test(choice)) {
             const newDir = await p.text({
@@ -493,27 +574,28 @@ export async function executeValidatedPlanSteps(
             });
             if (p.isCancel(newDir) || !String(newDir || '').trim()) {
               writeLog(globalOpts, 'warn', 'Stopped safely.');
-              return { ok: false, executed, skipped };
+              return { ok: false, executed, skipped, stepOutputs: stepOutputsRecord };
             }
             mutableParams.dir = String(newDir).trim();
           }
           writeLog(globalOpts, 'info', 'Retrying with updated recovery settings...');
         }
       }
-      if (!stepDone) return { ok: false, executed, skipped };
+      if (!stepDone) return { ok: false, executed, skipped, stepOutputs: stepOutputsRecord };
       continue;
     }
 
-    await action.run(step.params, {
+    const res = await action.run(resolvedParams, {
       globalOpts,
       dryRun: false,
       pool,
       onPreflightCaptured: opts.onPreflightCaptured,
     });
+    recordStepOutput(stepNum, action.name, resolvedParams, res);
     executed.push(action.name);
   }
 
-  return { ok: true, executed, skipped };
+  return { ok: true, executed, skipped, stepOutputs: stepOutputsRecord };
 }
 
 function planContainsDestructive(plan: Stage2ConfirmPlanDecision): boolean {
@@ -724,6 +806,8 @@ async function runSingleAgentRequest(params: {
           const step = plan.steps[i];
           const badge = step.status === 'beta' ? `[beta/${step.riskTier}]` : `[${step.riskTier}]`;
           details.push(`Step ${i + 1}: ${step.tool} ${badge}`);
+          const detailLine = formatStepDetailLine(step);
+          if (detailLine) details.push(`  ${detailLine}`);
           for (const w of step.warnings) warnings.push(w);
         }
         if (lastPreflight) {
@@ -999,6 +1083,7 @@ async function runSingleAgentRequest(params: {
       allowBeta,
       aiConfig,
       pool,
+      sessionMemory,
       onPreflightCaptured: (pf) => {
         lastPreflight = pf;
       },

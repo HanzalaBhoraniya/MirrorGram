@@ -249,7 +249,7 @@ test('Auto failover switches on timeout without double-retry, classifies errors/
   }
 });
 
-test('Gemini 4 never sends thinkingBudget/top_k and steps thinkingLevel MINIMAL -> LOW -> omitted cleanly', () => {
+test('Gemini 4 never sends thinkingBudget/top_k/MINIMAL and steps thinkingLevel LOW -> omitted cleanly', () => {
   const tmpDir = createTempDir('mirrorgram-gemini4-think-');
   try {
     const out = runIsolatedScript(tmpDir, `
@@ -287,19 +287,14 @@ test('Gemini 4 never sends thinkingBudget/top_k and steps thinkingLevel MINIMAL 
           const body = JSON.parse(String(init.body));
           const gc = body.generationConfig;
           seenConfigs.push(gc);
-          // NEVER send thinkingBudget or sampling params to Gemini 4
+          // NEVER send thinkingBudget, thinkingLevel MINIMAL, or sampling params to Gemini 4
           assert.equal(gc.thinkingConfig?.thinkingBudget, undefined);
+          assert.notEqual(gc.thinkingConfig?.thinkingLevel, 'MINIMAL');
           assert.equal(gc.temperature, undefined);
           assert.equal(gc.topP, undefined);
           assert.equal(gc.topK, undefined);
 
           if (seenConfigs.length === 1) {
-            assert.equal(gc.thinkingConfig?.thinkingLevel, 'MINIMAL');
-            return new Response(JSON.stringify({
-              error: { message: 'thinking_level MINIMAL is not supported; use LOW, MEDIUM, or HIGH' },
-            }), { status: 400 });
-          }
-          if (seenConfigs.length === 2) {
             assert.equal(gc.thinkingConfig?.thinkingLevel, 'LOW');
             return new Response(JSON.stringify({
               error: { message: 'thinkingConfig is unsupported on this endpoint' },
@@ -313,7 +308,7 @@ test('Gemini 4 never sends thinkingBudget/top_k and steps thinkingLevel MINIMAL 
           }), { status: 200 });
         },
       });
-      assert.equal(seenConfigs.length, 3);
+      assert.equal(seenConfigs.length, 2);
       assert.equal(resp.text, 'DONE');
       console.log('THINKING_OK');
     `);
