@@ -302,7 +302,10 @@ export async function runSelfUpdate(options: {
         : 0;
 
   const dlBar = tracker
-    ? tracker.createByteStep(1, `Downloading ${assetName}`, expectedTotalBytes)
+    ? tracker.createByteStep(1, assetName, expectedTotalBytes, {
+        spotlight: true,
+        headerLine: `[2/3] Downloading ${assetName}`,
+      })
     : null;
 
   let binBuf: Buffer;

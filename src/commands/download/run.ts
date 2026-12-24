@@ -41,7 +41,7 @@ import {
   writeLog,
   type GlobalCliOptions,
 } from '../../core/output.ts';
-import { createByteProgress, withSpinner } from '../../core/progress.ts';
+import { createByteProgress, printScorecard, withSpinner } from '../../core/progress.ts';
 import {
   parseChannelInput,
   resolveChannelTarget,
@@ -772,6 +772,7 @@ export async function runDownloadWithOptions(
     }> = [];
     const failedFiles: Array<{ id: number; error: string }> = [];
     let totalBytesDownloaded = 0;
+    const downloadStartedAt = Date.now();
 
     for (let idx = 0; idx < matchedMessages.length; idx++) {
       if (abortController.signal.aborted) break;
@@ -838,7 +839,13 @@ export async function runDownloadWithOptions(
           ? createByteProgress(
               `[${idx + 1}/${matchedMessages.length}] ${baseLabel}`,
               fileSizeBytes,
-              { json: globalOpts.json, color: globalOpts.color }
+              {
+                json: globalOpts.json,
+                color: globalOpts.color,
+                noAnim: globalOpts.noAnim,
+                tabTitle: 'MirrorGram download',
+                spotlight: fileSizeBytes >= 5 * 1024 * 1024,
+              }
             )
           : null;
 
@@ -931,15 +938,17 @@ export async function runDownloadWithOptions(
     if (globalOpts.json) {
       emitJson(payload);
     } else {
-      writeLog(
-        globalOpts,
-        failedFiles.length > 0 ? 'warn' : 'success',
-        `Downloaded ${downloadedFiles.length} file(s) (${formatBytes(
-          totalBytesDownloaded
-        )}) | skipped archived: ${skippedArchiveCount}${
-          failedFiles.length > 0 ? ` | failed: ${failedFiles.length}` : ''
-        }`
-      );
+      printScorecard({
+        title: 'Download',
+        saved: downloadedFiles.length,
+        skipped: skippedArchiveCount,
+        failed: failedFiles.length,
+        totalBytes: totalBytesDownloaded,
+        elapsedMs: Date.now() - downloadStartedAt,
+        outputPath: targetDirResolved || (downloadedFiles[0]?.path ? path.dirname(downloadedFiles[0].path) : null),
+        json: globalOpts.json,
+        color: globalOpts.color,
+      });
     }
 
     if (failedFiles.length > 0) {

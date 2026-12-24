@@ -20,6 +20,7 @@ import { registerCatalogCommands } from './commands/catalog/index.ts';
 import { registerChannelCommands } from './commands/channel/index.ts';
 import { registerCleanCommands } from './commands/clean/index.ts';
 import { registerDownloadCommands } from './commands/download/index.ts';
+import { registerDoctorCommand } from './commands/doctor.ts';
 import { registerExportCommands } from './commands/export/index.ts';
 import { registerGroupCommands } from './commands/group/index.ts';
 import { registerInboxCommands } from './commands/inbox/index.ts';
@@ -30,7 +31,7 @@ import { registerScheduleCommands } from './commands/schedule/index.ts';
 import { registerWatchCommands } from './commands/watch/index.ts';
 import { getCachedGeminiStatus } from './core/ai_client.ts';
 import { loadMirrorGramConfig } from './core/config.ts';
-import { closeCoreStorage, initializeCoreStorage } from './core/db.ts';
+import { closeCoreStorage, db, initializeCoreStorage } from './core/db.ts';
 import {
   CliCancelledError,
   CliExitError,
@@ -39,7 +40,14 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from './core/output.ts';
+import {
+  CREATOR_NAME,
+  CREDIT_UTF8,
+  REPO_SHORT_URL,
+  REPO_URL,
+} from './core/progress.ts';
 import { runWindowsStartupSelfInstallCheck } from './core/self_install.ts';
+import { getTerminalCaps, link } from './core/terminal_caps.ts';
 import {
   checkForCachedUpdate,
   compareSemver,
@@ -76,6 +84,7 @@ export const ALL_DOMAINS: readonly CommandDomain[] = [
   { name: 'mcp', description: 'Run local stdio JSON-RPC 2.0 MCP server for Claude Desktop, Cursor & Codex', implemented: true },
   { name: 'launch', description: 'Run preflight rule, slowmode, permission & mod-bot checks on a group', implemented: true },
   { name: 'audit', description: 'Verify SQLite DB integrity, snapshots, and redacted logs', implemented: true },
+  { name: 'doctor', description: 'Run local runtime, DB, Telegram, Gemini AI, terminal & disk diagnostics', implemented: true },
 ];
 
 const INTERACTIVE_DOMAINS: readonly CommandDomain[] = ALL_DOMAINS.filter(
@@ -290,7 +299,9 @@ async function handleSelfUpdateCommand(
     checkOnly: Boolean(opts.check),
     dryRun: globalOpts.dryRun,
     force: Boolean(opts.force),
-    progress: globalOpts.json ? false : { json: globalOpts.json, color: globalOpts.color },
+    progress: globalOpts.json
+      ? false
+      : { json: globalOpts.json, color: globalOpts.color, noAnim: globalOpts.noAnim },
   });
 
   if (!globalOpts.dryRun) {
@@ -318,7 +329,13 @@ async function handleSelfUpdateCommand(
   if (result.updated) {
     writeLog(globalOpts, 'info', `Restart MirrorGram to run v${result.latest_version}.`);
   } else if (result.release_url) {
-    writeLog(globalOpts, 'info', `Release page: ${c.dim(result.release_url)}`);
+    const caps = getTerminalCaps(process.stderr, {
+      color: globalOpts.color,
+      noAnim: globalOpts.noAnim,
+      json: globalOpts.json,
+    });
+    const shownUrl = link(result.release_url, result.release_url, caps);
+    writeLog(globalOpts, 'info', `Release page: ${c.dim(shownUrl)}`);
   }
 }
 
@@ -408,10 +425,69 @@ export async function runInteractiveUpdateFlow(params: {
   return await installNow();
 }
 
+export function formatVersionOutput(
+  version: string,
+  isTty: boolean = Boolean(process.stdout.isTTY),
+  isJson: boolean = false
+): string {
+  return isTty && !isJson
+    ? `MirrorGram v${version} — crafted by ${CREATOR_NAME}`
+    : version;
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+export function suggestCommandName(
+  unknown: string,
+  candidates: readonly string[] = [...ALL_DOMAINS.map((d) => d.name), 'do', 'update']
+): string | null {
+  const needle = String(unknown || '').trim().toLowerCase();
+  if (!needle) return null;
+  let best: string | null = null;
+  let bestDist = Infinity;
+  for (const cand of candidates) {
+    const d = levenshteinDistance(needle, cand.toLowerCase());
+    if (d < bestDist) {
+      bestDist = d;
+      best = cand;
+    }
+  }
+  const maxAllowed = needle.length <= 4 ? 2 : 3;
+  return best && bestDist <= maxAllowed ? best : null;
+}
+
 export function createCliProgram(argv: string[] = process.argv): Command {
   const version = readPackageVersion();
   const useColor = shouldUseColorFromArgv(argv);
   const c = createColorizer(useColor);
+  const helpCaps = getTerminalCaps(process.stdout, {
+    argv,
+    color: useColor,
+    json: argv.includes('--json'),
+  });
+  const linkedRepo = link(REPO_URL, REPO_URL, helpCaps);
+  const versionOutput = formatVersionOutput(
+    version,
+    Boolean(process.stdout.isTTY),
+    argv.includes('--json')
+  );
   const program = new Command();
 
   program
@@ -419,18 +495,20 @@ export function createCliProgram(argv: string[] = process.argv): Command {
     .description(
       'Fast, zero-bloat Telegram CLI for archiving, live mirroring, protected-channel relaying, rebranding, exporting, and media downloading.'
     )
-    .version(version, '-v, --version', 'Display MirrorGram CLI version')
+    .showSuggestionAfterError(true)
+    .version(versionOutput, '-v, --version', 'Display MirrorGram CLI version')
     .option('-U, --update', 'Check for and install the latest MirrorGram CLI release in-place')
     .option('--dry-run', 'Simulate operations without mutating Telegram or SQLite')
     .option('--json', 'Emit structured JSON to stdout and route logs/progress to stderr')
     .option('-y, --yes', 'Skip interactive confirmation prompts (for scripts/cron)')
     .option('--no-color', 'Disable ANSI colors (auto-disabled when stdout is not a TTY)')
+    .option('--no-anim', 'Disable spinners, live redraw animations, and pulsing bars')
     .option('--config <path>', 'Path to a mirrorgram.conf configuration file')
     .option('--ignore-config', 'Ignore local and global MirrorGram config files')
     .addHelpText('beforeAll', `\n${formatBanner(version, useColor)}\n`)
     .addHelpText(
       'after',
-      `\n${c.dim('Run')} ${c.cyan('mirrorgram <domain> --help')} ${c.dim('for domain subcommands and options.')}\n`
+      `\n${c.dim('Run')} ${c.cyan('mirrorgram <domain> --help')} ${c.dim('for domain subcommands and options.')}\n${c.dim(`${CREDIT_UTF8} · `)}${c.dim(linkedRepo)}\n`
     )
     .action(async (opts: { update?: boolean }, cmd: Command) => {
       if (opts.update) {
@@ -440,7 +518,7 @@ export function createCliProgram(argv: string[] = process.argv): Command {
       cmd.outputHelp();
     });
 
-  // All 18 core domains (+ top-level note shortcut) wired and ready
+  // All core domains (+ top-level note shortcut & doctor diagnostics) wired and ready
   registerAuthCommands(program);
   registerChannelCommands(program);
   registerBackupCommands(program);
@@ -461,6 +539,7 @@ export function createCliProgram(argv: string[] = process.argv): Command {
   registerMcpCommands(program);
   registerLaunchCommands(program);
   registerAuditCommands(program);
+  registerDoctorCommand(program);
 
   // In-place self-updater command (`mirrorgram update [--check] [--force]`)
   program
@@ -618,6 +697,19 @@ async function runInteractiveLauncher(version: string): Promise<void> {
   const c = createColorizer(useColor);
 
   p.intro(c.bgCyanBlack(` MirrorGram CLI v${version} `));
+  p.log.message(c.dim(`Crafted by ${CREATOR_NAME} · ${REPO_SHORT_URL}`));
+
+  // Fast, local-only startup resume banner (zero network calls)
+  try {
+    const resumeHint = db.getResumableJobHint();
+    if (resumeHint) {
+      p.log.info(
+        c.cyan(`↻ Interrupted: ${resumeHint.label} · resume via ${resumeHint.command || 'mirrorgram download run'}`)
+      );
+    }
+  } catch {
+    // Non-fatal
+  }
 
   let updateNotice = await checkForCachedUpdate({ currentVersion: version }).catch(() => null);
   if (updateNotice?.update_available) {
@@ -995,7 +1087,7 @@ async function runInteractiveLauncher(version: string): Promise<void> {
 
 function emitCachedInteractiveUpdateNotice(version: string, userArgs: string[]): void {
   if (!process.stdout.isTTY || !process.stderr.isTTY) return;
-  const silentFlags = new Set(['--json', '-y', '--yes', '-u', '-U', '--update', '-v', '--version', '-h', '--help', 'update']);
+  const silentFlags = new Set(['--json', '-y', '--yes', '-u', '-U', '--update', '-v', '-V', '--version', '-h', '--help', 'update']);
   if (userArgs.some((arg) => silentFlags.has(arg))) return;
 
   const cached = readUpdateCache();
@@ -1030,6 +1122,10 @@ export function normalizeRootUpdateAlias(argv: string[]): string[] {
     }
     if (token === '-u') {
       out[i] = '-U';
+      continue;
+    }
+    if (token === '-V') {
+      out[i] = '--version';
       continue;
     }
     if (!token.startsWith('-')) {

@@ -12,6 +12,7 @@ export interface GlobalCliOptions {
   json: boolean;
   yes: boolean;
   color: boolean;
+  noAnim: boolean;
   configPath?: string;
   ignoreConfig: boolean;
   config: MirrorGramConfig;
@@ -79,6 +80,7 @@ export function resolveGlobalOptions(cmd: Command): GlobalCliOptions {
     json?: boolean;
     yes?: boolean;
     color?: boolean;
+    anim?: boolean;
     config?: string;
     ignoreConfig?: boolean;
   }>();
@@ -93,6 +95,7 @@ export function resolveGlobalOptions(cmd: Command): GlobalCliOptions {
   const cfgJson = getConfigBool(config.values, 'json');
   const cfgYes = getConfigBool(config.values, 'yes');
   const cfgNoColor = getConfigBool(config.values, 'no-color');
+  const cfgNoAnim = getConfigBool(config.values, 'no-anim');
 
   const isTty = Boolean(process.stdout.isTTY);
   const noColorEnv = process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== '';
@@ -103,11 +106,17 @@ export function resolveGlobalOptions(cmd: Command): GlobalCliOptions {
         ? false
         : !noColorEnv && isTty;
 
+  const noAnimEnv =
+    process.env.MIRRORGRAM_NO_ANIM === '1' || process.env.MIRRORGRAM_NO_ANIM === 'true';
+  const noAnim =
+    raw.anim === false || cfgNoAnim === true || noAnimEnv || process.argv.includes('--no-anim');
+
   return {
     dryRun: Boolean(raw.dryRun ?? cfgDryRun ?? false),
     json: Boolean(raw.json ?? cfgJson ?? false),
     yes: Boolean(raw.yes ?? cfgYes ?? false),
     color: colorEnabled,
+    noAnim,
     configPath: raw.config,
     ignoreConfig,
     config,

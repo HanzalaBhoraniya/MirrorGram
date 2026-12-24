@@ -14,6 +14,7 @@ import {
   type Stage2ConfirmPlanDecision,
   type Stage2Decision,
 } from './agent_router.ts';
+import type { SessionMemory } from './agent_session.ts';
 import {
   callAiChat,
   recordAiUsageSafe,
@@ -22,6 +23,7 @@ import {
   type AiFailoverEvent,
   type ResolvedAiConfig,
 } from './ai_client.ts';
+import type { AgentChatUiAdapter } from './chat_ui.ts';
 
 export const ALLOWED_READ_ONLY_TOOLS = [
   'list_channels',
@@ -785,22 +787,48 @@ export interface TwoStageLoopResult {
   }>;
 }
 
+function summarizeLocalToolForMemory(toolName: string, value: unknown): string {
+  if (toolName === 'channel.list' && value && typeof value === 'object') {
+    const raw = (value as { channels?: unknown[] }).channels;
+    const list = Array.isArray(raw) ? raw : [];
+    if (list.length === 0) return 'Listed 0 saved channels.';
+    const names = list
+      .slice(0, 2)
+      .map((ch) => {
+        if (ch && typeof ch === 'object') {
+          const obj = ch as { title?: string; channel_id?: string | number };
+          return String(obj.title || obj.channel_id || '');
+        }
+        return '';
+      })
+      .filter(Boolean);
+    return `Listed ${list.length} channel(s)${names.length > 0 ? `: ${names.join(', ')}` : ''}.`;
+  }
+  return `Ran ${toolName} locally.`;
+}
+
 export async function runTwoStageAgentLoop(options: {
   userRequest: string;
   config: ResolvedAiConfig;
+  sessionMemory?: SessionMemory;
   allowBeta?: boolean;
   dryRun?: boolean;
   maxTurns?: number;
   maxReadToolsPerTurn?: number;
   runReadTool: (toolName: string, args: Record<string, unknown>) => Promise<unknown>;
   askUser: (decision: Stage2AskUserDecision) => Promise<string | null>;
-  confirmPlan: (decision: Stage2ConfirmPlanDecision) => Promise<boolean>;
+  confirmPlan: (decision: Stage2ConfirmPlanDecision) => Promise<boolean | 'run' | 'dry_run' | 'cancel'>;
   callAiStage1?: (messages: AiChatMessage[], config: ResolvedAiConfig) => Promise<AiChatResponse>;
   callAiStage2?: (messages: AiChatMessage[], config: ResolvedAiConfig) => Promise<AiChatResponse>;
   onThought?: (summary: string, tool: string) => void;
   onError?: (msg: string) => void;
   onFailover?: (event: AiFailoverEvent) => void;
+  ui?: AgentChatUiAdapter;
 }): Promise<TwoStageLoopResult> {
+  const handleFailover = (event: AiFailoverEvent) => {
+    options.onFailover?.(event);
+    options.ui?.onFailover?.(event);
+  };
   const allowBeta = Boolean(options.allowBeta);
   const maxTurns = Math.max(1, Math.min(20, options.maxTurns ?? DEFAULT_MAX_AGENT_TURNS_V2));
   const maxReadTools = Math.max(
@@ -830,10 +858,11 @@ export async function runTwoStageAgentLoop(options: {
     }
   };
 
-  // Zero-token fast path 1: Greetings, small talk, help
+  // Zero-token fast path 1: Greetings, small talk, help & capabilities
   const localGreeting = detectLocalGreetingOrHelp(options.userRequest);
   if (localGreeting) {
     recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+    options.sessionMemory?.recordTurn(options.userRequest, localGreeting);
     return {
       status: 'direct_reply',
       domains: [],
@@ -850,6 +879,10 @@ export async function runTwoStageAgentLoop(options: {
   const fastHandoff = detectDeterministicHandoff(options.userRequest);
   if (fastHandoff) {
     recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+    options.sessionMemory?.recordTurn(
+      options.userRequest,
+      `Handed off to local command: ${fastHandoff.command}`
+    );
     return {
       status: 'handoff',
       domains: [],
@@ -867,8 +900,15 @@ export async function runTwoStageAgentLoop(options: {
   if (fastRead) {
     recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
     options.onThought?.(fastRead.summary, fastRead.tool);
+    options.ui?.onToolStart?.(fastRead.tool, fastRead.args);
     try {
       const toolOutput = await options.runReadTool(fastRead.tool, fastRead.args);
+      options.ui?.onToolEnd?.(fastRead.tool, toolOutput);
+      options.sessionMemory?.updateFactsFromToolResult(fastRead.tool, fastRead.args, toolOutput);
+      options.sessionMemory?.recordTurn(
+        options.userRequest,
+        summarizeLocalToolForMemory(fastRead.tool, toolOutput)
+      );
       return {
         status: 'local_tool',
         domains: [],
@@ -901,11 +941,25 @@ export async function runTwoStageAgentLoop(options: {
     route = await runStage1DomainRouter({
       userRequest: options.userRequest,
       config: options.config,
+      sessionMemory: options.sessionMemory,
       callAi: options.callAiStage1,
-      onFailover: options.onFailover,
+      onFailover: handleFailover,
       onAiResponse: trackResponse,
     });
   } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        status: 'cancelled',
+        domains: [],
+        reason: redactText(err.message || 'Cancelled.'),
+        turnsUsed: 0,
+        toolCallsMade: 0,
+        usage,
+        activeModel,
+        failoverFrom,
+        history: [],
+      };
+    }
     const msg = redactText(err instanceof Error ? err.message : String(err));
     options.onError?.(msg);
     return {
@@ -922,10 +976,15 @@ export async function runTwoStageAgentLoop(options: {
   }
 
   if (route.handoff) {
+    const target = resolveHandoffTarget(route.handoff);
+    options.sessionMemory?.recordTurn(
+      options.userRequest,
+      `Handed off to local command: ${target.command}`
+    );
     return {
       status: 'handoff',
       domains: [],
-      handoff: resolveHandoffTarget(route.handoff),
+      handoff: target,
       turnsUsed: 0,
       toolCallsMade: 0,
       usage,
@@ -936,12 +995,14 @@ export async function runTwoStageAgentLoop(options: {
   }
 
   if (route.domains.length === 0) {
+    const reply =
+      route.direct_reply ||
+      'I can help inspect channels, download video ranges/media, run backups, generate PDF catalogs, export chats, check group rules, or check logs.';
+    options.sessionMemory?.recordTurn(options.userRequest, reply);
     return {
       status: 'direct_reply',
       domains: [],
-      directReply:
-        route.direct_reply ||
-        'I can help inspect channels, download video ranges/media, run backups, generate PDF catalogs, export chats, check group rules, or check logs.',
+      directReply: reply,
       turnsUsed: 0,
       toolCallsMade: 0,
       usage,
@@ -957,13 +1018,15 @@ export async function runTwoStageAgentLoop(options: {
   if (!allowBeta && scoped.planActions.length === 0 && scoped.disabledBetaActions.length > 0) {
     const firstBeta = scoped.disabledBetaActions[0];
     const dryRunCommand = firstBeta.buildCommand({});
+    const betaMsg = `The "${firstBeta.domain}" workflow is still marked experimental (beta) and is disabled in AI mode by default. You can run it directly with --dry-run (${dryRunCommand}), or re-run the assistant with --allow-beta to preview it first.`;
+    options.sessionMemory?.recordTurn(options.userRequest, betaMsg);
     return {
       status: 'beta_blocked',
       domains: route.domains,
       betaNotice: {
         actionName: firstBeta.name,
         dryRunCommand,
-        message: `The "${firstBeta.domain}" workflow is still marked experimental (beta) and is disabled in AI mode by default. You can run it directly with --dry-run (${dryRunCommand}), or re-run the assistant with --allow-beta to preview it first.`,
+        message: betaMsg,
       },
       turnsUsed: 0,
       toolCallsMade: 0,
@@ -984,12 +1047,17 @@ export async function runTwoStageAgentLoop(options: {
         jsonMode: true,
         temperature: 0.1,
         maxTokens: 512,
-        onFailover: options.onFailover,
+        onFailover: handleFailover,
       }));
+
+  const safeStage2Request = redactText(String(options.userRequest || '').trim());
+  const stage2InitialUser = options.sessionMemory
+    ? options.sessionMemory.buildUserPromptWithContext(safeStage2Request)
+    : safeStage2Request;
 
   const messages: AiChatMessage[] = [
     { role: 'system', content: buildStage2SystemPrompt(route.domains, { allowBeta }) },
-    { role: 'user', content: redactText(String(options.userRequest || '').trim()) },
+    { role: 'user', content: stage2InitialUser },
   ];
 
   const history: TwoStageLoopResult['history'] = [];
@@ -1005,6 +1073,19 @@ export async function runTwoStageAgentLoop(options: {
       aiResp = await invokeAi(prunedMessages, options.config);
       trackResponse(aiResp);
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return {
+          status: 'cancelled',
+          domains: route.domains,
+          reason: redactText(err.message || 'Cancelled.'),
+          turnsUsed,
+          toolCallsMade,
+          usage,
+          activeModel,
+          failoverFrom,
+          history,
+        };
+      }
       const msg = redactText(err instanceof Error ? err.message : String(err));
       options.onError?.(msg);
       return {
@@ -1076,6 +1157,7 @@ export async function runTwoStageAgentLoop(options: {
       consecutiveReadTools++;
       toolCallsMade++;
       options.onThought?.(decision.thought_summary, decision.tool);
+      options.ui?.onToolStart?.(decision.tool, decision.args);
 
       let toolOutput: unknown;
       try {
@@ -1084,7 +1166,11 @@ export async function runTwoStageAgentLoop(options: {
         const sanitized = sanitizeErrorForLlm(err);
         toolOutput = { error: true, code: sanitized.code, message: sanitized.message };
       }
+      options.ui?.onToolEnd?.(decision.tool, toolOutput);
 
+      if (toolOutput && typeof toolOutput === 'object' && !(toolOutput as { error?: boolean }).error) {
+        options.sessionMemory?.updateFactsFromToolResult(decision.tool, decision.args, toolOutput);
+      }
       history.push({ step: history.length + 1, decision, toolResult: toolOutput });
       messages.push({
         role: 'user',
@@ -1116,7 +1202,12 @@ export async function runTwoStageAgentLoop(options: {
     }
 
     if (decision.type === 'confirm_plan') {
+      options.sessionMemory?.updateFactsFromPlan(decision);
       if (options.dryRun) {
+        options.sessionMemory?.recordTurn(
+          options.userRequest,
+          `Prepared dry-run plan: ${decision.summary}`
+        );
         history.push({ step: history.length + 1, decision, confirmed: false });
         return {
           status: 'dry_run_plan',
@@ -1128,9 +1219,32 @@ export async function runTwoStageAgentLoop(options: {
         };
       }
 
-      const confirmed = await options.confirmPlan(decision);
+      const confirmResult = await options.confirmPlan(decision);
+      if (confirmResult === 'dry_run') {
+        options.sessionMemory?.recordTurn(
+          options.userRequest,
+          `Prepared dry-run plan: ${decision.summary}`
+        );
+        history.push({ step: history.length + 1, decision, confirmed: false });
+        return {
+          status: 'dry_run_plan',
+          domains: route.domains,
+          plan: decision,
+          turnsUsed,
+          toolCallsMade,
+          usage,
+          activeModel,
+          failoverFrom,
+          history,
+        };
+      }
+      const confirmed = confirmResult === true || confirmResult === 'run';
       history.push({ step: history.length + 1, decision, confirmed });
       if (!confirmed) {
+        options.sessionMemory?.recordTurn(
+          options.userRequest,
+          `Declined plan: ${decision.summary}`
+        );
         return {
           status: 'cancelled',
           domains: route.domains,
@@ -1144,6 +1258,10 @@ export async function runTwoStageAgentLoop(options: {
           history,
         };
       }
+      options.sessionMemory?.recordTurn(
+        options.userRequest,
+        `Confirmed plan: ${decision.summary}`
+      );
       return {
         status: 'confirmed',
         domains: route.domains,
@@ -1158,6 +1276,10 @@ export async function runTwoStageAgentLoop(options: {
     }
 
     if (decision.type === 'handoff') {
+      options.sessionMemory?.recordTurn(
+        options.userRequest,
+        `Handed off to local command: ${decision.command}`
+      );
       history.push({ step: history.length + 1, decision });
       return {
         status: 'handoff',
@@ -1173,6 +1295,7 @@ export async function runTwoStageAgentLoop(options: {
     }
 
     // abort
+    options.sessionMemory?.recordTurn(options.userRequest, decision.reason);
     history.push({ step: history.length + 1, decision });
     return {
       status: 'aborted',

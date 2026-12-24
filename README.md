@@ -230,8 +230,22 @@ Read-only and local draft tools (`list_channels`, `list_unread`, `search_message
 - `--json` — Emit clean structured JSON to `stdout` and route logs/progress to `stderr`.
 - `-y, --yes` — Skip interactive confirmation prompts for scripts and cron jobs.
 - `--no-color` — Disable ANSI colors (also auto-disabled when not a TTY or `NO_COLOR` is set).
+- `--no-anim` — Disable spinners, live redraw animations, and pulsing bars (also via `MIRRORGRAM_NO_ANIM=1`).
 - `--config <path>` / `--ignore-config` — Load or bypass `mirrorgram.conf`.
 - `-U, --update` — Check GitHub Releases and self-update the standalone binary in-place.
+
+### Terminal Ergonomics & Diagnostics
+
+- `mirrorgram doctor [--json] [--online]` — Run a fast offline-safe check covering runtime/platform, SQLite integrity, Telegram sessions & encrypted vault, Gemini AI model pool & cooldowns, terminal capabilities, and free disk space (pass `--online` to probe GitHub Releases).
+- **AI Assistant Shortcuts & Commands (`mirrorgram do` / `agent`):**
+  - `@` — Autocomplete saved channels from local SQLite (0 tokens).
+  - `Tab` — Complete `/command`, `@channel`, local folder paths (`./`, `../`, `~/`, `C:\`), or ghost suggestions.
+  - `Shift+Enter` (supported desktop terminals), `Ctrl+J`, or `\` + `Enter` — Insert a literal newline; multi-line bracketed pastes collapse into `[Pasted N lines]`.
+  - `Ctrl+O` — Expand or collapse long output blocks (> 15 lines).
+  - `c` / `/copy` — Copy the equivalent CLI command (`OSC 52` + native non-blocking clipboard fallback).
+  - `/theme [auto|dark|light|high-contrast]` — Switch and persist terminal theme preference.
+  - `/compact` — Toggle compact spacing for Termux portrait or small panes.
+  - `/clear-history` (or `--no-history`) — Clear or disable cross-session redacted prompt history.
 
 ---
 

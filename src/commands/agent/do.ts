@@ -14,14 +14,25 @@ import {
   type ValidatedPlanStep,
 } from '../../core/agent_router.ts';
 import {
+  createSessionMemory,
+  isSessionResetCommand,
+  type SessionMemory,
+} from '../../core/agent_session.ts';
+import packageJson from '../../../package.json' with { type: 'json' };
+import {
   callAiChat,
+  classifyGeminiFailure,
   getCachedOrFetchTextModels,
   rankModelsForAuto,
+  readCachedTextModels,
+  recordModelFailure,
   resolveAiConfig,
   setActiveAutoModel,
   setAiModelMode,
+  type AiFailoverEvent,
   type ResolvedAiConfig,
 } from '../../core/ai_client.ts';
+import { ChatUI, type ChatThemeMode } from '../../core/chat_ui.ts';
 import { db, initializeCoreStorage } from '../../core/db.ts';
 import {
   formatPreflightCard,
@@ -40,6 +51,7 @@ import {
 } from '../../core/output.ts';
 import { clearActiveProgress, withSpinner } from '../../core/progress.ts';
 import { runChangeGeminiModel } from '../ai/model.ts';
+import { runGeminiStatusCheck } from '../ai/status.ts';
 import { runDownloadWithOptions } from '../download/run.ts';
 
 let pendingManualRedirect = false;
@@ -84,7 +96,7 @@ export async function runAgentSessionWithRecovery(params: {
   interactive: boolean;
   runTurn: (request: string) => Promise<AgentRequestOutcome>;
   pickRecovery?: (reason: string) => Promise<AiFailureRecoveryChoice>;
-  switchAuto?: () => Promise<void>;
+  switchAuto?: (reason?: string) => Promise<void>;
   refreshModels?: () => Promise<void>;
   switchModel?: () => Promise<void>;
   onManualRedirect?: () => void;
@@ -105,7 +117,7 @@ export async function runAgentSessionWithRecovery(params: {
       }
       if (choice === 'switch_auto') {
         try {
-          await params.switchAuto?.();
+          await params.switchAuto?.(reason);
         } catch (err) {
           if (!(err instanceof CliCancelledError)) {
             params.onErrorDisplay?.(err instanceof Error ? err.message : String(err));
@@ -153,10 +165,33 @@ export interface AgentCmdOptions {
   maxTurns?: string;
   model?: string;
   allowBeta?: boolean;
+  history?: boolean;
 }
 
 const CUSTOM_OPTION_VALUE = '__mg_custom__';
 const PRIVACY_SETTING_KEY = 'ai.privacy_note_shown';
+const UI_THEME_SETTING_KEY = 'ui.theme';
+const UI_COMPACT_SETTING_KEY = 'ui.compact';
+
+function normalizeThemeMode(raw: string | null | undefined): ChatThemeMode {
+  const v = String(raw || '').trim().toLowerCase();
+  if (v === 'dark' || v === 'light' || v === 'high-contrast' || v === 'auto') {
+    return v;
+  }
+  return 'auto';
+}
+
+function buildGhostSuggestionFromFacts(facts: SessionMemory['facts']): string | null {
+  if (!facts?.lastChannel?.title) return null;
+  const title = facts.lastChannel.title;
+  if (facts.lastAction === 'download.range' || facts.lastAction === 'download.filtered') {
+    return `export "${title}" as PDF`;
+  }
+  if (facts.lastAction === 'catalog.pdf') {
+    return `backup "${title}"`;
+  }
+  return `check unread or sync "${title}"`;
+}
 
 function parseMaxTurns(raw: string | undefined): number {
   if (!raw || !raw.trim()) return DEFAULT_MAX_AGENT_TURNS_V2;
@@ -175,17 +210,27 @@ function buildMissingKeyMessage(): string {
   return 'No Gemini API key is configured yet. Run `mirrorgram ai setup` to connect Gemini and enable AI Assistant mode.';
 }
 
-function showOneTimePrivacyNote(globalOpts: GlobalCliOptions, c: Colorizer): void {
+function readAssistantVersion(): string {
+  return typeof packageJson?.version === 'string' && packageJson.version.trim()
+    ? packageJson.version.trim()
+    : '1.0.0';
+}
+
+function showOneTimePrivacyNote(
+  globalOpts: GlobalCliOptions,
+  c: Colorizer,
+  chatUi?: ChatUI
+): void {
   if (globalOpts.json) return;
   try {
     if (db.getAiSetting(PRIVACY_SETTING_KEY) === '1') return;
-    writeLog(
-      globalOpts,
-      'info',
-      c.dim(
-        'Privacy note: Google AI Studio free-tier prompts outside the EU/UK/EEA may be used by Google to improve its products. Secrets (api_hash, StringSession, OTP, 2FA, AIza keys) are never sent.'
-      )
-    );
+    const msg =
+      'Privacy note: Google AI Studio free-tier prompts outside the EU/UK/EEA may be used by Google to improve its products. Secrets (api_hash, StringSession, OTP, 2FA, AIza keys) are never sent.';
+    if (chatUi) {
+      chatUi.onStatus(msg);
+    } else {
+      writeLog(globalOpts, 'info', c.dim(msg));
+    }
     if (!globalOpts.dryRun) {
       db.setAiSetting(PRIVACY_SETTING_KEY, '1');
     }
@@ -478,22 +523,41 @@ function planContainsDestructive(plan: Stage2ConfirmPlanDecision): boolean {
 async function runSingleAgentRequest(params: {
   userRequest: string;
   aiConfig: ResolvedAiConfig;
+  sessionMemory?: SessionMemory;
   globalOpts: GlobalCliOptions;
   interactive: boolean;
   allowBeta: boolean;
   maxTurns: number;
   pool: Map<string, TelegramClient>;
   c: Colorizer;
+  chatUi?: ChatUI;
+  onTurnUsage?: (info: { tokens: number; localFastPath: boolean }) => void;
+  onEquivalentCommand?: (cmd: string) => void;
 }): Promise<AgentRequestOutcome> {
-  const { userRequest, aiConfig, globalOpts, interactive, allowBeta, maxTurns, pool, c } = params;
+  const {
+    userRequest,
+    aiConfig,
+    sessionMemory,
+    globalOpts,
+    interactive,
+    allowBeta,
+    maxTurns,
+    pool,
+    c,
+    chatUi,
+    onTurnUsage,
+    onEquivalentCommand,
+  } = params;
   let lastPreflight: DownloadPreflightResult | null = null;
+  let cancelledViaEsc = false;
+
   const emitTurnFooter = (opts: {
     localFastPath?: boolean;
     totalTokens?: number;
     activeModel?: string;
     failoverFrom?: string;
   }) => {
-    if (globalOpts.json) return;
+    if (globalOpts.json || chatUi) return;
     if (opts.failoverFrom && opts.activeModel) {
       process.stderr.write(
         `${c.dim(`↪ Completed via ${opts.activeModel} (${opts.failoverFrom} unavailable)`)}\n`
@@ -506,16 +570,83 @@ async function runSingleAgentRequest(params: {
     }
   };
 
+  if (isSessionResetCommand(userRequest)) {
+    sessionMemory?.clear();
+    onTurnUsage?.({ tokens: 0, localFastPath: true });
+    if (globalOpts.json) {
+      emitJson({
+        ok: true,
+        status: 'direct_reply',
+        local_fast_path: true,
+        tokens: 0,
+        session_cleared: true,
+        message: 'Session memory cleared.',
+      });
+    } else if (chatUi) {
+      chatUi.onAssistantMessage('Session memory cleared.', {
+        localFastPath: true,
+        totalTokens: 0,
+      });
+    } else {
+      writeLog(globalOpts, 'success', 'Session memory cleared.');
+      emitTurnFooter({ localFastPath: true, totalTokens: 0 });
+    }
+    return { status: 'direct_reply' };
+  }
+
+  const runChatCallWithUi = async (
+    label: string,
+    fn: (signal?: AbortSignal, onFailover?: (ev: AiFailoverEvent) => void) => Promise<import('../../core/ai_client.ts').AiChatResponse>
+  ) => {
+    if (!chatUi) {
+      return await withSpinner(
+        label,
+        (update) =>
+          fn(undefined, (ev) => {
+            update(`Auto: ${ev.failedModel} ${ev.reason} → trying ${ev.nextModel}...`);
+          }),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
+    }
+
+    const pendingFailovers: AiFailoverEvent[] = [];
+    const res = await chatUi.withThinking(label, async ({ signal, update }) => {
+      return await fn(signal, (ev) => {
+        pendingFailovers.push(ev);
+        update(`Auto: ${ev.failedModel} ${ev.reason} → ${ev.nextModel}`);
+      });
+    });
+    for (const ev of pendingFailovers) {
+      chatUi.onFailover(ev);
+    }
+    if (res.cancelled) {
+      cancelledViaEsc = true;
+      const abortErr = new Error('Cancelled.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    return res.value;
+  };
+
   const result = await runTwoStageAgentLoop({
     userRequest,
     config: aiConfig,
+    sessionMemory,
     allowBeta,
     dryRun: globalOpts.dryRun,
     maxTurns,
+    ui: chatUi
+      ? {
+          onToolStart: (toolName, args) => chatUi.onToolStart(toolName, args),
+          onToolEnd: (toolName, output) => chatUi.onToolEnd(toolName, output),
+        }
+      : undefined,
     callAiStage1: async (messages, config) =>
-      await withSpinner(
-        `AI Assistant (${config.modelMode === 'auto' ? `Auto · ${config.chat.model}` : config.chat.model}) inspecting your request...`,
-        (update) =>
+      await runChatCallWithUi(
+        chatUi
+          ? 'Thinking'
+          : `AI Assistant (${config.modelMode === 'auto' ? `Auto · ${config.chat.model}` : config.chat.model}) inspecting your request...`,
+        (signal, onFailover) =>
           callAiChat({
             messages,
             config,
@@ -523,16 +654,16 @@ async function runSingleAgentRequest(params: {
             jsonMode: true,
             temperature: 0,
             maxTokens: 256,
-            onFailover: (ev) => {
-              update(`Auto: ${ev.failedModel} ${ev.reason} → trying ${ev.nextModel}...`);
-            },
-          }),
-        { json: globalOpts.json, color: globalOpts.color }
+            signal,
+            onFailover,
+          })
       ),
     callAiStage2: async (messages, config) =>
-      await withSpinner(
-        `AI Assistant (${config.modelMode === 'auto' ? `Auto · ${config.chat.model}` : config.chat.model}) preparing next step...`,
-        (update) =>
+      await runChatCallWithUi(
+        chatUi
+          ? 'Planning next step'
+          : `AI Assistant (${config.modelMode === 'auto' ? `Auto · ${config.chat.model}` : config.chat.model}) preparing next step...`,
+        (signal, onFailover) =>
           callAiChat({
             messages,
             config,
@@ -540,37 +671,82 @@ async function runSingleAgentRequest(params: {
             jsonMode: true,
             temperature: 0.1,
             maxTokens: 512,
-            onFailover: (ev) => {
-              update(`Auto: ${ev.failedModel} ${ev.reason} → trying ${ev.nextModel}...`);
-            },
-          }),
-        { json: globalOpts.json, color: globalOpts.color }
+            signal,
+            onFailover,
+          })
       ),
     runReadTool: async (toolName, args) => {
       const def = getActionByName(toolName);
       if (!def || def.riskTier !== 'read') {
         throw new Error(`Disallowed read-only tool: ${toolName}`);
       }
+      const invoke = () =>
+        def.run(args, {
+          globalOpts,
+          dryRun: globalOpts.dryRun,
+          pool,
+          onPreflightCaptured: (pf) => {
+            lastPreflight = pf;
+          },
+        });
+      if (chatUi) {
+        return await invoke();
+      }
       return await withSpinner(
         `Inspecting via ${toolName}...`,
-        () =>
-          def.run(args, {
-            globalOpts,
-            dryRun: globalOpts.dryRun,
-            pool,
-            onPreflightCaptured: (pf) => {
-              lastPreflight = pf;
-            },
-          }),
+        invoke,
         { json: globalOpts.json, color: globalOpts.color, delayMs: 120 }
       );
     },
     onThought: (summary, tool) => {
-      writeLog(globalOpts, 'info', `${c.dim(`[${tool}]`)} ${summary}`);
+      if (!chatUi) {
+        writeLog(globalOpts, 'info', `${c.dim(`[${tool}]`)} ${summary}`);
+      }
     },
-    askUser: async (decision) => askUserInteractive(decision, globalOpts),
+    askUser: async (decision) => {
+      if (chatUi) {
+        const picked = await chatUi.askChoice({
+          title: decision.question,
+          options: decision.options,
+          allowCustom: decision.allow_custom,
+        });
+        if (picked.type === 'cancelled') return null;
+        return picked.value;
+      }
+      return askUserInteractive(decision, globalOpts);
+    },
     confirmPlan: async (plan) => {
       const hasDestructive = planContainsDestructive(plan);
+      if (chatUi) {
+        const details: string[] = [];
+        const warnings: string[] = [];
+        for (let i = 0; i < plan.steps.length; i++) {
+          const step = plan.steps[i];
+          const badge = step.status === 'beta' ? `[beta/${step.riskTier}]` : `[${step.riskTier}]`;
+          details.push(`Step ${i + 1}: ${step.tool} ${badge}`);
+          for (const w of step.warnings) warnings.push(w);
+        }
+        if (lastPreflight) {
+          const pf = lastPreflight as DownloadPreflightResult;
+          details.push(
+            `Preflight: ${pf.counts.videos} video(s)${pf.counts.nonVideos > 0 ? `, ${pf.counts.nonVideos} other` : ''} · ${pf.estimatedTotalHuman}`
+          );
+        }
+        for (const note of plan.notes) {
+          details.push(note);
+        }
+        const eqCmd = plan.steps[0]?.equivalent_command || 'mirrorgram';
+        onEquivalentCommand?.(eqCmd);
+        return await chatUi.confirmPlan({
+          summary: plan.summary,
+          command: eqCmd,
+          details,
+          warnings,
+          allowDryRun: true,
+          isDestructive: hasDestructive,
+        });
+      }
+
       if (!globalOpts.json) {
         process.stdout.write(`\n${renderPlanCard(plan, lastPreflight, c)}\n\n`);
       }
@@ -602,6 +778,12 @@ async function runSingleAgentRequest(params: {
     },
   });
 
+  const turnTokens = result.usage?.totalTokens ?? 0;
+  onTurnUsage?.({
+    tokens: turnTokens,
+    localFastPath: Boolean(result.localFastPath),
+  });
+
   if (result.status === 'handoff' && result.handoff) {
     const localOnlyNote =
       'Credentials (phone number, OTP/2FA codes, api_hash, vault password, and API keys) stay strictly local on your device and are never sent to Gemini.';
@@ -615,10 +797,33 @@ async function runSingleAgentRequest(params: {
       });
       return { status: 'handoff' };
     }
+    const handoffArgv = parseHandoffArgv(result.handoff.command);
+    onEquivalentCommand?.(result.handoff.command);
+    if (chatUi) {
+      chatUi.onAssistantMessage(`${result.handoff.reason}\n${localOnlyNote}`, {
+        localFastPath: result.localFastPath,
+        totalTokens: result.usage?.totalTokens,
+      });
+      chatUi.onStatus(`Run locally: ${result.handoff.command}`);
+      if (interactive && handoffArgv) {
+        const launchChoice = await chatUi.confirmPlan({
+          summary: `Launch '${result.handoff.command}' locally now?`,
+          command: result.handoff.command,
+          allowDryRun: false,
+        });
+        if (launchChoice === 'run') {
+          await chatUi.withSuspendedRawMode(async () => {
+            const { createCliProgram } = await import('../../cli.ts');
+            const subProg = createCliProgram(['node', 'mirrorgram', ...handoffArgv]);
+            await subProg.parseAsync(['node', 'mirrorgram', ...handoffArgv]);
+          });
+        }
+      }
+      return { status: 'handoff' };
+    }
     writeLog(globalOpts, 'info', result.handoff.reason);
     writeLog(globalOpts, 'info', c.dim(localOnlyNote));
     writeLog(globalOpts, 'info', `Run locally: ${c.cyan(result.handoff.command)}`);
-    const handoffArgv = parseHandoffArgv(result.handoff.command);
     if (interactive && handoffArgv) {
       const launchNow = await p.confirm({
         message: `Launch '${result.handoff.command}' now?`,
@@ -642,6 +847,11 @@ async function runSingleAgentRequest(params: {
         tokens: result.usage?.totalTokens ?? 0,
         message: result.directReply,
       });
+    } else if (chatUi) {
+      chatUi.onAssistantMessage(result.directReply || 'No matching MirrorGram action found.', {
+        localFastPath: result.localFastPath,
+        totalTokens: result.usage?.totalTokens,
+      });
     } else {
       writeLog(globalOpts, 'info', result.directReply || 'No matching MirrorGram action found.');
       emitTurnFooter({
@@ -664,6 +874,9 @@ async function runSingleAgentRequest(params: {
         tool: result.localToolName,
         result: result.localToolResult,
       });
+    } else if (chatUi) {
+      const formatted = formatCompactLocalToolOutput(result.localToolName, result.localToolResult);
+      chatUi.onAssistantMessage(formatted, { localFastPath: true, totalTokens: 0 });
     } else {
       const formatted = formatCompactLocalToolOutput(result.localToolName, result.localToolResult);
       process.stdout.write(`${formatted}\n`);
@@ -681,6 +894,11 @@ async function runSingleAgentRequest(params: {
         dry_run_command: result.betaNotice.dryRunCommand,
         message: result.betaNotice.message,
       });
+    } else if (chatUi) {
+      chatUi.onAssistantMessage(result.betaNotice.message, {
+        totalTokens: result.usage?.totalTokens,
+      });
+      chatUi.onStatus(`Direct command: ${result.betaNotice.dryRunCommand}`);
     } else {
       writeLog(globalOpts, 'warn', result.betaNotice.message);
       writeLog(
@@ -710,6 +928,18 @@ async function runSingleAgentRequest(params: {
         plan: result.plan,
         preflight: lastPreflight,
       });
+    } else if (chatUi) {
+      if (result.plan.steps[0]?.equivalent_command) {
+        onEquivalentCommand?.(result.plan.steps[0].equivalent_command);
+      }
+      const lines = result.plan.steps.map(
+        (s, i) => `Step ${i + 1}: \`${s.equivalent_command}\` (${s.riskTier})`
+      );
+      chatUi.onAssistantMessage(
+        `**Dry-run preview** — ${result.plan.summary}\n${lines.join('\n')}`,
+        { totalTokens: result.usage?.totalTokens }
+      );
+      chatUi.onStatus('No downloads or mutations executed.');
     } else {
       process.stdout.write(
         `\n${renderPlanCard(result.plan, lastPreflight, c, '[dry-run] Proposed Plan')}\n\n`
@@ -746,7 +976,13 @@ async function runSingleAgentRequest(params: {
       };
     }
     if (result.status === 'cancelled' || result.status === 'aborted') {
-      writeLog(globalOpts, 'warn', reason);
+      if (chatUi) {
+        if (!cancelledViaEsc) {
+          chatUi.onStatus(reason);
+        }
+      } else {
+        writeLog(globalOpts, 'warn', reason);
+      }
       return { status: result.status, reason };
     }
     if (interactive) {
@@ -755,22 +991,30 @@ async function runSingleAgentRequest(params: {
     throw new CliExitError(reason);
   }
 
-  const execOutcome = await executeValidatedPlanSteps({
-    plan: result.plan,
-    globalOpts,
-    interactive,
-    allowBeta,
-    aiConfig,
-    pool,
-    onPreflightCaptured: (pf) => {
-      lastPreflight = pf;
-    },
-    c,
-  });
+  const runExec = () =>
+    executeValidatedPlanSteps({
+      plan: result.plan!,
+      globalOpts,
+      interactive,
+      allowBeta,
+      aiConfig,
+      pool,
+      onPreflightCaptured: (pf) => {
+        lastPreflight = pf;
+      },
+      c,
+    });
+
+  const execOutcome = chatUi ? await chatUi.withSuspendedRawMode(runExec) : await runExec();
+  if (execOutcome.ok) {
+    sessionMemory?.updateFactsFromPlan(result.plan);
+  }
 
   if (execOutcome.blocked) {
     if (globalOpts.json) {
       emitJson({ ok: false, status: 'blocked', reason: execOutcome.blocked });
+    } else if (chatUi) {
+      chatUi.onError(execOutcome.blocked);
     } else {
       writeLog(globalOpts, 'warn', execOutcome.blocked);
     }
@@ -783,6 +1027,14 @@ async function runSingleAgentRequest(params: {
       tokens: result.usage?.totalTokens ?? 0,
       plan: result.plan,
     });
+  } else if (chatUi) {
+    if (execOutcome.ok) {
+      chatUi.onAssistantMessage(`Completed: ${result.plan.summary}`, {
+        totalTokens: result.usage?.totalTokens,
+      });
+    } else {
+      chatUi.onStatus('Plan cancelled.');
+    }
   } else {
     emitTurnFooter({
       totalTokens: result.usage?.totalTokens,
@@ -865,6 +1117,365 @@ export async function executeAgentAction(
     return;
   }
 
+  const useChatUi =
+    !initialRequest &&
+    interactive &&
+    !globalOpts.json &&
+    !globalOpts.dryRun &&
+    Boolean(process.stdin.isTTY && process.stdout.isTTY) &&
+    process.env.TERM !== 'dumb';
+
+  const pool = new Map<string, TelegramClient>();
+  // Strictly RAM-only per-session memory (empty fresh instance for one-shot mode, wiped on exit or /clear)
+  const sessionMemory = createSessionMemory();
+  let activeAiConfig = aiConfig;
+  let activeAllowBeta = allowBeta;
+  let sessionTokens = 0;
+  let localSavedCount = 0;
+  pendingManualRedirect = false;
+
+  const switchToAutoMode = async (reason?: string): Promise<string> => {
+    const failedModel = activeAiConfig.chat.model;
+    setAiModelMode('auto');
+
+    if (failedModel && reason) {
+      const reasonText = String(reason || '');
+      const errStatus: number | 'TIMEOUT' = /timed?\s*out/i.test(reasonText)
+        ? 'TIMEOUT'
+        : /\b502\b/.test(reasonText)
+          ? 502
+          : /\b504\b/.test(reasonText)
+            ? 504
+            : /\b500\b/.test(reasonText)
+              ? 500
+              : /\b429\b/.test(reasonText)
+                ? 429
+                : /\b404\b/.test(reasonText)
+                  ? 404
+                  : 503;
+      const prevHealth = db.getAiModelHealth(failedModel);
+      recordModelFailure(
+        failedModel,
+        classifyGeminiFailure(errStatus, reasonText, { previousHealth: prevHealth })
+      );
+    }
+
+    let models = readCachedTextModels().models;
+    if (models.length === 0) {
+      try {
+        models = await getCachedOrFetchTextModels(activeAiConfig.chat.apiKey, {
+          baseUrl: activeAiConfig.chat.baseUrl,
+        });
+      } catch {
+        models = [];
+      }
+    }
+    const ranked = rankModelsForAuto(models, 'routing');
+    if (ranked.length > 0) {
+      setActiveAutoModel(ranked[0].id);
+    }
+
+    activeAiConfig = resolveAiConfig({
+      configPath: globalOpts.configPath,
+      ignoreConfig: globalOpts.ignoreConfig,
+    });
+    const nextLabel = ranked[0]?.id ? ` → active: ${ranked[0].id}` : '';
+    return reason
+      ? `Switched to Auto mode (${failedModel} placed on cooldown${nextLabel}).`
+      : `Switched to Auto mode${nextLabel}.`;
+  };
+
+  if (useChatUi) {
+    const historyEnabled = cmdOpts.history !== false;
+    let savedTheme: ChatThemeMode = 'auto';
+    let savedCompact: boolean | undefined;
+    let initialHistory: string[] = [];
+    let lastEquivalentCommand = '';
+
+    try {
+      savedTheme = normalizeThemeMode(db.getAiSetting(UI_THEME_SETTING_KEY));
+      const rawCompact = db.getAiSetting(UI_COMPACT_SETTING_KEY);
+      if (rawCompact === '1') savedCompact = true;
+      else if (rawCompact === '0') savedCompact = false;
+      if (historyEnabled) {
+        initialHistory = db.listPromptHistory(30);
+      }
+    } catch {
+      // Non-fatal on read-only DB
+    }
+
+    const chatUi = new ChatUI({
+      version: readAssistantVersion(),
+      color: globalOpts.color,
+      noAnim: globalOpts.noAnim,
+      theme: savedTheme,
+      compact: savedCompact,
+      initialHistory,
+      getChannels: () => {
+        try {
+          return db.listChannelsRaw().map((ch) => ({
+            id: String(ch.channel_id),
+            title: ch.title || String(ch.channel_id),
+            alias: ch.username || undefined,
+          }));
+        } catch {
+          return [];
+        }
+      },
+      getGhostSuggestion: () => buildGhostSuggestionFromFacts(sessionMemory.facts),
+      getStatusMeta: () => ({
+        modelMode: activeAiConfig.modelMode === 'auto' ? 'auto' : 'manual',
+        modelId: activeAiConfig.chat.model,
+        allowBeta: activeAllowBeta,
+        sessionTokens,
+        localSavedCount,
+      }),
+    });
+
+    try {
+      chatUi.printHeader();
+      try {
+        const resumeHint = db.getResumableJobHint();
+        if (resumeHint) {
+          chatUi.onStatus(
+            `↻ Interrupted: ${resumeHint.label} · resume via ${resumeHint.command || 'mirrorgram download run'}`
+          );
+        }
+      } catch {
+        // Ignore local hint lookup errors
+      }
+      showOneTimePrivacyNote(globalOpts, c, chatUi);
+
+      while (true) {
+        const input = await chatUi.readPrompt();
+        if (input.type === 'exit') {
+          chatUi.onStatus('Goodbye.');
+          break;
+        }
+
+        if (input.type === 'slash') {
+          const cmd = input.command.toLowerCase();
+          const argText = input.raw.slice(input.command.length).trim();
+          if (cmd === '/exit' || cmd === '/quit') {
+            chatUi.onStatus('Goodbye.');
+            break;
+          }
+          if (cmd === '/help') {
+            chatUi.printShortcutsCard();
+            continue;
+          }
+          if (cmd === '/clear') {
+            sessionMemory.clear();
+            sessionTokens = 0;
+            localSavedCount = 0;
+            chatUi.onAssistantMessage('Session memory cleared.', {
+              localFastPath: true,
+              totalTokens: 0,
+            });
+            continue;
+          }
+          if (cmd === '/clear-history') {
+            try {
+              const removed = db.clearPromptHistory();
+              chatUi.clearPromptHistoryMemory();
+              chatUi.onStatus(`Cleared ${removed} saved prompt history item${removed === 1 ? '' : 's'}.`);
+            } catch (err) {
+              chatUi.onError(err instanceof Error ? err.message : String(err));
+            }
+            continue;
+          }
+          if (cmd === '/copy') {
+            if (!lastEquivalentCommand) {
+              chatUi.onStatus('No CLI command generated yet in this session.');
+              continue;
+            }
+            const cp = chatUi.copyText(lastEquivalentCommand);
+            chatUi.onStatus(
+              cp.ok
+                ? `Copied command: ${lastEquivalentCommand}`
+                : `Command: ${lastEquivalentCommand}`
+            );
+            continue;
+          }
+          if (cmd === '/theme') {
+            const requested = argText.toLowerCase();
+            if (!requested) {
+              const order: ChatThemeMode[] = ['auto', 'dark', 'light', 'high-contrast'];
+              const next = order[(order.indexOf(chatUi.themeMode) + 1) % order.length];
+              chatUi.setTheme(next);
+              try { db.setAiSetting(UI_THEME_SETTING_KEY, next); } catch { /* ignore */ }
+              chatUi.onStatus(`Theme set to: ${next}`);
+              continue;
+            }
+            if (requested === 'auto' || requested === 'dark' || requested === 'light' || requested === 'high-contrast') {
+              chatUi.setTheme(requested);
+              try { db.setAiSetting(UI_THEME_SETTING_KEY, requested); } catch { /* ignore */ }
+              chatUi.onStatus(`Theme set to: ${requested}`);
+              continue;
+            }
+            chatUi.onStatus('Usage: /theme [auto|dark|light|high-contrast]');
+            continue;
+          }
+          if (cmd === '/compact') {
+            const next = !chatUi.isCompact;
+            chatUi.setCompact(next);
+            try { db.setAiSetting(UI_COMPACT_SETTING_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+            chatUi.onStatus(next ? 'Compact density enabled.' : 'Standard density enabled.');
+            continue;
+          }
+          if (cmd === '/beta') {
+            activeAllowBeta = !activeAllowBeta;
+            chatUi.onStatus(
+              activeAllowBeta
+                ? 'Beta actions enabled for this session (dry-run preview still enforced).'
+                : 'Beta actions disabled for this session.'
+            );
+            continue;
+          }
+          if (cmd === '/manual') {
+            pendingManualRedirect = true;
+            break;
+          }
+          if (cmd === '/auto') {
+            try {
+              const msg = await switchToAutoMode();
+              chatUi.onStatus(msg);
+            } catch (err) {
+              chatUi.onError(err instanceof Error ? err.message : String(err));
+            }
+            continue;
+          }
+          if (cmd === '/model') {
+            try {
+              await chatUi.withSuspendedRawMode(() =>
+                runChangeGeminiModel({ globalOpts, interactive: true, c })
+              );
+              activeAiConfig = resolveAiConfig({
+                configPath: globalOpts.configPath,
+                ignoreConfig: globalOpts.ignoreConfig,
+              });
+              chatUi.onStatus(
+                `Active model: ${activeAiConfig.modelMode === 'auto' ? `Auto · ${activeAiConfig.chat.model}` : activeAiConfig.chat.model}`
+              );
+            } catch (err) {
+              if (!(err instanceof CliCancelledError)) {
+                chatUi.onError(err instanceof Error ? err.message : String(err));
+              }
+            }
+            continue;
+          }
+          if (cmd === '/status') {
+            try {
+              await chatUi.withSuspendedRawMode(() =>
+                runGeminiStatusCheck({ cached: false, globalOpts, interactive: false, c })
+              );
+            } catch (err) {
+              chatUi.onError(err instanceof Error ? err.message : String(err));
+            }
+            continue;
+          }
+          chatUi.onStatus(`Unknown command "${cmd}". Type /help for available commands.`);
+          continue;
+        }
+
+        // Persist non-sensitive redacted user prompt only (never AI replies or OTPs)
+        if (historyEnabled) {
+          try {
+            db.addPromptHistory(input.text);
+          } catch {
+            // Non-fatal
+          }
+        }
+
+        // Standard prompt submission (stay inside chat loop across retries & recovery)
+        chatUi.onUserMessage(input.text);
+        let reqToRun = input.text;
+        while (reqToRun) {
+          const outcome = await runSingleAgentRequest({
+            userRequest: reqToRun,
+            aiConfig: activeAiConfig,
+            sessionMemory,
+            globalOpts,
+            interactive: true,
+            allowBeta: activeAllowBeta,
+            maxTurns,
+            pool,
+            c,
+            chatUi,
+            onEquivalentCommand: (eqCmd) => {
+              lastEquivalentCommand = eqCmd;
+            },
+            onTurnUsage: ({ tokens, localFastPath }) => {
+              sessionTokens += tokens;
+              if (localFastPath) localSavedCount++;
+            },
+          });
+
+          if (outcome.status !== 'error') break;
+
+          const reason = outcome.reason || 'Gemini could not complete this request.';
+          chatUi.onError(reason);
+          const recovery = await chatUi.askChoice({
+            title: 'How would you like to continue?',
+            options: [
+              'Retry',
+              'Switch to Auto mode',
+              'Change model',
+              'Open Manual menu',
+              'Cancel turn',
+            ],
+            allowCustom: false,
+            defaultIndex: 0,
+          });
+          if (recovery.type !== 'selected' || recovery.index === 4) {
+            break;
+          }
+          if (recovery.index === 0) {
+            continue;
+          }
+          if (recovery.index === 1) {
+            try {
+              const msg = await switchToAutoMode(reason);
+              chatUi.onStatus(msg);
+            } catch (err) {
+              chatUi.onError(err instanceof Error ? err.message : String(err));
+            }
+            continue;
+          }
+          if (recovery.index === 2) {
+            try {
+              await chatUi.withSuspendedRawMode(() =>
+                runChangeGeminiModel({ globalOpts, interactive: true, c })
+              );
+              activeAiConfig = resolveAiConfig({
+                configPath: globalOpts.configPath,
+                ignoreConfig: globalOpts.ignoreConfig,
+              });
+            } catch (err) {
+              if (!(err instanceof CliCancelledError)) {
+                chatUi.onError(err instanceof Error ? err.message : String(err));
+              }
+            }
+            continue;
+          }
+          if (recovery.index === 3) {
+            pendingManualRedirect = true;
+            reqToRun = '';
+            break;
+          }
+        }
+        if (pendingManualRedirect) break;
+      }
+    } finally {
+      chatUi.close();
+      for (const client of pool.values()) {
+        await client.disconnect().catch(() => {});
+      }
+    }
+    return;
+  }
+
+  // Fallback path: one-shot (`mirrorgram do "..."`), --json, --dry-run, or non-TTY / TERM=dumb
   showOneTimePrivacyNote(globalOpts, c);
 
   const continuousMode = !initialRequest && interactive;
@@ -887,10 +1498,6 @@ export async function executeAgentAction(
     currentRequest = String(typed).trim();
   }
 
-  const pool = new Map<string, TelegramClient>();
-  let activeAiConfig = aiConfig;
-  pendingManualRedirect = false;
-
   try {
     await runAgentSessionWithRecovery({
       initialRequest: currentRequest,
@@ -900,9 +1507,10 @@ export async function executeAgentAction(
         runSingleAgentRequest({
           userRequest: req,
           aiConfig: activeAiConfig,
+          sessionMemory,
           globalOpts,
           interactive,
-          allowBeta,
+          allowBeta: activeAllowBeta,
           maxTurns,
           pool,
           c,
@@ -919,14 +1527,9 @@ export async function executeAgentAction(
         if (p.isCancel(picked)) return 'exit';
         return picked as AiFailureRecoveryChoice;
       },
-      switchAuto: async () => {
-        setAiModelMode('auto');
-        db.resetAiModelHealth();
-        activeAiConfig = resolveAiConfig({
-          configPath: globalOpts.configPath,
-          ignoreConfig: globalOpts.ignoreConfig,
-        });
-        writeLog(globalOpts, 'success', 'Switched to Auto mode (automatic selection & live failover enabled).');
+      switchAuto: async (reason) => {
+        const msg = await switchToAutoMode(reason);
+        writeLog(globalOpts, 'success', msg);
       },
       refreshModels: async () => {
         db.resetAiModelHealth();
@@ -961,7 +1564,7 @@ export async function executeAgentAction(
       },
       promptNextRequest: async () => {
         const next = await p.text({
-          message: 'Anything else? (enter next request or press Enter to exit)',
+          message: 'Anything else? (enter request, /clear to reset memory, or Enter to exit)',
           placeholder: 'Press Enter to return',
         });
         if (p.isCancel(next)) return null;

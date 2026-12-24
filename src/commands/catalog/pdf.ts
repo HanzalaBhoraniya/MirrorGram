@@ -14,7 +14,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
-import { createItemProgress } from '../../core/progress.ts';
+import { createItemProgress, printScorecard } from '../../core/progress.ts';
 import {
   resolveChannelTarget,
   resolveOrPromptSavedChannel,
@@ -157,6 +157,7 @@ export function registerCatalogPdfCommand(catalogCmd: Command): void {
       };
       process.on('SIGINT', onSigInt);
 
+      const pdfStartedAt = Date.now();
       let lastLogCount = jobManager.getState().logs.length;
       let pdfBar: ReturnType<typeof createItemProgress> | null = null;
       const unsub = jobManager.subscribe((state) => {
@@ -165,6 +166,8 @@ export function registerCatalogPdfCommand(catalogCmd: Command): void {
             pdfBar = createItemProgress('PDF catalog', state.overall_total, {
               json: globalOpts.json,
               color: globalOpts.color,
+              noAnim: globalOpts.noAnim,
+              tabTitle: 'MirrorGram catalog',
             });
           }
           pdfBar.set(state.overall_done, state.phase);
@@ -212,11 +215,16 @@ export function registerCatalogPdfCommand(catalogCmd: Command): void {
         if (globalOpts.json) {
           emitJson(payload);
         } else {
-          writeLog(
-            globalOpts,
-            abortController.signal.aborted ? 'warn' : 'success',
-            pdfPath ? `${summary}\n  Saved to: ${c.cyan(pdfPath)}` : summary
-          );
+          printScorecard({
+            title: 'PDF catalog',
+            saved: pdfPath ? 1 : 0,
+            skipped: 0,
+            failed: abortController.signal.aborted ? 1 : 0,
+            elapsedMs: Date.now() - pdfStartedAt,
+            outputPath: pdfPath || outputDir,
+            json: globalOpts.json,
+            color: globalOpts.color,
+          });
         }
       } finally {
         (pdfBar as ReturnType<typeof createItemProgress> | null)?.clear();

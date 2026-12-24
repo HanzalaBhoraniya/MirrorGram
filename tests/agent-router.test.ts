@@ -74,6 +74,7 @@ function makeFakeGlobalOpts(overrides: Partial<GlobalCliOptions> = {}): GlobalCl
     json: false,
     yes: false,
     color: false,
+    noAnim: false,
     ignoreConfig: true,
     config: loadMirrorGramConfig({ ignoreConfig: true }),
     ...overrides,

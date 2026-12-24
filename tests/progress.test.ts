@@ -5,6 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  CREATOR_HANDLE,
+  CREATOR_NAME,
+  CREDIT_ASCII,
+  CREDIT_COMPACT,
+  CREDIT_UTF8,
+  REPO_URL,
   createByteProgress,
   createItemProgress,
   createStepTracker,
@@ -17,6 +23,11 @@ import {
   withSpinner,
   type ProgressStreamLike,
 } from '../src/core/progress.ts';
+import {
+  createCliProgram,
+  formatVersionOutput,
+  normalizeRootUpdateAlias,
+} from '../src/cli.ts';
 import { runSelfUpdate } from '../src/core/updater.ts';
 
 function makeMockStream(opts: { isTTY: boolean; columns?: number }): {
@@ -311,10 +322,153 @@ test('createStepTracker prefixes multi-step workflow and runSelfUpdate streams p
     assert.equal(stdoutBytes, 0, 'progress must never write to stdout');
     const rendered = stripAnsiText(updateStreamMock.joined());
     assert.match(rendered, /\[1\/3\]/);
+    assert.match(rendered, /\[2\/3\] Downloading mirrorgram-linux-x64/);
     assert.match(rendered, /\[2\/3\] Downloaded mirrorgram-linux-x64/);
     assert.match(rendered, /\[3\/3\] Updated v1\.0\.0 -> v1\.0\.6 \(SHA-256 verified\)/);
   } finally {
     process.stdout.write = origWrite;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('branding constants and 2-line Spotlight Sweep illuminate progressively without wrapping', () => {
+  assert.equal(CREATOR_NAME, 'Hanzala Bhoraniya');
+  assert.equal(CREATOR_HANDLE, '@HanzalaBhoraniya');
+  assert.match(REPO_URL, /github\.com\/HanzalaBhoraniya\/MirrorGram/);
+  assert.equal(CREDIT_UTF8, 'MirrorGram — crafted by Hanzala Bhoraniya');
+  assert.equal(CREDIT_COMPACT, 'MirrorGram · Hanzala Bhoraniya');
+  assert.equal(CREDIT_ASCII, 'MirrorGram - crafted by Hanzala Bhoraniya');
+
+  for (const cols of [48, 80, 120]) {
+    let clock = 0;
+    const mock = makeMockStream({ isTTY: true, columns: cols });
+    const bar = createByteProgress('mirrorgram-windows-x64.exe', 100 * 1024 * 1024, {
+      stream: mock.stream,
+      color: true,
+      unicode: true,
+      osc: false,
+      columns: cols,
+      spotlight: true,
+      headerLine: '[2/3] Downloading mirrorgram-windows-x64.exe',
+      env: { WT_SESSION: '1', COLORTERM: 'truecolor' },
+      now: () => (clock += 200),
+    });
+
+    bar.update(25 * 1024 * 1024);
+    bar.update(74 * 1024 * 1024);
+    bar.finish();
+
+    const raw = mock.joined();
+    // Truecolor Spotlight illumination codes
+    assert.match(raw, /\x1b\[38;2;42;171;238m/, 'should use #2AABEE for lit chars');
+    assert.match(raw, /\x1b\[1;38;2;244;244;245m/, 'should use bold #F4F4F5 for leading edge');
+    assert.match(raw, /\x1b\[38;2;90;94;102m/, 'should use slate gray for unlit chars');
+    // Cursor-up redraw for 2-line in-place updates
+    assert.match(raw, /\x1b\[1A/, 'should redraw 2 lines in-place using cursor-up');
+    // Full asset filename preserved on header line above sweep
+    const plain = stripAnsiText(raw);
+    assert.match(plain, /\[2\/3\] Downloading mirrorgram-windows-x64\.exe/);
+    if (cols < 64) {
+      assert.match(plain, /MirrorGram · Hanzala Bhoraniya/);
+    } else {
+      assert.match(plain, /MirrorGram — crafted by Hanzala Bhoraniya/);
+    }
+    // Completion snaps to green checkmark
+    assert.match(plain, /✓/);
+
+    // Ensure no rendered line ever exceeds terminal width
+    for (const chunk of mock.chunks) {
+      const cleaned = stripAnsiText(chunk).replace(/\x1b\[1A/g, '');
+      for (const seg of cleaned.split('\n')) {
+        const line = seg.replace(/\r/g, '');
+        if (!line) continue;
+        assert.ok(
+          visibleLength(line) <= cols,
+          `spotlight line exceeded ${cols} cols (${visibleLength(line)}): "${line}"`
+        );
+      }
+    }
+  }
+
+  // ASCII fallback on non-UTF-8 terminals
+  let aClock = 0;
+  const asciiMock = makeMockStream({ isTTY: true, columns: 80 });
+  const asciiBar = createByteProgress('asset.bin', 1000, {
+    stream: asciiMock.stream,
+    color: true,
+    unicode: false,
+    osc: false,
+    columns: 80,
+    spotlight: true,
+    now: () => (aClock += 200),
+  });
+  asciiBar.update(500);
+  asciiBar.finish();
+  const asciiPlain = stripAnsiText(asciiMock.joined());
+  assert.match(asciiPlain, /MirrorGram - crafted by Hanzala Bhoraniya/);
+  assert.match(asciiPlain, /OK/);
+
+  // Indeterminate wave when totalBytes <= 0 + clear() clears both lines
+  let iClock = 0;
+  const indMock = makeMockStream({ isTTY: true, columns: 80 });
+  const indBar = createByteProgress('stream.mp4', 0, {
+    stream: indMock.stream,
+    color: true,
+    unicode: true,
+    osc: false,
+    columns: 80,
+    spotlight: true,
+    env: { WT_SESSION: '1', COLORTERM: 'truecolor' },
+    now: () => (iClock += 200),
+  });
+  indBar.update(2 * 1024 * 1024);
+  indBar.update(4 * 1024 * 1024);
+  indBar.clear();
+  const indRaw = indMock.joined();
+  assert.match(stripAnsiText(indRaw), /downloaded/);
+  assert.match(indRaw, /\x1b\[1A\r\x1b\[K/, 'clear() must erase both Spotlight lines');
+
+  // Non-TTY spotlight emits zero ANSI codes
+  const plainMock = makeMockStream({ isTTY: false, columns: 80 });
+  const plainBar = createByteProgress('asset.bin', 1000, {
+    stream: plainMock.stream,
+    spotlight: true,
+    headerLine: '[2/3] Downloading mirrorgram-windows-x64.exe',
+    now: (() => {
+      let t = 0;
+      return () => (t += 150);
+    })(),
+  });
+  plainBar.update(500);
+  plainBar.finish();
+  assert.equal(/\x1b\[/.test(plainMock.joined()), false, 'non-TTY spotlight must emit zero ANSI');
+  assert.match(plainMock.joined(), /mirrorgram-windows-x64\.exe/);
+});
+
+test('CLI version and help show subtle creator attribution without polluting non-TTY or JSON stdout', () => {
+  assert.equal(
+    formatVersionOutput('1.2.3', true, false),
+    'MirrorGram v1.2.3 — crafted by Hanzala Bhoraniya'
+  );
+  assert.equal(formatVersionOutput('1.2.3', false, false), '1.2.3');
+  assert.equal(formatVersionOutput('1.2.3', true, true), '1.2.3');
+
+  assert.deepEqual(normalizeRootUpdateAlias(['node', 'mirrorgram', '-V']), [
+    'node',
+    'mirrorgram',
+    '--version',
+  ]);
+
+  const program = createCliProgram(['node', 'mirrorgram', '--help', '--no-color']);
+  let helpOut = '';
+  program.configureOutput({
+    writeOut: (str) => {
+      helpOut += str;
+    },
+    writeErr: () => {},
+  });
+  program.outputHelp();
+  const cleanHelp = stripAnsiText(helpOut);
+  assert.match(cleanHelp, /MirrorGram — crafted by Hanzala Bhoraniya/);
+  assert.match(cleanHelp, /https:\/\/github\.com\/HanzalaBhoraniya\/MirrorGram/);
 });

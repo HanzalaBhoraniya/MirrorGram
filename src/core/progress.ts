@@ -1,10 +1,28 @@
 import { redactText } from '../../server/paths.ts';
+import {
+  getTerminalCaps,
+  link,
+  notifyDone,
+  registerGlobalRestore,
+  resetTabTitle,
+  setTabTitle,
+  wrapSync,
+  type TerminalCaps,
+} from './terminal_caps.ts';
 
 export const SPINNER_FRAMES_UNICODE = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
 export const SPINNER_FRAMES_ASCII = ['-', '\\', '|', '/'] as const;
 
 export const DEFAULT_THROTTLE_MS = 100;
 export const DEFAULT_SLOW_AFTER_MS = 8000;
+
+export const CREATOR_NAME = 'Hanzala Bhoraniya';
+export const CREATOR_HANDLE = '@HanzalaBhoraniya';
+export const REPO_URL = 'https://github.com/HanzalaBhoraniya/MirrorGram';
+export const REPO_SHORT_URL = 'github.com/HanzalaBhoraniya/MirrorGram';
+export const CREDIT_UTF8 = 'MirrorGram — crafted by Hanzala Bhoraniya';
+export const CREDIT_COMPACT = 'MirrorGram · Hanzala Bhoraniya';
+export const CREDIT_ASCII = 'MirrorGram - crafted by Hanzala Bhoraniya';
 
 const ESC = '\x1b';
 const BEL = '\x07';
@@ -23,6 +41,12 @@ export interface ProgressBaseOptions {
   json?: boolean;
   /** Disable ANSI color/cursor escapes (auto-disabled when non-TTY or NO_COLOR). */
   color?: boolean;
+  /** Disable 10 FPS redraws, spinners, and Spotlight wave animation (--no-anim). */
+  noAnim?: boolean;
+  /** Optional OSC 2 tab title label while active (e.g. "MirrorGram download"). */
+  tabTitle?: string;
+  /** Emit silent OSC 9/777 alert when task takes >= N ms (default 20_000 on interactive TTY). */
+  notifyOnLongMs?: number;
   /** Override environment variables (for tests). */
   env?: NodeJS.ProcessEnv;
   /** Override terminal column width (for tests). */
@@ -46,6 +70,15 @@ export interface SpinnerOptions extends ProgressBaseOptions {
   delayMs?: number;
   /** Tick interval in ms (default 100). */
   intervalMs?: number;
+}
+
+export interface ByteProgressOptions extends ProgressBaseOptions {
+  /** Render the 2-line Spotlight Sweep style (credit line illuminated left-to-right + hairline track). */
+  spotlight?: boolean;
+  /** Optional short header line printed once above the 2-line sweep (e.g. full update asset filename). */
+  headerLine?: string;
+  /** Optional override for the Spotlight credit line text. */
+  creditText?: string;
 }
 
 export interface ByteProgressHandle {
@@ -85,7 +118,7 @@ export interface StepTrackerHandle {
     index: number,
     label: string,
     totalBytes: number,
-    opts?: ProgressBaseOptions
+    opts?: ByteProgressOptions
   ) => ByteProgressHandle;
   createItemStep: (
     index: number,
@@ -108,7 +141,7 @@ function ensureCleanupHandlersInstalled(): void {
   if (signalHandlersInstalled) return;
   signalHandlersInstalled = true;
 
-  const restoreAll = () => {
+  registerGlobalRestore(() => {
     for (const entry of [...activeEntries]) {
       try {
         entry.cleanup();
@@ -117,20 +150,7 @@ function ensureCleanupHandlersInstalled(): void {
       }
     }
     activeEntries.clear();
-  };
-
-  process.once('exit', restoreAll);
-
-  const onSignal = (sig: 'SIGINT' | 'SIGTERM') => {
-    restoreAll();
-    // If no other listener handles the signal, exit cleanly with standard code
-    if (process.listenerCount(sig) <= 1) {
-      process.exit(sig === 'SIGINT' ? 130 : 143);
-    }
-  };
-
-  process.on('SIGINT', () => onSignal('SIGINT'));
-  process.on('SIGTERM', () => onSignal('SIGTERM'));
+  });
 }
 
 /**
@@ -261,18 +281,24 @@ export function supportsOscProgress(
 
 interface ResolvedRenderEnv {
   stream: ProgressStreamLike;
+  env: NodeJS.ProcessEnv;
+  caps: TerminalCaps;
   json: boolean;
   interactive: boolean;
+  noAnim: boolean;
   color: boolean;
   trueColor: boolean;
   unicode: boolean;
   osc: boolean;
+  tabTitle?: string;
+  notifyOnLongMs: number;
   columns: number;
   now: () => number;
   throttleMs: number;
   plainMilestones: boolean;
   cSky: string;
   cEdge: string;
+  cUnlit: string;
   cDim: string;
   cWire: string;
   cOk: string;
@@ -293,34 +319,50 @@ function resolveRenderEnv(opts: ProgressBaseOptions = {}): ResolvedRenderEnv {
   const stream = opts.stream ?? process.stderr;
   const json = Boolean(opts.json);
   const isTty = Boolean(stream.isTTY);
+  const caps = getTerminalCaps(stream, {
+    env,
+    color: opts.color,
+    noAnim: opts.noAnim,
+    json,
+    isTTY: isTty,
+    utf8: opts.unicode,
+    osc94: opts.osc,
+  });
   const noColorEnv = env.NO_COLOR !== undefined && env.NO_COLOR !== '';
+  const noAnim = caps.noAnim;
   const color =
     !json &&
     isTty &&
     env.TERM !== 'dumb' &&
     opts.color !== false &&
     !noColorEnv;
-  const interactive = !json && isTty && env.TERM !== 'dumb' && opts.color !== false;
+  const interactive = !json && isTty && env.TERM !== 'dumb' && opts.color !== false && !noAnim;
   const trueColor = color && supportsTrueColor(env, isTty);
-  const unicode = opts.unicode ?? (interactive ? shouldUseUnicode(env) : false);
+  const unicode = opts.unicode ?? (isTty && env.TERM !== 'dumb' && opts.color !== false ? shouldUseUnicode(env) : false);
   const osc = !json && (opts.osc ?? supportsOscProgress(env, isTty));
   const rawCols = opts.columns ?? stream.columns ?? 80;
   const columns = Math.max(24, Number.isFinite(rawCols) ? Math.floor(rawCols) : 80);
 
   return {
     stream,
+    env,
+    caps,
     json,
     interactive,
+    noAnim,
     color,
     trueColor,
     unicode,
     osc,
+    tabTitle: opts.tabTitle,
+    notifyOnLongMs: opts.notifyOnLongMs ?? 20_000,
     columns,
     now: opts.now ?? (() => Date.now()),
     throttleMs: Math.max(16, opts.throttleMs ?? DEFAULT_THROTTLE_MS),
     plainMilestones: opts.plainMilestones !== false,
     cSky: color ? (trueColor ? `${ESC}[38;2;42;171;238m` : `${ESC}[36m`) : '',
     cEdge: color ? (trueColor ? `${ESC}[1;38;2;244;244;245m` : `${ESC}[1;37m`) : '',
+    cUnlit: color ? (trueColor ? `${ESC}[38;2;90;94;102m` : `${ESC}[90m`) : '',
     cDim: color ? (trueColor ? `${ESC}[38;2;113;113;122m` : `${ESC}[90m`) : '',
     cWire: color ? (trueColor ? `${ESC}[38;2;63;63;70m` : `${ESC}[90m`) : '',
     cOk: color ? (trueColor ? `${ESC}[38;2;34;197;94m` : `${ESC}[32m`) : '',
@@ -341,6 +383,31 @@ function writeOsc(r: ResolvedRenderEnv, state: 0 | 1 | 2 | 3, value: number): vo
   if (!r.osc) return;
   const clamped = Math.max(0, Math.min(100, Math.round(value)));
   r.stream.write(`${ESC}]9;4;${state};${clamped}${BEL}`);
+}
+
+function writeFrameSync(r: ResolvedRenderEnv, frame: string): void {
+  r.stream.write(wrapSync(frame, r.caps));
+}
+
+function emitTabTitle(r: ResolvedRenderEnv, title: string): void {
+  const seq = setTabTitle(title, r.caps);
+  if (seq && !r.json) r.stream.write(seq);
+}
+
+function clearTabTitle(r: ResolvedRenderEnv): void {
+  const seq = resetTabTitle(r.caps);
+  if (seq && !r.json) r.stream.write(seq);
+}
+
+function maybeNotifyLongTask(
+  r: ResolvedRenderEnv,
+  elapsedMs: number,
+  title: string,
+  body: string
+): void {
+  if (r.json || elapsedMs < r.notifyOnLongMs) return;
+  const seq = notifyDone(title, body, r.caps, r.env);
+  if (seq) r.stream.write(seq);
 }
 
 function hideCursor(r: ResolvedRenderEnv): boolean {
@@ -391,6 +458,58 @@ function buildHairlineBar(
   return `${r.cSky}${r.gFill.repeat(filled - 1)}${r.cEdge}${r.gDot}${r.cWire}${r.gWire.repeat(w - filled)}${r.cReset}`;
 }
 
+function pickCreditText(r: ResolvedRenderEnv, override?: string): string {
+  if (override && override.trim()) return override.trim();
+  if (!r.unicode) return CREDIT_ASCII;
+  if (r.columns < 64) return CREDIT_COMPACT;
+  return CREDIT_UTF8;
+}
+
+function renderSpotlightCredit(
+  r: ResolvedRenderEnv,
+  text: string,
+  ratio: number,
+  indeterminateFrame?: number,
+  done?: boolean
+): string {
+  if (!text) return '';
+  if (!r.color) return text;
+  if (done) {
+    return `${r.cSky}${text}${r.cReset}`;
+  }
+  if (indeterminateFrame !== undefined) {
+    const waveLen = Math.min(7, Math.max(3, text.length));
+    const travel = Math.max(0, text.length - waveLen);
+    let pos = 0;
+    if (travel > 0) {
+      const period = travel * 2;
+      const phase = indeterminateFrame % period;
+      pos = phase <= travel ? phase : period - phase;
+    }
+    const end = Math.min(text.length, pos + waveLen);
+    const center = Math.floor((pos + end - 1) / 2);
+    const pre = text.slice(0, pos);
+    const leftLit = text.slice(pos, center);
+    const mid = text.slice(center, center + 1);
+    const rightLit = text.slice(center + 1, end);
+    const post = text.slice(end);
+    return `${r.cUnlit}${pre}${r.cSky}${leftLit}${r.cEdge}${mid}${r.cSky}${rightLit}${r.cUnlit}${post}${r.cReset}`;
+  }
+
+  const clamped = Math.max(0, Math.min(1, ratio));
+  const litCount = Math.round(clamped * text.length);
+  if (litCount <= 0) {
+    return `${r.cEdge}${text.slice(0, 1)}${r.cUnlit}${text.slice(1)}${r.cReset}`;
+  }
+  if (litCount >= text.length) {
+    return `${r.cSky}${text}${r.cReset}`;
+  }
+  const lit = text.slice(0, litCount - 1);
+  const edge = text.slice(litCount - 1, litCount);
+  const unlit = text.slice(litCount);
+  return `${r.cSky}${lit}${r.cEdge}${edge}${r.cUnlit}${unlit}${r.cReset}`;
+}
+
 /**
  * Wraps an indeterminate async operation with a smooth Braille spinner, live ticking
  * elapsed timer, optional multi-phase `update(label)` callback, slow-task hint after
@@ -435,7 +554,7 @@ export async function withSpinner<T>(
     const shownLabel = r.unicode ? truncatePlain(label, maxLabel) : truncatePlainAscii(label, maxLabel);
     const line = `${r.cSky}${frame}${r.cReset} ${shownLabel}${r.cDim}${suffix}${r.cReset}`;
     hasDrawn = true;
-    r.stream.write(`\r${line}${ESC}[K`);
+    writeFrameSync(r, `\r${line}${ESC}[K`);
   };
 
   const cleanup = () => {
@@ -453,6 +572,7 @@ export async function withSpinner<T>(
       showCursor(r, cursorHidden);
       cursorHidden = false;
       writeOsc(r, 0, 0);
+      if (r.tabTitle) clearTabTitle(r);
     }
     activeEntries.delete(entry);
   };
@@ -469,6 +589,7 @@ export async function withSpinner<T>(
     if (!active || !r.interactive) return;
     cursorHidden = hideCursor(r);
     writeOsc(r, 3, 0);
+    if (r.tabTitle) emitTabTitle(r, r.tabTitle);
     renderFrame();
     timer = setInterval(renderFrame, intervalMs);
     if (typeof timer.unref === 'function') timer.unref();
@@ -509,9 +630,11 @@ export async function withSpinner<T>(
         showCursor(r, cursorHidden);
         cursorHidden = false;
         writeOsc(r, 0, 0);
+        if (r.tabTitle) clearTabTitle(r);
       } else if (r.plainMilestones) {
         r.stream.write(`${r.gCheck} ${label} (${elapsed})\n`);
       }
+      maybeNotifyLongTask(r, Math.max(0, r.now() - startMs), r.tabTitle || 'MirrorGram', `${label} (${elapsed})`);
     }
     return result;
   } catch (err) {
@@ -534,9 +657,11 @@ export async function withSpinner<T>(
         showCursor(r, cursorHidden);
         cursorHidden = false;
         writeOsc(r, 0, 0);
+        if (r.tabTitle) clearTabTitle(r);
       } else if (r.plainMilestones) {
         r.stream.write(`${r.gCross} ${label} - ${reason} (${elapsed})\n`);
       }
+      maybeNotifyLongTask(r, Math.max(0, r.now() - startMs), r.tabTitle || 'MirrorGram', `Failed: ${label}`);
     }
     throw err;
   }
@@ -549,9 +674,11 @@ export async function withSpinner<T>(
 export function createByteProgress(
   label: string,
   initialTotalBytes: number,
-  opts: ProgressBaseOptions = {}
+  opts: ByteProgressOptions = {}
 ): ByteProgressHandle {
   const r = resolveRenderEnv(opts);
+  const useSpotlight = Boolean(opts.spotlight);
+  const headerLine = opts.headerLine ? opts.headerLine.replace(/[\r\n]+/g, ' ').trim() : '';
   const startMs = r.now();
   let totalBytes = Math.max(0, Number.isFinite(initialTotalBytes) ? initialTotalBytes : 0);
   let currentBytes = 0;
@@ -565,10 +692,21 @@ export function createByteProgress(
   let closed = false;
   let cursorHidden = false;
   let hasDrawn = false;
+  let hasDrawnTwoLines = false;
+  let hasPrintedHeader = false;
+
+  const truncate = (text: string, maxCols: number) =>
+    r.unicode ? truncatePlain(text, maxCols) : truncatePlainAscii(text, maxCols);
 
   const clearLine = () => {
     if (r.interactive && hasDrawn) {
-      r.stream.write(`\r${ESC}[K`);
+      if (hasDrawnTwoLines) {
+        r.stream.write(`\r${ESC}[K${ESC}[1A\r${ESC}[K`);
+        hasDrawnTwoLines = false;
+      } else {
+        r.stream.write(`\r${ESC}[K`);
+      }
+      hasDrawn = false;
     }
   };
 
@@ -579,12 +717,97 @@ export function createByteProgress(
     showCursor(r, cursorHidden);
     cursorHidden = false;
     writeOsc(r, 0, 0);
+    if (r.tabTitle) clearTabTitle(r);
     activeEntries.delete(entry);
   };
 
   const entry: ActiveProgressEntry = { clearLine, cleanup };
   ensureCleanupHandlersInstalled();
   activeEntries.add(entry);
+
+  const renderSpotlightFrame = (
+    pct: number,
+    speedStr: string,
+    elapsedStr: string,
+    detail?: string
+  ) => {
+    const cols = r.columns;
+    const compact = cols < 64;
+    const isIndet = totalBytes <= 0;
+    const ratio = isIndet ? 0 : Math.max(0, Math.min(1, currentBytes / totalBytes));
+    const currentFrame = isIndet ? frameIdx++ : undefined;
+
+    if (headerLine && !hasPrintedHeader) {
+      hasPrintedHeader = true;
+      const shownHdr = truncate(headerLine, Math.max(8, cols));
+      r.stream.write(`\r${r.cEdge}${shownHdr}${r.cReset}${ESC}[K\n`);
+    }
+
+    // Line 1: Spotlight-swept credit text on left, percent/speed (or downloaded) on right
+    let right1 = isIndet
+      ? `${formatBytes(currentBytes)} downloaded`
+      : `${pct}% ${r.gSep} ${speedStr}`;
+    if (right1.length > Math.max(8, cols - 7)) {
+      right1 = isIndet ? formatBytes(currentBytes) : `${pct}%`;
+    }
+    if (right1.length > Math.max(4, cols - 7)) {
+      right1 = truncate(right1, Math.max(4, cols - 7));
+    }
+    const rawCredit = pickCreditText(r, opts.creditText);
+    const maxCreditCols = Math.max(6, cols - right1.length - 1);
+    const shownCredit = truncate(rawCredit, maxCreditCols);
+    const gap1 = Math.max(1, cols - shownCredit.length - right1.length);
+    const line1 = `${renderSpotlightCredit(r, shownCredit, ratio, currentFrame)}${' '.repeat(gap1)}${r.cDim}${right1}${r.cReset}`;
+
+    // Line 2: Step/filename label + razor-thin hairline track + byte details
+    let metrics2 = '';
+    if (isIndet) {
+      metrics2 = compact
+        ? `${formatBytes(currentBytes)} downloaded`
+        : `${formatBytes(currentBytes)} downloaded ${r.gSep} ${speedStr} ${r.gSep} ${elapsedStr}`;
+    } else {
+      const etaStr = formatEta(totalBytes - currentBytes, smoothSpeed);
+      if (cols >= 76) {
+        metrics2 = `${formatBytes(currentBytes)} / ${formatBytes(totalBytes)} ${r.gSep} ETA ${etaStr} ${r.gSep} ${elapsedStr}`;
+      } else if (!compact) {
+        metrics2 = `${formatBytes(currentBytes)} / ${formatBytes(totalBytes)} ${r.gSep} ETA ${etaStr}`;
+      } else {
+        metrics2 = `${formatBytes(currentBytes)}/${formatBytes(totalBytes)}`;
+      }
+    }
+
+    const maxMetricsCols = Math.max(8, cols - 8);
+    if (metrics2.length > maxMetricsCols) {
+      metrics2 = isIndet
+        ? truncate(formatBytes(currentBytes), maxMetricsCols)
+        : truncate(`${formatBytes(currentBytes)}/${formatBytes(totalBytes)}`, maxMetricsCols);
+    }
+
+    const labelRaw = detail && !compact ? `${label} (${detail})` : label;
+    const minTrackW = compact ? 8 : 12;
+    const maxLabelW = compact ? 10 : Math.min(24, Math.floor(cols * 0.28));
+    let labelBudget = Math.max(0, cols - metrics2.length - minTrackW - 2);
+    if (labelBudget < 6) {
+      labelBudget = 0;
+    } else {
+      labelBudget = Math.min(maxLabelW, labelBudget);
+    }
+    const shownLabel = labelBudget > 0 ? truncate(labelRaw, labelBudget) : '';
+    const labelPartLen = shownLabel ? shownLabel.length + 1 : 0;
+    const trackW = Math.max(6, cols - labelPartLen - metrics2.length - 1);
+    const bar2 = buildHairlineBar(r, trackW, ratio, currentFrame);
+    const line2 = shownLabel
+      ? `${shownLabel} ${bar2} ${r.cDim}${metrics2}${r.cReset}`
+      : `${bar2} ${r.cDim}${metrics2}${r.cReset}`;
+
+    if (!hasDrawnTwoLines) {
+      writeFrameSync(r, `\r${line1}${ESC}[K\n\r${line2}${ESC}[K`);
+      hasDrawnTwoLines = true;
+    } else {
+      writeFrameSync(r, `${ESC}[1A\r${line1}${ESC}[K\n\r${line2}${ESC}[K`);
+    }
+    hasDrawn = true;
+  };
 
   const render = (force: boolean, detail?: string) => {
     if (closed || r.json) return;
@@ -609,15 +832,17 @@ export function createByteProgress(
       if (!r.plainMilestones) return;
       if (!startedPlain) {
         startedPlain = true;
+        const plainHdr = headerLine || label;
         r.stream.write(
           totalBytes > 0
-            ? `... ${label} (${formatBytes(totalBytes)})\n`
-            : `... ${label}\n`
+            ? `... ${plainHdr} (${formatBytes(totalBytes)})\n`
+            : `... ${plainHdr}\n`
         );
       }
       if (totalBytes > 0 && pct >= 0) {
-        const bucket = Math.floor(pct / 20) * 20;
-        if (bucket >= 20 && bucket > lastMilestonePct) {
+        const step = r.noAnim ? 25 : 20;
+        const bucket = Math.floor(pct / step) * step;
+        if (bucket >= step && bucket > lastMilestonePct) {
           lastMilestonePct = bucket;
           r.stream.write(
             `  ${label}: ${bucket}% (${formatBytes(currentBytes)} / ${formatBytes(totalBytes)} at ${formatSpeed(smoothSpeed)})\n`
@@ -629,17 +854,29 @@ export function createByteProgress(
 
     if (!cursorHidden) cursorHidden = hideCursor(r);
 
-    const cols = r.columns;
-    const compact = cols < 64;
     const speedStr = formatSpeed(smoothSpeed);
     const elapsedStr = formatElapsed(elapsedMs);
 
+    if (totalBytes > 0) {
+      writeOsc(r, 1, pct);
+      if (r.tabTitle) emitTabTitle(r, `${r.tabTitle} ${pct}%`);
+    } else {
+      writeOsc(r, 3, 0);
+      if (r.tabTitle) emitTabTitle(r, r.tabTitle);
+    }
+
+    if (useSpotlight) {
+      renderSpotlightFrame(pct, speedStr, elapsedStr, detail);
+      return;
+    }
+
+    const cols = r.columns;
+    const compact = cols < 64;
     let metrics = '';
     let bar = '';
     let shownLabel = '';
 
     if (totalBytes > 0) {
-      writeOsc(r, 1, pct);
       const etaStr = formatEta(totalBytes - currentBytes, smoothSpeed);
       if (compact) {
         metrics = `${pct}% ${formatBytes(currentBytes)}/${formatBytes(totalBytes)}`;
@@ -648,32 +885,31 @@ export function createByteProgress(
       }
       const labelBudget = compact ? Math.min(12, Math.max(6, cols - metrics.length - 12)) : Math.min(26, Math.max(10, Math.floor(cols * 0.25)));
       const labelRaw = detail ? `${label} (${detail})` : label;
-      shownLabel = r.unicode ? truncatePlain(labelRaw, labelBudget) : truncatePlainAscii(labelRaw, labelBudget);
+      shownLabel = truncate(labelRaw, labelBudget);
 
       const usedCols = shownLabel.length + metrics.length + 3;
       const trackW = Math.max(6, Math.min(compact ? 14 : 26, cols - usedCols));
       if (cols - (metrics.length + trackW + 3) < 6) {
         bar = '';
         const rem = Math.max(6, cols - metrics.length - 2);
-        shownLabel = r.unicode ? truncatePlain(labelRaw, rem) : truncatePlainAscii(labelRaw, rem);
+        shownLabel = truncate(labelRaw, rem);
       } else {
         bar = `${buildHairlineBar(r, trackW, currentBytes / totalBytes)} `;
       }
     } else {
-      writeOsc(r, 3, 0);
       metrics = compact
         ? `${formatBytes(currentBytes)} ${r.gSep} ${speedStr}`
         : `${formatBytes(currentBytes)} ${r.gSep} ${speedStr} ${r.gSep} ${elapsedStr}`;
       const labelRaw = detail ? `${label} (${detail})` : label;
       const labelBudget = compact ? Math.min(12, Math.max(6, cols - metrics.length - 12)) : Math.min(26, Math.max(10, Math.floor(cols * 0.28)));
-      shownLabel = r.unicode ? truncatePlain(labelRaw, labelBudget) : truncatePlainAscii(labelRaw, labelBudget);
+      shownLabel = truncate(labelRaw, labelBudget);
       const trackW = Math.max(6, Math.min(compact ? 12 : 20, cols - shownLabel.length - metrics.length - 3));
       bar = `${buildHairlineBar(r, trackW, 0, frameIdx++)} `;
     }
 
     const line = `${shownLabel} ${bar}${r.cDim}${metrics}${r.cReset}`;
     hasDrawn = true;
-    r.stream.write(`\r${line}${ESC}[K`);
+    writeFrameSync(r, `\r${line}${ESC}[K`);
   };
 
   return {
@@ -700,15 +936,65 @@ export function createByteProgress(
 
       if (!r.json) {
         if (r.interactive) {
-          const maxLen = Math.max(8, r.columns - r.gCheck.length - 2);
-          const shown = r.unicode ? truncatePlain(summary, maxLen) : truncatePlainAscii(summary, maxLen);
-          r.stream.write(`\r${r.cOk}${r.gCheck}${r.cReset} ${shown}${ESC}[K\n`);
+          if (useSpotlight) {
+            const cols = r.columns;
+            if (headerLine && !hasPrintedHeader) {
+              hasPrintedHeader = true;
+              r.stream.write(`\r${r.cEdge}${truncate(headerLine, Math.max(8, cols))}${r.cReset}${ESC}[K\n`);
+            }
+            // Snap Line 1 to full illuminated credit + green ✓ (OK ASCII fallback)
+            const rawCredit = pickCreditText(r, opts.creditText);
+            const maxCreditCols = Math.max(6, cols - r.gCheck.length - 1);
+            const shownCredit = truncate(rawCredit, maxCreditCols);
+            const gap1 = Math.max(1, cols - shownCredit.length - r.gCheck.length);
+            const doneLine1 = `${renderSpotlightCredit(r, shownCredit, 1, undefined, true)}${' '.repeat(gap1)}${r.cOk}${r.gCheck}${r.cReset}`;
+
+            // Snap Line 2 to full cyan track + final size & total time (preserve summaryText when supplied)
+            let doneLine2 = '';
+            if (summaryText) {
+              const tail = elapsed;
+              const minBar = 6;
+              const reserveWithBar = tail.length + minBar + 2;
+              if (summaryText.length + reserveWithBar <= cols) {
+                const trackW = Math.min(28, cols - summaryText.length - tail.length - 2);
+                const fullBar = buildHairlineBar(r, trackW, 1);
+                doneLine2 = `${summaryText} ${fullBar} ${r.cDim}${tail}${r.cReset}`;
+              } else if (summaryText.length + 1 + tail.length <= cols) {
+                doneLine2 = `${summaryText} ${r.cDim}${tail}${r.cReset}`;
+              } else {
+                doneLine2 = truncate(summaryText, cols);
+              }
+            } else {
+              const right2 = `${finalSize} ${r.gSep} ${elapsed}`;
+              const maxLbl = Math.max(0, cols - right2.length - 8);
+              const shownLbl = maxLbl >= 6 ? truncate(label, Math.min(24, maxLbl)) : '';
+              const lblLen = shownLbl ? shownLbl.length + 1 : 0;
+              const trackW = Math.max(6, cols - lblLen - right2.length - 1);
+              const fullBar = buildHairlineBar(r, trackW, 1);
+              doneLine2 = shownLbl
+                ? `${shownLbl} ${fullBar} ${r.cDim}${right2}${r.cReset}`
+                : `${fullBar} ${r.cDim}${right2}${r.cReset}`;
+            }
+
+            if (hasDrawnTwoLines) {
+              r.stream.write(`${ESC}[1A\r${doneLine1}${ESC}[K\n\r${doneLine2}${ESC}[K\n`);
+              hasDrawnTwoLines = false;
+            } else {
+              r.stream.write(`\r${doneLine1}${ESC}[K\n\r${doneLine2}${ESC}[K\n`);
+            }
+          } else {
+            const maxLen = Math.max(8, r.columns - r.gCheck.length - 2);
+            const shown = truncate(summary, maxLen);
+            r.stream.write(`\r${r.cOk}${r.gCheck}${r.cReset} ${shown}${ESC}[K\n`);
+          }
           showCursor(r, cursorHidden);
           cursorHidden = false;
           writeOsc(r, 0, 0);
+          if (r.tabTitle) clearTabTitle(r);
         } else if (r.plainMilestones) {
           r.stream.write(`${r.gCheck} ${summary}\n`);
         }
+        maybeNotifyLongTask(r, Math.max(0, r.now() - startMs), r.tabTitle || 'MirrorGram', summary);
       }
     },
     fail(reason: string) {
@@ -720,14 +1006,16 @@ export function createByteProgress(
 
       if (!r.json) {
         if (r.interactive) {
+          clearLine();
           writeOsc(r, 2, 100);
           const msg = `${label} ${r.unicode ? '—' : '-'} ${safeReason} (${elapsed})`;
           const maxLen = Math.max(8, r.columns - r.gCross.length - 2);
-          const shown = r.unicode ? truncatePlain(msg, maxLen) : truncatePlainAscii(msg, maxLen);
+          const shown = truncate(msg, maxLen);
           r.stream.write(`\r${r.cErr}${r.gCross}${r.cReset} ${shown}${ESC}[K\n`);
           showCursor(r, cursorHidden);
           cursorHidden = false;
           writeOsc(r, 0, 0);
+          if (r.tabTitle) clearTabTitle(r);
         } else if (r.plainMilestones) {
           r.stream.write(`${r.gCross} ${label} - ${safeReason} (${elapsed})\n`);
         }
@@ -773,6 +1061,7 @@ export function createItemProgress(
     showCursor(r, cursorHidden);
     cursorHidden = false;
     writeOsc(r, 0, 0);
+    if (r.tabTitle) clearTabTitle(r);
     activeEntries.delete(entry);
   };
 
@@ -796,8 +1085,9 @@ export function createItemProgress(
         r.stream.write(`... ${label}${total > 0 ? ` (${total} items)` : ''}\n`);
       }
       if (total > 0) {
-        const bucket = Math.floor(pct / 20) * 20;
-        if (bucket >= 20 && bucket > lastMilestonePct) {
+        const step = r.noAnim ? 25 : 20;
+        const bucket = Math.floor(pct / step) * step;
+        if (bucket >= step && bucket > lastMilestonePct) {
           lastMilestonePct = bucket;
           r.stream.write(`  ${label}: [${done}/${total}] ${bucket}%\n`);
         }
@@ -806,8 +1096,13 @@ export function createItemProgress(
     }
 
     if (!cursorHidden) cursorHidden = hideCursor(r);
-    if (total > 0) writeOsc(r, 1, pct);
-    else writeOsc(r, 3, 0);
+    if (total > 0) {
+      writeOsc(r, 1, pct);
+      if (r.tabTitle) emitTabTitle(r, `${r.tabTitle} ${pct}%`);
+    } else {
+      writeOsc(r, 3, 0);
+      if (r.tabTitle) emitTabTitle(r, r.tabTitle);
+    }
 
     const cols = r.columns;
     const compact = cols < 64;
@@ -832,7 +1127,7 @@ export function createItemProgress(
 
     const line = `${shownLabel} ${barPart}${r.cDim}${meta}${detailPart}${r.cReset}`;
     hasDrawn = true;
-    r.stream.write(`\r${line}${ESC}[K`);
+    writeFrameSync(r, `\r${line}${ESC}[K`);
   };
 
   const renderPauseLine = (message: string, remainingSec: number) => {
@@ -903,9 +1198,11 @@ export function createItemProgress(
           showCursor(r, cursorHidden);
           cursorHidden = false;
           writeOsc(r, 0, 0);
+          if (r.tabTitle) clearTabTitle(r);
         } else if (r.plainMilestones) {
           r.stream.write(`${r.gCheck} ${summary}\n`);
         }
+        maybeNotifyLongTask(r, Math.max(0, r.now() - startMs), r.tabTitle || 'MirrorGram', summary);
       }
     },
     abort(reason?: string) {
@@ -923,6 +1220,7 @@ export function createItemProgress(
           showCursor(r, cursorHidden);
           cursorHidden = false;
           writeOsc(r, 0, 0);
+          if (r.tabTitle) clearTabTitle(r);
         } else if (r.plainMilestones) {
           r.stream.write(`${r.gCross} ${label} - ${safe} (${elapsed})\n`);
         }
@@ -1006,7 +1304,7 @@ export function createStepTracker(
       index: number,
       label: string,
       totalBytes: number,
-      stepOpts: ProgressBaseOptions = {}
+      stepOpts: ByteProgressOptions = {}
     ): ByteProgressHandle {
       const idx = Math.max(0, Math.min(totalSteps - 1, index));
       activeIndex = idx;
@@ -1042,3 +1340,94 @@ export function createStepTracker(
     },
   };
 }
+
+export interface ScorecardOptions {
+  title: string;
+  saved?: number;
+  skipped?: number;
+  failed?: number;
+  totalBytes?: number;
+  elapsedMs?: number;
+  outputPath?: string | null;
+  stream?: ProgressStreamLike;
+  json?: boolean;
+  color?: boolean;
+  env?: NodeJS.ProcessEnv;
+  unicode?: boolean;
+}
+
+/**
+ * Formats the standardized 2–3 line MirrorGram completion scorecard.
+ */
+export function formatScorecardLines(opts: ScorecardOptions): string[] {
+  const r = resolveRenderEnv({
+    stream: opts.stream ?? process.stdout,
+    json: opts.json,
+    color: opts.color,
+    env: opts.env,
+    unicode: opts.unicode,
+  });
+
+  const saved = Math.max(0, Math.floor(opts.saved ?? 0));
+  const skipped = Math.max(0, Math.floor(opts.skipped ?? 0));
+  const failed = Math.max(0, Math.floor(opts.failed ?? 0));
+  const elapsedMs = Math.max(0, opts.elapsedMs ?? 0);
+  const totalBytes = typeof opts.totalBytes === 'number' && opts.totalBytes >= 0 ? opts.totalBytes : null;
+
+  const badge = failed > 0 ? `${r.cWarn}!${r.cReset}` : `${r.cOk}${r.gCheck}${r.cReset}`;
+  const line1 = `${badge} ${opts.title} complete`;
+
+  const metrics: string[] = [
+    `${saved} saved`,
+    `${skipped} skipped`,
+    `${failed} failed`,
+  ];
+  if (totalBytes !== null) {
+    metrics.push(formatBytes(totalBytes));
+    if (totalBytes > 0 && elapsedMs > 0) {
+      metrics.push(formatSpeed((totalBytes * 1000) / elapsedMs));
+    }
+  }
+  if (elapsedMs > 0) {
+    metrics.push(formatElapsed(elapsedMs));
+  }
+  const line2 = `${r.cDim}  ${metrics.join(` ${r.gSep} `)}${r.cReset}`;
+
+  const lines = [line1, line2];
+  if (opts.outputPath && String(opts.outputPath).trim()) {
+    const out = String(opts.outputPath).trim();
+    const displayPath = link(out, out, r.caps);
+    lines.push(`  Output: ${r.cSky}${displayPath}${r.cReset}`);
+  }
+  return lines;
+}
+
+/**
+ * Prints the standardized completion scorecard (skipped in `--json` mode).
+ * Also emits a single silent `OSC 9`/`777` alert when elapsed >= 20s.
+ */
+export function printScorecard(opts: ScorecardOptions): void {
+  if (opts.json) return;
+  const targetStream = opts.stream ?? process.stdout;
+  const lines = formatScorecardLines({ ...opts, stream: targetStream });
+  targetStream.write(`\n${lines.join('\n')}\n`);
+
+  const r = resolveRenderEnv({
+    stream: process.stderr,
+    json: opts.json,
+    color: opts.color,
+    env: opts.env,
+    unicode: opts.unicode,
+  });
+  const elapsedMs = Math.max(0, opts.elapsedMs ?? 0);
+  if (elapsedMs >= 20_000) {
+    const saved = Math.max(0, Math.floor(opts.saved ?? 0));
+    const failed = Math.max(0, Math.floor(opts.failed ?? 0));
+    const body = `${saved} saved${failed > 0 ? `, ${failed} failed` : ''} in ${formatElapsed(elapsedMs)}`;
+    maybeNotifyLongTask(r, elapsedMs, `MirrorGram ${opts.title}`, body);
+  }
+  clearTabTitle(r);
+}
+
+export { emitTabTitle, clearTabTitle, maybeNotifyLongTask };
+

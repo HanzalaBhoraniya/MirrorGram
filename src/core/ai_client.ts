@@ -103,6 +103,7 @@ export interface AiChatRequestOptions {
   autoFallback?: boolean;
   maxModelSwitches?: number;
   onFailover?: (event: AiFailoverEvent) => void;
+  signal?: AbortSignal;
   config?: ResolvedAiConfig;
   fetchImpl?: FetchLike;
 }
@@ -1081,11 +1082,13 @@ export function rankModelsForAuto(
     const coolB = isModelHealthOnCooldown(hb, nowMs) ? 1 : 0;
     if (coolA !== coolB) return coolA - coolB;
 
+    // Tier strictly precedes sticky winners so slower Tier 2 models (e.g. Helium)
+    // never hijack routine Tier 0 flash-lite routing/chat prompts across tiers.
     const tierA = autoModelTier(a.id, taskType);
     const tierB = autoModelTier(b.id, taskType);
     if (tierA !== tierB) return tierA - tierB;
 
-    // Sticky winner: verified recent success leads peers in the same tier
+    // Sticky winner: verified recent success leads peers ONLY within the same tier
     const succA = ha?.last_success_at ? Date.parse(ha.last_success_at) || 0 : 0;
     const succB = hb?.last_success_at ? Date.parse(hb.last_success_at) || 0 : 0;
     if ((succA > 0) !== (succB > 0)) return succA > 0 ? -1 : 1;
@@ -1604,6 +1607,34 @@ export async function verifyGeminiConnection(
   }
 }
 
+export interface GeminiContentEntry {
+  role: 'user' | 'model';
+  parts: Array<{ text: string }>;
+}
+
+/**
+ * Converts chat messages to Gemini `contents` entries and guarantees the final
+ * turn is strictly a `user` turn (never a trailing `model` turn, which triggers
+ * HTTP 400 on Gemini 4 and `gemini-3.5-flash-lite`).
+ */
+export function normalizeGeminiContents(messages: AiChatMessage[]): GeminiContentEntry[] {
+  const contents: GeminiContentEntry[] = messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.content }],
+    }));
+
+  while (contents.length > 0 && contents[contents.length - 1].role === 'model') {
+    contents.pop();
+  }
+
+  if (contents.length === 0) {
+    return [{ role: 'user', parts: [{ text: '' }] }];
+  }
+  return contents;
+}
+
 async function invokeGeminiChat(
   profile: AiChatProfile,
   opts: AiChatRequestOptions,
@@ -1629,6 +1660,19 @@ async function invokeGeminiChat(
   const timeoutMs = getAttemptTimeoutMs(taskType, isAutoAttempt, opts.timeoutMs);
   const gemini4 = isGemini4Model(profile.model);
   const controller = new AbortController();
+  let callerAborted = Boolean(opts.signal?.aborted);
+  const onCallerAbort = () => {
+    callerAborted = true;
+    controller.abort();
+  };
+  if (opts.signal) {
+    if (opts.signal.aborted) {
+      const abortErr = new Error('Request cancelled.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    opts.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = Date.now();
 
@@ -1639,12 +1683,7 @@ async function invokeGeminiChat(
       .map((m) => m.content.trim())
       .filter(Boolean)
       .join('\n\n');
-    const contents = opts.messages
-      .filter((m) => m.role !== 'system')
-      .map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
-      }));
+    const contents = normalizeGeminiContents(opts.messages);
     const url = `${base}/models/${encodeURIComponent(profile.model)}:generateContent`;
 
     const sendRequest = async (reqOpts: {
@@ -1843,6 +1882,11 @@ async function invokeGeminiChat(
         : undefined,
     };
   } catch (err) {
+    if (callerAborted || opts.signal?.aborted) {
+      const abortErr = new Error('Request cancelled.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     if (err instanceof Error && err.name === 'AbortError') {
       const cls = classifyGeminiFailure('TIMEOUT', '', {
         previousHealth: safeGetHealth(profile.model),
@@ -1858,6 +1902,9 @@ async function invokeGeminiChat(
     );
   } finally {
     clearTimeout(timer);
+    if (opts.signal) {
+      opts.signal.removeEventListener('abort', onCallerAbort);
+    }
   }
 }
 
@@ -1969,6 +2016,11 @@ export async function generateWithAutoFailover(
           usage: res.usage,
         };
       } catch (err) {
+        if (opts.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          const abortErr = new Error('Request cancelled.');
+          abortErr.name = 'AbortError';
+          throw abortErr;
+        }
         lastErr = err;
         const cls =
           err instanceof ClassifiedGeminiError

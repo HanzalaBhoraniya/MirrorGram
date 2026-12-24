@@ -23,7 +23,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
-import { withSpinner } from '../../core/progress.ts';
+import { printScorecard, withSpinner } from '../../core/progress.ts';
 import {
   parseChannelInput,
   resolveChannelTarget,
@@ -1223,6 +1223,7 @@ export async function executeExportAction(
       return;
     }
 
+    const exportStartedAt = Date.now();
     const written = writeChatExport({
       outputDir: finalOutputDir,
       format,
@@ -1260,15 +1261,17 @@ export async function executeExportAction(
     if (globalOpts.json) {
       emitJson(payload);
     } else {
-      writeLog(
-        globalOpts,
-        'success',
-        `Exported ${exportedMessages.length} message(s) as ${c.cyan(format)} → ${c.bold(
-          written.outputPath
-        )}${downloadedMediaCount > 0 ? ` (${downloadedMediaCount} media files)` : ''}${
-          membersOutputPath ? ` + members (${members?.length || 0})` : ''
-        }`
-      );
+      printScorecard({
+        title: `Export (${format})`,
+        saved: exportedMessages.length,
+        skipped: 0,
+        failed: 0,
+        totalBytes: written.bytesWritten,
+        elapsedMs: Date.now() - exportStartedAt,
+        outputPath: written.outputPath,
+        json: globalOpts.json,
+        color: globalOpts.color,
+      });
     }
   } finally {
     process.off('SIGINT', onSigInt);

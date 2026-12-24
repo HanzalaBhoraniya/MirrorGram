@@ -5,7 +5,8 @@ function attachAgentOptions(cmd: Command): Command {
   return cmd
     .option('--allow-beta', 'Allow experimental (beta) actions with mandatory dry-run preview first')
     .option('--max-turns <n>', 'Maximum clarification turns before stopping (1-20, default 8)')
-    .option('--model <model>', 'Override Gemini model ID for this run');
+    .option('--model <model>', 'Override Gemini model ID for this run')
+    .option('--no-history', 'Disable saving non-sensitive prompts to local history');
 }
 
 export function registerAgentCommands(program: Command): void {

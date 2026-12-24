@@ -8,6 +8,7 @@ import {
   type AgentActionDef,
   type RiskTier,
 } from './action_registry.ts';
+import type { SessionMemory } from './agent_session.ts';
 import {
   callAiChat,
   type AiChatMessage,
@@ -107,7 +108,7 @@ export function buildStage1SystemPrompt(): string {
     'MirrorGram Stage-1 Router. Pick<=3 domains or handoff. JSON only, no fences.',
     'Schema:{"domains":["..."],"handoff":"topic|null","direct_reply":"text|null"}',
     `Handoff topics(empty domains):${handoffKeys.join(',')}`,
-    'Rules: login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff. Unrelated=>empty domains+short direct_reply.',
+    'Rules: login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff. Recall/meta about session=>empty domains+direct_reply from [SESSION CONTEXT]. Unrelated=>empty domains+short direct_reply.',
     'Domains:',
     ...domainLines,
   ].join('\n');
@@ -240,16 +241,29 @@ export interface LocalReadOnlyOneLinerMatch {
 }
 
 const LOCAL_GREETING_HELP_RE =
-  /^(?:hi+|hello+|hey+|yo+|good\s+(?:morning|afternoon|evening)|thanks?|thank\s+you|thx|ok(?:ay)?|bye+|exit|quit|help|what\s+can\s+you\s+do|examples?)[!.?\s]*$/i;
+  /^(?:hi+|hello+|hey+|yo+|good\s+(?:morning|afternoon|evening)|thanks?|thank\s+you|thx|ok(?:ay)?|bye+|exit|quit|help|examples?|features?|capabilities?|what\s+(?:things\s+)?(?:can\s+you|you\s+can)\s+do(?:\s+for\s+me)?|what\s+do\s+you\s+do(?:\s+for\s+me)?|what\s+are\s+your\s+(?:features|capabilities)|how\s+can\s+you\s+help(?:\s+me)?)[!.?\s]*$/i;
+
+const LOCAL_CAPABILITIES_RE =
+  /^(?:features?|capabilities?|what\s+(?:things\s+)?(?:can\s+you|you\s+can)\s+do(?:\s+for\s+me)?|what\s+do\s+you\s+do(?:\s+for\s+me)?|what\s+are\s+your\s+(?:features|capabilities)|how\s+can\s+you\s+help(?:\s+me)?)[!.?\s]*$/i;
 
 /**
- * Zero-token local fast-path for greetings, small talk, and help prompts.
+ * Zero-token local fast-path for greetings, small talk, help, and capability questions.
  */
 export function detectLocalGreetingOrHelp(userRequest: string): string | null {
   const text = String(userRequest || '').trim();
-  if (!text || text.length > 48) return null;
+  if (!text || text.length > 64) return null;
   if (!LOCAL_GREETING_HELP_RE.test(text)) return null;
 
+  if (LOCAL_CAPABILITIES_RE.test(text)) {
+    return [
+      'Here’s what I can do for you in MirrorGram:',
+      '  • Channels & inbox: list channels, check unread chats, inspect permissions',
+      '  • Downloads: grab video ranges/media into any folder with resume support',
+      '  • Backups & catalogs: run channel backups, build PDF catalogs, export chats',
+      '  • Maintenance & AI: check logs/DB health, transcribe audio, summarize digests',
+      'Type /clear anytime to reset session memory.',
+    ].join('\n');
+  }
   if (/^(?:thanks?|thank\s+you|thx)[!.?\s]*$/i.test(text)) {
     return 'You’re welcome! Try asking:\n  • "list channels"\n  • "download videos from #10 to #30 into ./videos"\n  • "check unread"';
   }
@@ -301,6 +315,7 @@ export function detectLocalReadOnlyOneLiner(
 export async function runStage1DomainRouter(options: {
   userRequest: string;
   config: ResolvedAiConfig;
+  sessionMemory?: SessionMemory;
   callAi?: (messages: AiChatMessage[], config: ResolvedAiConfig) => Promise<AiChatResponse>;
   onFailover?: (event: AiFailoverEvent) => void;
   onAiResponse?: (resp: AiChatResponse) => void;
@@ -318,9 +333,14 @@ export async function runStage1DomainRouter(options: {
         onFailover: options.onFailover,
       }));
 
+  const safeRequest = redactText(String(options.userRequest || '').trim());
+  const userContent = options.sessionMemory
+    ? options.sessionMemory.buildUserPromptWithContext(safeRequest)
+    : safeRequest;
+
   const messages: AiChatMessage[] = [
     { role: 'system', content: buildStage1SystemPrompt() },
-    { role: 'user', content: redactText(String(options.userRequest || '').trim()) },
+    { role: 'user', content: userContent },
   ];
 
   let lastErr = '';

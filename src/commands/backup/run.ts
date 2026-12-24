@@ -31,7 +31,13 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
-import { createItemProgress, withSpinner } from '../../core/progress.ts';
+import {
+  createByteProgress,
+  createItemProgress,
+  printScorecard,
+  withSpinner,
+  type ByteProgressHandle,
+} from '../../core/progress.ts';
 import {
   parseChannelInput,
   resolveChannelTarget,
@@ -331,8 +337,11 @@ export function registerBackupRunCommand(backupCmd: Command): void {
       };
       process.on('SIGINT', onSigInt);
 
+      const backupStartedAt = Date.now();
       let lastLogCount = jobManager.getState().logs.length;
       let backupBar: ReturnType<typeof createItemProgress> | null = null;
+      let relayByteBar: ByteProgressHandle | null = null;
+      let relayByteKey: string | null = null;
       let lastFloodUntil = 0;
       let floodTimer: ReturnType<typeof setInterval> | null = null;
       const clearFloodTimer = () => {
@@ -341,16 +350,25 @@ export function registerBackupRunCommand(backupCmd: Command): void {
           floodTimer = null;
         }
       };
+      const SPOTLIGHT_RELAY_THRESHOLD_BYTES = 5 * 1024 * 1024;
+      const clearRelayByteBar = () => {
+        if (relayByteBar) {
+          relayByteBar.clear();
+          relayByteBar = null;
+          relayByteKey = null;
+        }
+      };
 
       const unsub = jobManager.subscribe((state) => {
         if (!globalOpts.json && state.status === 'running') {
-          if (state.overall_total && state.overall_total > 0 && !backupBar) {
-            backupBar = createItemProgress('Backup', state.overall_total, {
-              json: globalOpts.json,
-              color: globalOpts.color,
-            });
-          }
           if (state.flood_wait_until && state.flood_wait_until > Date.now()) {
+            clearRelayByteBar();
+            if (state.overall_total && state.overall_total > 0 && !backupBar) {
+              backupBar = createItemProgress('Backup', state.overall_total, {
+                json: globalOpts.json,
+                color: globalOpts.color,
+              });
+            }
             if (state.flood_wait_until !== lastFloodUntil) {
               lastFloodUntil = state.flood_wait_until;
               clearFloodTimer();
@@ -372,19 +390,60 @@ export function registerBackupRunCommand(backupCmd: Command): void {
           } else {
             clearFloodTimer();
             lastFloodUntil = 0;
-            if (backupBar) {
-              const detail =
-                state.download_progress && state.download_progress.bytes_total > 0
-                  ? `dl ${Math.round((state.download_progress.bytes_done * 100) / state.download_progress.bytes_total)}%`
-                  : state.upload_progress && state.upload_progress.bytes_total > 0
-                    ? `ul ${Math.round((state.upload_progress.bytes_done * 100) / state.upload_progress.bytes_total)}%`
-                    : state.phase;
-              backupBar.set(state.overall_done, detail);
+            const activeTransfer =
+              state.download_progress &&
+              state.download_progress.bytes_total >= SPOTLIGHT_RELAY_THRESHOLD_BYTES
+                ? { kind: 'dl' as const, data: state.download_progress }
+                : state.upload_progress &&
+                    state.upload_progress.bytes_total >= SPOTLIGHT_RELAY_THRESHOLD_BYTES
+                  ? { kind: 'ul' as const, data: state.upload_progress }
+                  : null;
+
+            if (activeTransfer) {
+              const key = `${activeTransfer.kind}:${activeTransfer.data.label}:${activeTransfer.data.file_name}`;
+              if (relayByteKey !== key) {
+                clearRelayByteBar();
+                backupBar?.clear();
+                relayByteKey = key;
+                const actionTag = activeTransfer.kind === 'dl' ? 'DL' : 'UL';
+                relayByteBar = createByteProgress(
+                  `${actionTag} ${activeTransfer.data.file_name || activeTransfer.data.label}`,
+                  activeTransfer.data.bytes_total,
+                  {
+                    json: globalOpts.json,
+                    color: globalOpts.color,
+                    spotlight: true,
+                  }
+                );
+              }
+              relayByteBar?.update(activeTransfer.data.bytes_done);
+            } else {
+              if (relayByteBar) {
+                relayByteBar.finish();
+                relayByteBar = null;
+                relayByteKey = null;
+              }
+              if (state.overall_total && state.overall_total > 0 && !backupBar) {
+                backupBar = createItemProgress('Backup', state.overall_total, {
+                  json: globalOpts.json,
+                  color: globalOpts.color,
+                });
+              }
+              if (backupBar) {
+                const detail =
+                  state.download_progress && state.download_progress.bytes_total > 0
+                    ? `dl ${Math.round((state.download_progress.bytes_done * 100) / state.download_progress.bytes_total)}%`
+                    : state.upload_progress && state.upload_progress.bytes_total > 0
+                      ? `ul ${Math.round((state.upload_progress.bytes_done * 100) / state.upload_progress.bytes_total)}%`
+                      : state.phase;
+                backupBar.set(state.overall_done, detail);
+              }
             }
           }
         }
         if (state.logs.length > lastLogCount) {
           for (const entry of state.logs.slice(lastLogCount)) {
+            if (relayByteBar) clearRelayByteBar();
             writeLog(globalOpts, entry.level, entry.message);
           }
           lastLogCount = state.logs.length;
@@ -448,11 +507,18 @@ export function registerBackupRunCommand(backupCmd: Command): void {
         if (globalOpts.json) {
           emitJson(payload);
         } else {
-          writeLog(
-            globalOpts,
-            finalState.status === 'paused_uncertain' ? 'warn' : 'success',
-            summary
-          );
+          printScorecard({
+            title: 'Backup',
+            saved: finalState.forwarded_count + finalState.relayed_count,
+            skipped: finalState.skipped_count,
+            failed: finalState.status === 'paused_uncertain' || finalState.status === 'failed' ? 1 : 0,
+            elapsedMs: Date.now() - backupStartedAt,
+            json: globalOpts.json,
+            color: globalOpts.color,
+          });
+          if (finalState.status === 'paused_uncertain') {
+            writeLog(globalOpts, 'warn', summary);
+          }
         }
 
         if (finalState.status === 'paused_uncertain') {
@@ -468,6 +534,7 @@ export function registerBackupRunCommand(backupCmd: Command): void {
         throw err;
       } finally {
         clearFloodTimer();
+        clearRelayByteBar();
         (backupBar as ReturnType<typeof createItemProgress> | null)?.clear();
         unsub();
         process.off('SIGINT', onSigInt);

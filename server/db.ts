@@ -21,10 +21,12 @@ import type {
 import {
   DB_BACKUP_DIR,
   DB_PATH,
+  DOWNLOADS_DIR,
   appendDiagnosticLog,
   ensureWorkspaceDirs,
   maskPhone,
   normalizePhoneNumber,
+  redactText,
   registerActiveSecretForRedaction,
   restrictPathMode,
 } from './paths.ts';
@@ -648,6 +650,11 @@ class TeleManagerDatabase {
         thought_tokens INTEGER NOT NULL DEFAULT 0,
         local_saved_requests INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (date_key, model_id)
+      );
+      CREATE TABLE IF NOT EXISTS assistant_prompt_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        prompt TEXT NOT NULL,
+        created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_transfer_lookup ON transfer_history (source_id, dest_id, status);
       CREATE INDEX IF NOT EXISTS idx_transfer_method ON transfer_history (source_id, dest_id, method);
@@ -3184,6 +3191,156 @@ class TeleManagerDatabase {
       total_tokens: prompt_tokens + output_tokens + thought_tokens,
       by_model: rows,
     };
+  }
+
+  /**
+   * Stores a single non-sensitive, secret-redacted user prompt in `assistant_prompt_history`
+   * (max 30 rows). Never stores AI replies, OTP/login codes, empty strings, or `/clear`/`/exit`.
+   */
+  public addPromptHistory(rawPrompt: string): boolean {
+    this.ensureOpen();
+    const trimmed = String(rawPrompt || '').replace(/\r\n?/g, '\n').trim();
+    if (!trimmed) return false;
+    const lower = trimmed.toLowerCase();
+    if (lower === '/clear' || lower === '/exit' || lower === '/quit' || lower === '/clear-history') {
+      return false;
+    }
+    // Skip OTP / login-code / verification-code lines entirely
+    if (
+      /\b(?:otp|login\s*code|verification\s*code|2fa\s*(?:code|pass(?:word)?))\b/i.test(trimmed) ||
+      (/\b(?:code|verify|signin|sign\s*in|login)\b/i.test(trimmed) && /\b\d{5,6}\b/.test(trimmed))
+    ) {
+      return false;
+    }
+
+    const sanitized = redactText(trimmed).slice(0, 600).trim();
+    if (!sanitized) return false;
+
+    const latest = this.db
+      .prepare('SELECT prompt FROM assistant_prompt_history ORDER BY id DESC LIMIT 1')
+      .get() as { prompt: string } | undefined;
+    if (latest && latest.prompt === sanitized) {
+      return false;
+    }
+
+    this.db
+      .prepare('INSERT INTO assistant_prompt_history (prompt, created_at) VALUES (?, ?)')
+      .run(sanitized, new Date().toISOString());
+    this.db
+      .prepare(
+        `DELETE FROM assistant_prompt_history
+         WHERE id NOT IN (SELECT id FROM assistant_prompt_history ORDER BY id DESC LIMIT 30)`
+      )
+      .run();
+    this.flush();
+    return true;
+  }
+
+  /**
+   * Returns saved non-sensitive user prompts oldest-to-newest for Up/Down recall.
+   */
+  public listPromptHistory(limit = 30): string[] {
+    this.ensureOpen();
+    const maxRows = Math.max(1, Math.min(100, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT prompt FROM (
+           SELECT id, prompt FROM assistant_prompt_history ORDER BY id DESC LIMIT ?
+         ) ORDER BY id ASC`
+      )
+      .all(maxRows) as Array<{ prompt: string }>;
+    return rows.map((r) => String(r.prompt || '')).filter(Boolean);
+  }
+
+  public clearPromptHistory(): number {
+    this.ensureOpen();
+    const res = this.db.prepare('DELETE FROM assistant_prompt_history').run();
+    this.flush();
+    return Number(res.changes || 0);
+  }
+
+  /**
+   * Fast, local-only check for an interrupted download or backup job (zero network calls).
+   */
+  public getResumableJobHint(): {
+    label: string;
+    done: number;
+    total: number;
+    channel?: string;
+    command?: string;
+  } | null {
+    this.ensureOpen();
+    try {
+      const dlRow = this.db
+        .prepare(
+          `SELECT d.channel_id,
+                  COALESCE(c.title, d.channel_id) AS title,
+                  SUM(CASE WHEN d.status IN ('completed', 'done') THEN 1 ELSE 0 END) AS done_cnt,
+                  COUNT(*) AS total_cnt
+           FROM downloads d
+           LEFT JOIN channels c ON c.channel_id = d.channel_id
+           GROUP BY d.channel_id
+           HAVING SUM(CASE WHEN d.status NOT IN ('completed', 'done') THEN 1 ELSE 0 END) > 0
+           ORDER BY MAX(COALESCE(d.updated_at, d.created_at, '')) DESC
+           LIMIT 1`
+        )
+        .get() as
+        | { channel_id: string; title: string; done_cnt: number; total_cnt: number }
+        | undefined;
+      if (dlRow && Number(dlRow.total_cnt || 0) > 0) {
+        const done = Number(dlRow.done_cnt || 0);
+        const total = Number(dlRow.total_cnt || 0);
+        const title = String(dlRow.title || dlRow.channel_id).slice(0, 48);
+        return {
+          label: `${title} (${done}/${total})`,
+          done,
+          total,
+          channel: String(dlRow.channel_id),
+          command: 'mirrorgram download run',
+        };
+      }
+    } catch {
+      // Fallback below if schema columns differ on legacy DBs
+    }
+
+    // Bounded local scan for incomplete .part files inside DOWNLOADS_DIR (depth <= 2)
+    try {
+      if (fs.existsSync(DOWNLOADS_DIR)) {
+        let partCount = 0;
+        const queue: Array<{ dir: string; depth: number }> = [{ dir: DOWNLOADS_DIR, depth: 0 }];
+        let scanned = 0;
+        while (queue.length > 0 && scanned < 200) {
+          const cur = queue.shift()!;
+          let entries: fs.Dirent[] = [];
+          try {
+            entries = fs.readdirSync(cur.dir, { withFileTypes: true });
+          } catch {
+            continue;
+          }
+          for (const ent of entries) {
+            scanned++;
+            if (scanned > 200) break;
+            if (ent.isFile() && ent.name.endsWith('.part')) {
+              partCount++;
+            } else if (ent.isDirectory() && cur.depth < 2) {
+              queue.push({ dir: path.join(cur.dir, ent.name), depth: cur.depth + 1 });
+            }
+          }
+        }
+        if (partCount > 0) {
+          return {
+            label: `${partCount} partial .part file${partCount === 1 ? '' : 's'} in Downloads`,
+            done: 0,
+            total: partCount,
+            command: 'mirrorgram download run',
+          };
+        }
+      }
+    } catch {
+      // Ignore filesystem errors
+    }
+
+    return null;
   }
 
   public upsertAiTranscript(record: AiTranscriptDTO): void {
