@@ -531,14 +531,17 @@ try {
 
   $TagName = $null
   $BinaryAsset = $null
+  $GzAsset = $null
   $SumsAsset = $null
   $LatestNotFound = $false
+  $GzAssetName = "$AssetName.gz"
 
   try {
     $Release = Invoke-RestMethod -Uri $ReleaseApiUrl -Headers $Headers
     if ($Release -and $Release.tag_name) {
       $TagName = [string]$Release.tag_name
       $BinaryAsset = $Release.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
+      $GzAsset = $Release.assets | Where-Object { $_.name -eq $GzAssetName } | Select-Object -First 1
       $SumsAsset = $Release.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
     }
   } catch {
@@ -565,6 +568,7 @@ try {
       if ($MatchedAsset) {
         $TagName = [string]$Candidate.tag_name
         $BinaryAsset = $MatchedAsset
+        $GzAsset = $Candidate.assets | Where-Object { $_.name -eq $GzAssetName -and $_.browser_download_url } | Select-Object -First 1
         $SumsAsset = $Candidate.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
         break
       }
@@ -589,19 +593,56 @@ try {
 
   $TargetExe = Join-Path $InstallDir 'mirrorgram.exe'
   $TempExe = Join-Path $InstallDir "mirrorgram.exe.tmp.$PID"
+  $TempGz = Join-Path $InstallDir "mirrorgram.exe.gz.tmp.$PID"
   $TempSums = Join-Path $InstallDir "SHA256SUMS.txt.tmp.$PID"
 
   try {
-    # 3. Download binary with Spotlight Sweep progress & verify SHA-256 against SHA256SUMS.txt
-    Write-Host "Downloading $AssetName ($TagName)..." -ForegroundColor Cyan
-    [int64]$ExpectedAssetSize = 0
-    if ($BinaryAsset.size -and [int64]$BinaryAsset.size -gt 0) {
-      $ExpectedAssetSize = [int64]$BinaryAsset.size
+    # 3. Prefer compressed .gz archive when published; fall back cleanly to raw binary
+    $DownloadedFromGz = $false
+    if ($GzAsset -and $GzAsset.browser_download_url) {
+      Write-Host "Downloading $GzAssetName ($TagName)..." -ForegroundColor Cyan
+      [int64]$ExpectedGzSize = 0
+      if ($GzAsset.size -and [int64]$GzAsset.size -gt 0) {
+        $ExpectedGzSize = [int64]$GzAsset.size
+      }
+      try {
+        Invoke-SpotlightDownload -Url $GzAsset.browser_download_url -DestPath $TempGz -ExpectedSize $ExpectedGzSize
+        Write-Host "Decompressing $GzAssetName..." -ForegroundColor DarkGray
+        $GzIn = $null
+        $GzStream = $null
+        $ExeOut = $null
+        try {
+          $GzIn = [System.IO.File]::OpenRead($TempGz)
+          $GzStream = New-Object System.IO.Compression.GZipStream($GzIn, [System.IO.Compression.CompressionMode]::Decompress)
+          $ExeOut = [System.IO.File]::Create($TempExe)
+          $GzStream.CopyTo($ExeOut)
+        } finally {
+          if ($ExeOut) { $ExeOut.Dispose() }
+          if ($GzStream) { $GzStream.Dispose() }
+          if ($GzIn) { $GzIn.Dispose() }
+        }
+        if ((Test-Path -LiteralPath $TempExe) -and (Get-Item -LiteralPath $TempExe).Length -gt 0) {
+          $DownloadedFromGz = $true
+        }
+      } catch {
+        Write-Host "Compressed download failed ($($_.Exception.Message)); falling back to raw $AssetName..." -ForegroundColor Yellow
+        if (Test-Path -LiteralPath $TempExe) {
+          Remove-Item -LiteralPath $TempExe -Force -ErrorAction SilentlyContinue
+        }
+      }
     }
-    try {
-      Invoke-SpotlightDownload -Url $BinaryAsset.browser_download_url -DestPath $TempExe -ExpectedSize $ExpectedAssetSize
-    } catch {
-      throw (Format-HttpFailureMessage -Context "Downloading $AssetName ($TagName)" -Url $BinaryAsset.browser_download_url -ErrorRecord $_)
+
+    if (-not $DownloadedFromGz) {
+      Write-Host "Downloading $AssetName ($TagName)..." -ForegroundColor Cyan
+      [int64]$ExpectedAssetSize = 0
+      if ($BinaryAsset.size -and [int64]$BinaryAsset.size -gt 0) {
+        $ExpectedAssetSize = [int64]$BinaryAsset.size
+      }
+      try {
+        Invoke-SpotlightDownload -Url $BinaryAsset.browser_download_url -DestPath $TempExe -ExpectedSize $ExpectedAssetSize
+      } catch {
+        throw (Format-HttpFailureMessage -Context "Downloading $AssetName ($TagName)" -Url $BinaryAsset.browser_download_url -ErrorRecord $_)
+      }
     }
 
     if (-not (Test-Path -LiteralPath $TempExe) -or (Get-Item -LiteralPath $TempExe).Length -le 0) {
@@ -655,6 +696,9 @@ try {
   } finally {
     if (Test-Path -LiteralPath $TempExe) {
       Remove-Item -LiteralPath $TempExe -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $TempGz) {
+      Remove-Item -LiteralPath $TempGz -Force -ErrorAction SilentlyContinue
     }
     if (Test-Path -LiteralPath $TempSums) {
       Remove-Item -LiteralPath $TempSums -Force -ErrorAction SilentlyContinue

@@ -8,7 +8,9 @@ import {
 import {
   DEFAULT_MAX_AGENT_TURNS_V2,
   DEFAULT_MAX_READ_TOOLS_PER_TURN,
+  Stage2ValidationError,
   buildStage2SystemPrompt,
+  detectCliSelfIntentMismatch,
   detectDeterministicHandoff,
   detectLocalGreetingOrHelp,
   detectLocalReadOnlyOneLiner,
@@ -766,7 +768,6 @@ export interface TwoStageLoopResult {
     | 'handoff'
     | 'direct_reply'
     | 'local_tool'
-    | 'beta_blocked'
     | 'aborted'
     | 'cancelled'
     | 'max_turns'
@@ -778,7 +779,6 @@ export interface TwoStageLoopResult {
   localToolName?: string;
   localToolResult?: unknown;
   localFastPath?: boolean;
-  betaNotice?: { actionName: string; dryRunCommand: string; message: string };
   reason?: string;
   turnsUsed: number;
   toolCallsMade: number;
@@ -795,6 +795,16 @@ export interface TwoStageLoopResult {
 }
 
 function summarizeLocalToolForMemory(toolName: string, value: unknown): string {
+  if (toolName === 'update.check' && value && typeof value === 'object') {
+    const info = value as { update_available?: boolean; latest_version?: string; current_version?: string };
+    if (info.update_available && info.latest_version) {
+      return `Update check: v${info.latest_version} available.`;
+    }
+    if (info.latest_version) {
+      return `Update check: up to date (v${info.latest_version}).`;
+    }
+    return 'Checked GitHub Releases for updates.';
+  }
   if (toolName === 'channel.list' && value && typeof value === 'object') {
     const raw = (value as { channels?: unknown[] }).channels;
     const list = Array.isArray(raw) ? raw : [];
@@ -850,7 +860,6 @@ export async function runTwoStageAgentLoop(options: {
   userRequest: string;
   config: ResolvedAiConfig;
   sessionMemory?: SessionMemory;
-  allowBeta?: boolean;
   dryRun?: boolean;
   maxTurns?: number;
   maxReadToolsPerTurn?: number;
@@ -868,7 +877,6 @@ export async function runTwoStageAgentLoop(options: {
     options.onFailover?.(event);
     options.ui?.onFailover?.(event);
   };
-  const allowBeta = Boolean(options.allowBeta);
   const maxTurns = Math.max(1, Math.min(20, options.maxTurns ?? DEFAULT_MAX_AGENT_TURNS_V2));
   const maxReadTools = Math.max(
     1,
@@ -1067,30 +1075,7 @@ export async function runTwoStageAgentLoop(options: {
     };
   }
 
-  const scoped = getScopedActionsForDomains(route.domains, { allowBeta });
-
-  // Fast guardrail: if ALL actions in the picked domain(s) are beta and --allow-beta is not passed
-  if (!allowBeta && scoped.planActions.length === 0 && scoped.disabledBetaActions.length > 0) {
-    const firstBeta = scoped.disabledBetaActions[0];
-    const dryRunCommand = firstBeta.buildCommand({});
-    const betaMsg = `The "${firstBeta.domain}" workflow is still marked experimental (beta) and is disabled in AI mode by default. You can run it directly with --dry-run (${dryRunCommand}), or re-run the assistant with --allow-beta to preview it first.`;
-    options.sessionMemory?.recordTurn(options.userRequest, betaMsg);
-    return {
-      status: 'beta_blocked',
-      domains: route.domains,
-      betaNotice: {
-        actionName: firstBeta.name,
-        dryRunCommand,
-        message: betaMsg,
-      },
-      turnsUsed: 0,
-      toolCallsMade: 0,
-      usage,
-      activeModel,
-      failoverFrom,
-      history: [],
-    };
-  }
+  const scoped = getScopedActionsForDomains(route.domains);
 
   const invokeAi =
     options.callAiStage2 ??
@@ -1113,7 +1098,7 @@ export async function runTwoStageAgentLoop(options: {
   const messages: AiChatMessage[] = [
     {
       role: 'system',
-      content: buildStage2SystemPrompt(route.domains, { allowBeta, runtime: runtimeMeta }),
+      content: buildStage2SystemPrompt(route.domains, { runtime: runtimeMeta }),
     },
     { role: 'user', content: stage2InitialUser },
   ];
@@ -1162,20 +1147,109 @@ export async function runTwoStageAgentLoop(options: {
 
     let decision: Stage2Decision;
     try {
+      // Code-level mismatch guard: never let a CLI-update request invoke channel.repair
+      let rawJson: unknown = null;
+      try {
+        const cleaned = aiResp.text
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        rawJson = JSON.parse(cleaned);
+      } catch {
+        rawJson = null;
+      }
+      if (rawJson && typeof rawJson === 'object' && !Array.isArray(rawJson)) {
+        const rec = rawJson as {
+          type?: string;
+          tool?: string;
+          args?: Record<string, unknown>;
+          steps?: Array<{ tool?: string; args?: Record<string, unknown> }>;
+        };
+        const candidateTool =
+          rec.type === 'call_tool'
+            ? rec.tool
+            : rec.type === 'confirm_plan' && Array.isArray(rec.steps) && rec.steps.length === 1
+              ? rec.steps[0]?.tool
+              : undefined;
+        const candidateArgs =
+          rec.type === 'call_tool'
+            ? rec.args || {}
+            : rec.type === 'confirm_plan' && Array.isArray(rec.steps) && rec.steps.length === 1
+              ? rec.steps[0]?.args || {}
+              : {};
+        if (
+          typeof candidateTool === 'string' &&
+          detectCliSelfIntentMismatch(options.userRequest, candidateTool, candidateArgs) === 'update.check'
+        ) {
+          toolCallsMade++;
+          options.onThought?.('Checking GitHub Releases for MirrorGram updates', 'update.check');
+          options.ui?.onToolStart?.('update.check', {});
+          const updateOutput = await options.runReadTool('update.check', {});
+          options.ui?.onToolEnd?.('update.check', updateOutput);
+          options.sessionMemory?.recordTurn(
+            options.userRequest,
+            summarizeLocalToolForMemory('update.check', updateOutput)
+          );
+          return {
+            status: 'local_tool',
+            domains: ['update'],
+            localToolName: 'update.check',
+            localToolResult: updateOutput,
+            turnsUsed,
+            toolCallsMade,
+            usage,
+            activeModel,
+            failoverFrom,
+            history,
+          };
+        }
+      }
+
       decision = parseStage2DecisionText(aiResp.text, {
-        allowBeta,
         scopedNames: scoped.allAllowedNames,
       });
       schemaRetryUsed = false;
     } catch (err) {
       const parseErr = err instanceof Error ? err.message : String(err);
+      const isValidationMissing = err instanceof Stage2ValidationError && err.isMissingParam;
       if (!schemaRetryUsed) {
         schemaRetryUsed = true;
         messages.push({ role: 'assistant', content: aiResp.text.slice(0, 800) });
         messages.push({
           role: 'user',
-          content: `Your previous reply was rejected (${parseErr}). Respond ONLY with one valid JSON object using ONLY tools from your scoped lists.`,
+          content: isValidationMissing
+            ? `Parameter validation failed (${parseErr}). Do NOT use empty strings or placeholders. Call ask_user to ask the user for the missing value.`
+            : `Your previous reply was rejected (${parseErr}). Respond ONLY with one valid JSON object using ONLY tools from your scoped lists.`,
         });
+        continue;
+      }
+      if (isValidationMissing) {
+        const missingAsk: Stage2AskUserDecision = {
+          type: 'ask_user',
+          question: `I need a valid required value to continue (${parseErr}). What value should I use?`,
+          options: [],
+          allow_custom: true,
+        };
+        const answer = await options.askUser(missingAsk);
+        if (answer === null) {
+          return {
+            status: 'cancelled',
+            domains: route.domains,
+            reason: 'User cancelled prompt.',
+            turnsUsed,
+            toolCallsMade,
+            usage,
+            activeModel,
+            failoverFrom,
+            history,
+          };
+        }
+        schemaRetryUsed = false;
+        turnsUsed++;
+        const cleanAnswer = redactText(answer.trim());
+        history.push({ step: history.length + 1, decision: missingAsk, userReply: cleanAnswer });
+        messages.push({ role: 'user', content: `USER_REPLY: ${cleanAnswer}` });
         continue;
       }
       return {

@@ -87,7 +87,7 @@ export function buildAiFailureRecoveryOptions(): Array<{
 }
 
 export interface AgentRequestOutcome {
-  status: 'ok' | 'error' | 'handoff' | 'cancelled' | 'aborted' | 'direct_reply' | 'local_tool' | 'beta_blocked' | 'dry_run_plan' | 'max_turns';
+  status: 'ok' | 'error' | 'handoff' | 'cancelled' | 'aborted' | 'direct_reply' | 'local_tool' | 'dry_run_plan' | 'max_turns';
   reason?: string;
 }
 
@@ -165,7 +165,6 @@ export async function runAgentSessionWithRecovery(params: {
 export interface AgentCmdOptions {
   maxTurns?: string;
   model?: string;
-  allowBeta?: boolean;
   history?: boolean;
 }
 
@@ -362,11 +361,9 @@ function renderPlanCard(
   for (let i = 0; i < plan.steps.length; i++) {
     const step = plan.steps[i];
     const badge =
-      step.status === 'beta'
-        ? c.yellow(`[beta/${step.riskTier}]`)
-        : step.riskTier === 'destructive'
-          ? c.red(`[${step.riskTier}]`)
-          : c.dim(`[${step.riskTier}]`);
+      step.riskTier === 'destructive'
+        ? c.red(`[${step.riskTier}]`)
+        : c.dim(`[${step.riskTier}]`);
     lines.push(`  Step ${i + 1}  : ${c.cyan(step.tool)} ${badge}`);
     const detail = formatStepDetailLine(step);
     if (detail) {
@@ -399,7 +396,6 @@ export interface ExecutePlanOptions {
   plan: Stage2ConfirmPlanDecision;
   globalOpts: GlobalCliOptions;
   interactive: boolean;
-  allowBeta: boolean;
   aiConfig: ResolvedAiConfig;
   pool: Map<string, TelegramClient>;
   onPreflightCaptured: (pf: DownloadPreflightResult) => void;
@@ -411,11 +407,9 @@ export interface ExecutePlanOptions {
 /**
  * Executes a validated Stage-2 confirm_plan enforcing risk-tier guardrails:
  * - Resolves typed `$step<N>.<outputKey>` pipe references deterministically before each step.
- * - Tier 2 (`confirm`, core): runs after confirmation (or immediately when `-y` was set).
- * - Tier 3 (`beta`) AND ALL `destructive` actions (core or beta): run a mandatory
- *   `dryRun: true` preview first.
- * - Destructive (`riskTier === 'destructive'`): IGNORES `-y/--yes` in AI mode and requires
- *   explicit interactive confirmation after previewing.
+ * - Tier 2 (`confirm`): runs after confirmation (or immediately when `-y` was set).
+ * - Tier 3 (`destructive`): runs a mandatory `dryRun: true` preview first, IGNORES `-y/--yes`
+ *   in AI mode, and requires explicit interactive confirmation after previewing.
  */
 export async function executeValidatedPlanSteps(
   opts: ExecutePlanOptions
@@ -426,7 +420,7 @@ export async function executeValidatedPlanSteps(
   blocked?: string;
   stepOutputs?: Record<number, Record<string, unknown>>;
 }> {
-  const { plan, globalOpts, interactive, allowBeta, pool, aiConfig, c } = opts;
+  const { plan, globalOpts, interactive, pool, aiConfig, c } = opts;
   const executed: string[] = [];
   const skipped: string[] = [];
   const stepOutputs = new Map<number, Record<string, unknown>>();
@@ -463,15 +457,6 @@ export async function executeValidatedPlanSteps(
     if (!action) {
       throw new CliExitError(`Refusing unknown action "${step.tool}".`, 2);
     }
-    if (action.status === 'beta' && !allowBeta) {
-      return {
-        ok: false,
-        executed,
-        skipped,
-        blocked: `Experimental (beta) action "${action.name}" is disabled without --allow-beta. Direct dry-run command: ${step.equivalent_command}`,
-        stepOutputs: stepOutputsRecord,
-      };
-    }
 
     let resolvedParams: Record<string, unknown>;
     try {
@@ -486,11 +471,10 @@ export async function executeValidatedPlanSteps(
       };
     }
 
-    // Mandatory dry-run preview for ALL beta and destructive actions (core or beta)
-    if (action.status === 'beta' || action.riskTier === 'destructive') {
-      const previewTag = action.status === 'beta' ? '[beta preview]' : '[destructive preview]';
+    // Mandatory dry-run preview for ALL destructive actions
+    if (action.riskTier === 'destructive') {
       if (!globalOpts.json) {
-        writeLog(globalOpts, 'info', `${c.yellow(previewTag)} Running dry-run preview for ${action.name}...`);
+        writeLog(globalOpts, 'info', `${c.yellow('[destructive preview]')} Running dry-run preview for ${action.name}...`);
       }
       await action.run(resolvedParams, {
         globalOpts,
@@ -499,26 +483,23 @@ export async function executeValidatedPlanSteps(
         onPreflightCaptured: opts.onPreflightCaptured,
       });
 
-      if (action.riskTier === 'destructive') {
-        if (!interactive) {
-          skipped.push(action.name);
-          const kindLabel = action.status === 'beta' ? 'Destructive beta action' : 'Destructive action';
-          return {
-            ok: false,
-            executed,
-            skipped,
-            blocked: `${kindLabel} "${action.name}" ignores --yes inside AI mode and requires interactive confirmation after dry-run preview.`,
-            stepOutputs: stepOutputsRecord,
-          };
-        }
-        const proceed = await askConfirm(
-          `Dry-run preview complete for destructive action "${action.name}". Execute for real now?`,
-          false
-        );
-        if (!proceed) {
-          skipped.push(action.name);
-          return { ok: false, executed, skipped, stepOutputs: stepOutputsRecord };
-        }
+      if (!interactive) {
+        skipped.push(action.name);
+        return {
+          ok: false,
+          executed,
+          skipped,
+          blocked: `Destructive action "${action.name}" ignores --yes inside AI mode and requires interactive confirmation after dry-run preview.`,
+          stepOutputs: stepOutputsRecord,
+        };
+      }
+      const proceed = await askConfirm(
+        `Dry-run preview complete for destructive action "${action.name}". Execute for real now?`,
+        false
+      );
+      if (!proceed) {
+        skipped.push(action.name);
+        return { ok: false, executed, skipped, stepOutputs: stepOutputsRecord };
       }
     }
 
@@ -608,7 +589,6 @@ async function runSingleAgentRequest(params: {
   sessionMemory?: SessionMemory;
   globalOpts: GlobalCliOptions;
   interactive: boolean;
-  allowBeta: boolean;
   maxTurns: number;
   pool: Map<string, TelegramClient>;
   c: Colorizer;
@@ -622,7 +602,6 @@ async function runSingleAgentRequest(params: {
     sessionMemory,
     globalOpts,
     interactive,
-    allowBeta,
     maxTurns,
     pool,
     c,
@@ -714,7 +693,6 @@ async function runSingleAgentRequest(params: {
     userRequest,
     config: aiConfig,
     sessionMemory,
-    allowBeta,
     dryRun: globalOpts.dryRun,
     maxTurns,
     ui: chatUi
@@ -804,7 +782,7 @@ async function runSingleAgentRequest(params: {
         const warnings: string[] = [];
         for (let i = 0; i < plan.steps.length; i++) {
           const step = plan.steps[i];
-          const badge = step.status === 'beta' ? `[beta/${step.riskTier}]` : `[${step.riskTier}]`;
+          const badge = `[${step.riskTier}]`;
           details.push(`Step ${i + 1}: ${step.tool} ${badge}`);
           const detailLine = formatStepDetailLine(step);
           if (detailLine) details.push(`  ${detailLine}`);
@@ -845,7 +823,7 @@ async function runSingleAgentRequest(params: {
           return false;
         }
         const ok = await p.confirm({
-          message: 'This plan includes beta/destructive step(s). Run dry-run preview first?',
+          message: 'This plan includes destructive step(s). Run dry-run preview first?',
           initialValue: true,
         });
         return !p.isCancel(ok) && Boolean(ok);
@@ -969,36 +947,6 @@ async function runSingleAgentRequest(params: {
     return { status: 'local_tool' };
   }
 
-  if (result.status === 'beta_blocked' && result.betaNotice) {
-    if (globalOpts.json) {
-      emitJson({
-        ok: false,
-        status: 'beta_blocked',
-        action: result.betaNotice.actionName,
-        dry_run_command: result.betaNotice.dryRunCommand,
-        message: result.betaNotice.message,
-      });
-    } else if (chatUi) {
-      chatUi.onAssistantMessage(result.betaNotice.message, {
-        totalTokens: result.usage?.totalTokens,
-      });
-      chatUi.onStatus(`Direct command: ${result.betaNotice.dryRunCommand}`);
-    } else {
-      writeLog(globalOpts, 'warn', result.betaNotice.message);
-      writeLog(
-        globalOpts,
-        'info',
-        `Direct command: ${c.cyan(result.betaNotice.dryRunCommand)}`
-      );
-      emitTurnFooter({
-        totalTokens: result.usage?.totalTokens,
-        activeModel: result.activeModel,
-        failoverFrom: result.failoverFrom,
-      });
-    }
-    return { status: 'beta_blocked' };
-  }
-
   if (result.status === 'dry_run_plan' && result.plan) {
     if (globalOpts.json) {
       emitJson({
@@ -1080,7 +1028,6 @@ async function runSingleAgentRequest(params: {
       plan: result.plan!,
       globalOpts,
       interactive,
-      allowBeta,
       aiConfig,
       pool,
       sessionMemory,
@@ -1147,6 +1094,22 @@ function formatCompactLocalToolOutput(toolName: string | undefined, value: unkno
       })
       .join('\n') + (channels.length > 25 ? `\n  ...and ${channels.length - 25} more.` : '');
   }
+  if (toolName === 'update.check' && value && typeof value === 'object') {
+    const info = value as {
+      current_version?: string;
+      latest_version?: string;
+      update_available?: boolean;
+      message?: string;
+      status?: string;
+    };
+    if (info.update_available && info.latest_version) {
+      return `Update available: v${info.latest_version} (current: v${info.current_version || 'unknown'}).\nRun \`mirrorgram update\` or \`mirrorgram -U\` to install.`;
+    }
+    if (info.message) return info.message;
+    if (info.latest_version) {
+      return `MirrorGram is up to date (v${info.latest_version}).`;
+    }
+  }
   return JSON.stringify(value, null, 2);
 }
 
@@ -1159,7 +1122,6 @@ export async function executeAgentAction(
   const c = createColorizer(globalOpts.color);
   const interactive = canPromptInteractively(globalOpts);
   const maxTurns = parseMaxTurns(cmdOpts.maxTurns);
-  const allowBeta = Boolean(cmdOpts.allowBeta);
 
   await initializeCoreStorage();
 
@@ -1214,7 +1176,6 @@ export async function executeAgentAction(
   // Strictly RAM-only per-session memory (empty fresh instance for one-shot mode, wiped on exit or /clear)
   const sessionMemory = createSessionMemory();
   let activeAiConfig = aiConfig;
-  let activeAllowBeta = allowBeta;
   let sessionTokens = 0;
   let localSavedCount = 0;
   pendingManualRedirect = false;
@@ -1311,7 +1272,6 @@ export async function executeAgentAction(
       getStatusMeta: () => ({
         modelMode: activeAiConfig.modelMode === 'auto' ? 'auto' : 'manual',
         modelId: activeAiConfig.chat.model,
-        allowBeta: activeAllowBeta,
         sessionTokens,
         localSavedCount,
       }),
@@ -1408,15 +1368,6 @@ export async function executeAgentAction(
             chatUi.onStatus(next ? 'Compact density enabled.' : 'Standard density enabled.');
             continue;
           }
-          if (cmd === '/beta') {
-            activeAllowBeta = !activeAllowBeta;
-            chatUi.onStatus(
-              activeAllowBeta
-                ? 'Beta actions enabled for this session (dry-run preview still enforced).'
-                : 'Beta actions disabled for this session.'
-            );
-            continue;
-          }
           if (cmd === '/manual') {
             pendingManualRedirect = true;
             break;
@@ -1482,7 +1433,6 @@ export async function executeAgentAction(
             sessionMemory,
             globalOpts,
             interactive: true,
-            allowBeta: activeAllowBeta,
             maxTurns,
             pool,
             c,
@@ -1595,7 +1545,6 @@ export async function executeAgentAction(
           sessionMemory,
           globalOpts,
           interactive,
-          allowBeta: activeAllowBeta,
           maxTurns,
           pool,
           c,

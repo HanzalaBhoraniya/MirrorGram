@@ -53,7 +53,6 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
   { command: '/status', description: 'Show Gemini live status, health & usage' },
   { command: '/theme', description: 'Theme: auto, dark, light, high-contrast' },
   { command: '/compact', description: 'Toggle compact layout density' },
-  { command: '/beta', description: 'Toggle beta actions for this session' },
   { command: '/clear-history', description: 'Wipe saved cross-session prompt history' },
   { command: '/manual', description: 'Open the manual command menu' },
   { command: '/help', description: 'Show shortcuts & example prompts (0 tok)' },
@@ -139,7 +138,6 @@ export interface ChatUiOptions {
 export interface ChatStatusMeta {
   modelMode: 'auto' | 'manual';
   modelId: string;
-  allowBeta: boolean;
   sessionTokens: number;
   localSavedCount: number;
 }
@@ -671,9 +669,8 @@ export function renderHeaderLines(params: {
     statusMeta.modelMode === 'auto'
       ? `Auto ${theme.gSep} ${statusMeta.modelId}`
       : `Manual ${theme.gSep} ${statusMeta.modelId}`;
-  const betaTag = statusMeta.allowBeta ? ` ${theme.gSep} Beta ON` : '';
   const cwdRaw = params.cwd || process.cwd();
-  const leftMeta = `${modeLabel}${betaTag}`;
+  const leftMeta = modeLabel;
   const sepStr = ` ${theme.gSep} `;
   let line2Plain = leftMeta;
   if (cols >= 64) {
@@ -927,7 +924,7 @@ export function buildShortcutsCardLines(columns: number, theme: ChatRenderTheme)
     'Keyboard Shortcuts & Commands',
     '  Enter           Submit prompt or execute highlighted /command',
     '  Shift+Enter     Insert newline (desktop) · Ctrl+J or \\ + Enter everywhere',
-    '  /               Commands: /clear /copy /model /auto /status /theme /compact /beta /clear-history /manual /help /exit',
+    '  /               Commands: /clear /copy /model /auto /status /theme /compact /clear-history /manual /help /exit',
     '  @               Autocomplete saved channels (0 tok, local DB)',
     '  Tab             Complete /command, @channel, folder path, or ghost suggestion',
     '  Ctrl+O          Expand or collapse long output blocks (> 15 lines)',
@@ -1507,7 +1504,6 @@ export class ChatUI implements AgentChatUiAdapter {
       (() => ({
         modelMode: 'auto',
         modelId: 'gemini',
-        allowBeta: false,
         sessionTokens: 0,
         localSavedCount: 0,
       }));

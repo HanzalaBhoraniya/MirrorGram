@@ -77,7 +77,7 @@ export interface ValidatedPlanStep {
   tool: string;
   domain: ActionDomain;
   riskTier: RiskTier;
-  status: 'core' | 'beta';
+  status: 'core';
   params: Record<string, unknown>;
   equivalent_command: string;
   warnings: string[];
@@ -150,7 +150,7 @@ export function buildStage1SystemPrompt(runtime?: AssistantRuntimeMeta): string 
     'MirrorGram Stage-1 Router. Pick<=3 domains or handoff. JSON only, no fences.',
     'Schema:{"domains":["..."],"handoff":"topic|null","direct_reply":"text|null"}',
     `Handoff topics(empty domains):${handoffKeys.join(',')}`,
-    'Rules: login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff. Informational/overview/"how does X work"/"what can you do"/"explain"/creator/model/unsupported/session-recall=>empty domains+direct_reply (NEVER force ask_user for info questions). Never claim runtime states (up to date, 0 unread, sent, downloaded) without a real tool call.',
+    'Rules: Pick a domain ONLY when a registered domain genuinely handles the request. If NO domain fits (or the task is unsupported / outside Telegram & MirrorGram), return domains: [] and explain briefly in direct_reply—NEVER force-map onto the closest-sounding unrelated domain. login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff. update/upgrade/newer version/release of mirrorgram or CLI=>update (NEVER channel or audit). Informational/overview/"how does X work"/"what can you do"/"explain"/creator/model/unsupported/session-recall=>empty domains+direct_reply (NEVER force ask_user for info questions). Never claim runtime states (up to date, 0 unread, sent, downloaded) without a real tool call. "read/check/show messages I got" / "who messaged me" / "show DMs" / "incoming messages"=>inbox (read-only inbox.unread, NEVER mark-read unless asked to clear unread badges).',
     'Domains:',
     ...domainLines,
   ];
@@ -279,9 +279,51 @@ export function detectDeterministicHandoff(
 }
 
 export interface LocalReadOnlyOneLinerMatch {
-  tool: 'channel.list' | 'inbox.unread' | 'ai.status' | 'audit.logs' | 'audit.db_verify';
+  tool: 'channel.list' | 'inbox.unread' | 'ai.status' | 'audit.logs' | 'audit.db_verify' | 'update.check';
   args: Record<string, unknown>;
   summary: string;
+}
+
+export class Stage2ValidationError extends Error {
+  readonly toolName?: string;
+  readonly isMissingParam: boolean;
+
+  constructor(message: string, options: { toolName?: string; isMissingParam?: boolean } = {}) {
+    super(message);
+    this.name = 'Stage2ValidationError';
+    this.toolName = options.toolName;
+    this.isMissingParam = Boolean(options.isMissingParam);
+  }
+}
+
+const CLI_SELF_UPDATE_INTENT_RE =
+  /\b(?:update|upgrade|newer\s+version|new\s+version|latest\s+(?:version|release)|up\s+to\s+date|check\s+(?:for\s+)?updates?|self[- ]?update)\b/i;
+
+const CLI_SELF_SUBJECT_RE = /\b(?:mirrorgram|cli|app|binary|tool|yourself|self)\b/i;
+
+/**
+ * Lightweight code-level guard preventing a request about updating/checking MirrorGram CLI itself
+ * from accidentally invoking channel.repair (or another target-requiring channel/backup tool).
+ */
+export function detectCliSelfIntentMismatch(
+  userRequest: string,
+  toolName: string,
+  args: Record<string, unknown> = {}
+): 'update.check' | null {
+  if (toolName !== 'channel.repair') return null;
+  const req = String(userRequest || '').trim();
+  if (!req) return null;
+  const looksLikeCliUpdate =
+    CLI_SELF_UPDATE_INTENT_RE.test(req) && CLI_SELF_SUBJECT_RE.test(req);
+  if (!looksLikeCliUpdate) return null;
+
+  const targetVal = typeof args.channel === 'string' ? args.channel.trim().toLowerCase() : '';
+  const hasRealChannelTarget =
+    targetVal.length > 0 &&
+    !['mirrorgram', 'cli', 'app', 'self', 'mirrorgram cli'].includes(targetVal) &&
+    !/^<[^<>]+>$/.test(targetVal);
+
+  return hasRealChannelTarget ? null : 'update.check';
 }
 
 const LOCAL_CREATOR_RE =
@@ -396,13 +438,37 @@ export function detectLocalReadOnlyOneLiner(
     .toLowerCase()
     .replace(/[!.?]+$/g, '')
     .replace(/\s+/g, ' ');
-  if (!text || text.length > 40) return null;
+  if (!text || text.length > 80) return null;
 
   if (/^(?:(?:list|show)(?:\s+my)?|my)\s+channels?$/.test(text)) {
     return { tool: 'channel.list', args: {}, summary: 'Listing saved channels' };
   }
-  if (/^(?:unread|check\s+unread|show\s+unread)$/.test(text)) {
-    return { tool: 'inbox.unread', args: {}, summary: 'Checking unread chats' };
+  if (!/\b(?:mark|clear|dismiss|reset|mute|unmute|send|delete|reply|export|backup|forward|download|search)\b/.test(text)) {
+    if (
+      /^(?:(?:can|could|would|will)\s+you\s+|please\s+)?(?:read|show|check|list|get|view|see)\s+(?:all\s+|the\s+|my\s+)?(?:new\s+|unread\s+|incoming\s+|recent\s+)?(?:(?:dms?|private\s+messages?)|(?:messages?\s+(?:i\s+(?:have\s+)?(?:got|received)\s+)?from\s+(?:the\s+)?(?:people|friends|contacts|dms?|everyone)))$/.test(
+        text
+      ) ||
+      /^(?:who\s+(?:has\s+)?(?:messaged|dmed|texted|pm'd|pmed)\s+me|any\s+(?:new\s+|unread\s+)?(?:dms?|messages?\s+from\s+(?:the\s+)?(?:people|friends|contacts)))$/.test(
+        text
+      )
+    ) {
+      return {
+        tool: 'inbox.unread',
+        args: { type: 'dm' },
+        summary: 'Checking incoming DM messages',
+      };
+    }
+    if (
+      /^(?:unread|check\s+unread|show\s+unread)$/.test(text) ||
+      /^(?:(?:can|could|would|will)\s+you\s+|please\s+)?(?:read|show|check|list|get|view|see)\s+(?:all\s+|the\s+|my\s+)?(?:unread|incoming|new)\s+(?:messages?|chats?|inbox)$/.test(
+        text
+      ) ||
+      /^(?:(?:can|could|would|will)\s+you\s+|please\s+)?(?:read|show|check|list|get|view|see)\s+(?:the\s+|my\s+)?messages?\s+i\s+(?:have\s+)?(?:got|received)$/.test(
+        text
+      )
+    ) {
+      return { tool: 'inbox.unread', args: {}, summary: 'Checking unread chats' };
+    }
   }
   if (/^(?:ai\s+status|gemini\s+status)$/.test(text)) {
     return { tool: 'ai.status', args: {}, summary: 'Checking Gemini AI status' };
@@ -412,6 +478,17 @@ export function detectLocalReadOnlyOneLiner(
   }
   if (/^(?:verify\s+db|check\s+db|db\s+verify)$/.test(text)) {
     return { tool: 'audit.db_verify', args: {}, summary: 'Verifying SQLite database' };
+  }
+  if (
+    /^(?:mirrorgram\s+-[uU]|mirrorgram\s+update(?:\s+--check)?|update\s+mirrorgram|upgrade\s+mirrorgram|update\s+cli|upgrade\s+cli|check\s+(?:for\s+)?updates?|check\s+mirrorgram\s+updates?|is\s+mirrorgram\s+up\s+to\s+date|is\s+there\s+a\s+newer\s+version\s+of\s+mirrorgram|any\s+(?:new\s+)?mirrorgram\s+update)$/.test(
+      text
+    )
+  ) {
+    return {
+      tool: 'update.check',
+      args: {},
+      summary: 'Checking GitHub Releases for MirrorGram updates',
+    };
   }
   return null;
 }
@@ -473,7 +550,7 @@ export async function runStage1DomainRouter(options: {
 }
 
 function formatActionSchemaLine(action: AgentActionDef): string {
-  const badge = action.status === 'beta' ? ` [beta/${action.riskTier}]` : action.riskTier === 'destructive' ? ' [destructive]' : '';
+  const badge = action.riskTier === 'destructive' ? ' [destructive]' : '';
   const outKeys = action.outputsSchema ? Object.keys(action.outputsSchema) : [];
   const outPart = outKeys.length > 0 ? ` | outputs=${outKeys.join(',')}` : '';
   return `- ${action.name}${badge}: ${action.summary} | schema=${JSON.stringify(action.paramsSchema)}${outPart}`;
@@ -481,21 +558,18 @@ function formatActionSchemaLine(action: AgentActionDef): string {
 
 export function buildStage2SystemPrompt(
   domains: readonly string[],
-  options: { allowBeta?: boolean; runtime?: AssistantRuntimeMeta } = {}
+  options: { runtime?: AssistantRuntimeMeta } = {}
 ): string {
-  const scoped = getScopedActionsForDomains(domains, { allowBeta: options.allowBeta });
+  const scoped = getScopedActionsForDomains(domains);
 
   const readLines = scoped.readTools.map(formatActionSchemaLine);
   const planLines = scoped.planActions.map(formatActionSchemaLine);
-  const disabledBetaLines = scoped.disabledBetaActions.map(
-    (a) => `- ${a.name}(beta off): ${a.summary} | dry-run: ${a.buildCommand({})}`
-  );
   const rtLine = formatRuntimeLine(options.runtime);
 
   const lines = [
     buildAssistantIdentityPrefix(options.runtime?.version),
     'MirrorGram AI Operator. Strict JSON only, no prose/fences.',
-    'Rules: 1)Never invent IDs/counts/sizes/names. 2)Inspect state with call_tool before confirm_plan. 3)No shell commands or ad-hoc code. 4)Secrets/login/vault/API key=>handoff. 5)Informational/"how does X work"/"what can you do"/"explain"/unsupported requests MUST use direct_reply (plain text)—NEVER emit ask_user just to ask what to explore next. 6)Reserve ask_user strictly for real execution ambiguity/safety checks (multiple matching chats, reversed range, missing folder, mixed PDFs in video range, low disk, unclear send/delete target). 7)Never claim runtime states (up to date, 0 unread, sent, downloaded) without calling a real tool. 8)In confirm_plan.steps, prior-step outputs may be piped using "$step<N>.<outputKey>" (e.g. "$step1.peer", "$step2.ids").',
+    'Rules: 1)Never invent IDs/counts/sizes/names. 2)Inspect state with call_tool before confirm_plan. 3)No shell commands or ad-hoc code. 4)Secrets/login/vault/API key=>handoff. 5)Informational/"how does X work"/"what can you do"/"explain"/unsupported requests MUST use direct_reply (plain text)—NEVER emit ask_user just to ask what to explore next. 6)Reserve ask_user strictly for real execution ambiguity/safety checks (multiple matching chats, reversed range, missing folder, mixed PDFs in video range, low disk, unclear send/delete target). 7)Never claim runtime states (up to date, 0 unread, sent, downloaded) without calling a real tool. 8)In confirm_plan.steps, prior-step outputs may be piped using "$step<N>.<outputKey>" (e.g. "$step1.peer", "$step2.ids"). 9)Verb disambiguation: to view/read/check incoming, received, or unread messages (e.g. "read the messages I got from people", "show my DMs", "who messaged me"), ALWAYS use inbox.unread (with type="dm" for people/DMs/friends) or msg.read—NEVER inbox.mark_read (which ONLY clears unread badges). 10)NEVER pass empty strings (""), whitespace, or placeholders ("<channel>", "TBD", "none", "null") for required arguments—call ask_user to collect the missing value instead. NEVER force-map CLI updates or unsupported requests onto unrelated tools.',
     'Shapes:',
     '{"type":"call_tool","tool":"<read>","args":{},"thought_summary":"short"}',
     '{"type":"direct_reply","message":"..."}',
@@ -509,12 +583,6 @@ export function buildStage2SystemPrompt(
     ...(planLines.length > 0 ? planLines : ['(none)']),
   ];
 
-  if (disabledBetaLines.length > 0) {
-    lines.push(
-      'DISABLED BETA(abort+show --dry-run cmd+mention --allow-beta):',
-      ...disabledBetaLines
-    );
-  }
   if (rtLine) lines.push(rtLine);
 
   return lines.join('\n');
@@ -534,7 +602,7 @@ function sanitizeHandoffCommand(rawCmd: string): string {
 
 export function validateStage2Decision(
   raw: unknown,
-  options: { allowBeta?: boolean; scopedNames?: Set<string> } = {}
+  options: { scopedNames?: Set<string> } = {}
 ): Stage2Decision {
   if (!isPlainObject(raw)) {
     throw new Error('Assistant decision must be a JSON object.');
@@ -543,8 +611,6 @@ export function validateStage2Decision(
   if (typeof type !== 'string') {
     throw new Error('Assistant decision missing string field "type".');
   }
-
-  const allowBeta = Boolean(options.allowBeta);
 
   if (type === 'call_tool') {
     const toolName = typeof raw.tool === 'string' ? raw.tool.trim() : '';
@@ -562,7 +628,10 @@ export function validateStage2Decision(
     }
     const validated = action.validate(raw.args);
     if (!validated.ok) {
-      throw new Error(`Invalid arguments for "${action.name}": ${validated.error}`);
+      throw new Stage2ValidationError(
+        `Invalid arguments for "${action.name}": ${validated.error}`,
+        { toolName: action.name, isMissingParam: /missing|empty|placeholder/i.test(validated.error) }
+      );
     }
     const thoughtSummary =
       typeof raw.thought_summary === 'string' && raw.thought_summary.trim()
@@ -638,30 +707,35 @@ export function validateStage2Decision(
       if (!action) {
         throw new Error(`Unknown action "${toolName}" in confirm_plan.`);
       }
-      if (action.status === 'beta' && !allowBeta) {
-        throw new Error(
-          `Action "${action.name}" is marked experimental (beta) and disabled by default. Run "${action.buildCommand({})}" directly or re-run with --allow-beta.`
-        );
-      }
       if (options.scopedNames && !options.scopedNames.has(action.name)) {
         throw new Error(`Action "${action.name}" is outside the selected domain scope.`);
       }
       const validated = action.validate(rawStep.args);
       if (!validated.ok) {
-        throw new Error(`Invalid arguments for "${action.name}": ${validated.error}`);
+        throw new Stage2ValidationError(
+          `Invalid arguments for "${action.name}": ${validated.error}`,
+          { toolName: action.name, isMissingParam: /missing|empty|placeholder/i.test(validated.error) }
+        );
       }
       const stepWarnings = Array.isArray(rawStep.warnings)
         ? rawStep.warnings
             .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
             .map((w) => redactText(w.trim()))
         : [];
+      const eqCmd = action.buildCommand(validated.params);
+      if (/(?:^|\s)(?:""|'')(?=\s|$)/.test(eqCmd)) {
+        throw new Stage2ValidationError(
+          `Refused broken command preview with empty argument for "${action.name}".`,
+          { toolName: action.name, isMissingParam: true }
+        );
+      }
       steps.push({
         tool: action.name,
         domain: action.domain,
         riskTier: action.riskTier,
         status: action.status,
         params: validated.params,
-        equivalent_command: action.buildCommand(validated.params),
+        equivalent_command: eqCmd,
         warnings: stepWarnings,
       });
     }
@@ -752,7 +826,7 @@ export function validatePlanStepReferences(
 
 export function parseStage2DecisionText(
   text: string,
-  options: { allowBeta?: boolean; scopedNames?: Set<string> } = {}
+  options: { scopedNames?: Set<string> } = {}
 ): Stage2Decision {
   const cleaned = stripJsonFence(text);
   let parsed: unknown;

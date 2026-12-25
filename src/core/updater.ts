@@ -2,10 +2,22 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import zlib from 'zlib';
 import {
+  SIZE_THRESHOLD_RATIO,
+  githubReleaseSource,
+  makeCache,
+  resolveAndApply,
+  type DeltaUnavailableReason,
+  type GitHubRelease,
+  type ProgressEvent,
+} from 'binpatch';
+import {
+  createByteProgress,
   createStepTracker,
   formatBytes,
   withSpinner,
+  type ByteProgressHandle,
   type ProgressBaseOptions,
 } from './progress.ts';
 
@@ -14,12 +26,16 @@ export const UPDATE_CHECK_TIMEOUT_MS = 1500; // 1.5 seconds max network wait
 
 export const GITHUB_REPO_OWNER = 'HanzalaBhoraniya';
 export const GITHUB_REPO_NAME = 'MirrorGram';
-export const GITHUB_RELEASES_LATEST_URL = `https://api.github.com/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/latest`;
+export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases`;
+export const GITHUB_RELEASES_LATEST_URL = `${GITHUB_RELEASES_API_URL}/latest`;
+
+export type UpdateMethod = 'delta' | 'gzip' | 'raw' | 'none';
 
 export interface GitHubReleaseAsset {
   name: string;
   browser_download_url: string;
   size?: number;
+  digest?: string;
 }
 
 export interface GitHubReleasePayload {
@@ -44,6 +60,12 @@ export interface UpdateResult {
   sha256_verified: boolean;
   exec_path: string;
   message: string;
+  method?: UpdateMethod;
+  downloaded_bytes?: number;
+  full_size_bytes?: number;
+  saved_bytes?: number;
+  chain_length?: number;
+  fallback_reason?: string | null;
 }
 
 /**
@@ -70,6 +92,12 @@ export function compareSemver(a: string, b: string): -1 | 0 | 1 {
     if (pa[i] > pb[i]) return 1;
   }
   return 0;
+}
+
+function normalizeTagV(version: string): string {
+  const trimmed = String(version || '').trim();
+  if (!trimmed) return '';
+  return /^v/i.test(trimmed) ? `v${trimmed.slice(1)}` : `v${trimmed}`;
 }
 
 /**
@@ -111,11 +139,41 @@ export function parseSha256Sums(content: string): Map<string, string> {
   return map;
 }
 
+export function extractDigestHex(digest?: string | null): string | null {
+  if (!digest) return null;
+  const match = String(digest).trim().match(/^sha256:([a-fA-F0-9]{64})$/);
+  return match ? match[1].toLowerCase() : null;
+}
+
 export function computeBufferSha256(buf: Buffer): string {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
+export async function computeFileSha256(filePath: string): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+/**
+ * Detects whether the current process is executing from a `bun build --compile` virtual filesystem.
+ */
+export function isCompiledBunBinary(bunMain?: string): boolean {
+  const mainPath =
+    bunMain !== undefined
+      ? bunMain
+      : (globalThis as { Bun?: { main?: unknown } }).Bun?.main;
+  if (typeof mainPath !== 'string' || !mainPath) return false;
+  const norm = mainPath.replace(/\\/g, '/').toLowerCase();
+  return norm.startsWith('/$bunfs/') || norm.startsWith('b:/~bun/');
+}
+
 export function isStandaloneCompiledBinary(execPath: string = process.execPath): boolean {
+  if (isCompiledBunBinary()) return true;
   const base = path.basename(execPath).toLowerCase();
   if (['node', 'node.exe', 'bun', 'bun.exe', 'tsx', 'tsx.cmd', 'deno', 'deno.exe'].includes(base)) {
     return false;
@@ -123,9 +181,55 @@ export function isStandaloneCompiledBinary(execPath: string = process.execPath):
   return base.includes('mirrorgram');
 }
 
+function safeUnlink(filePath: string): void {
+  try {
+    if (fs.existsSync(filePath)) fs.rmSync(filePath, { force: true });
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 /**
- * Atomically replaces a binary on disk. On Windows, renames the active `.exe` to `.exe.old`
- * first to bypass Windows file-locking on running executables.
+ * Atomically installs an already-written, SHA-256-verified temp binary (`.new`) over `execPath`.
+ * On Windows, renames the active `.exe` to `.exe.old` first to bypass file-locking.
+ */
+export function installPreparedBinaryAtomically(
+  execPath: string,
+  preparedPath: string,
+  platform: NodeJS.Platform = process.platform
+): void {
+  const target = path.resolve(execPath);
+  const src = path.resolve(preparedPath);
+  if (platform !== 'win32') {
+    try {
+      fs.chmodSync(src, 0o755);
+    } catch {
+      // ignore chmod errors on filesystems without POSIX permissions
+    }
+  }
+
+  try {
+    if (platform === 'win32') {
+      const backupOld = `${target}.old`;
+      if (fs.existsSync(backupOld)) {
+        fs.rmSync(backupOld, { force: true });
+      }
+      if (fs.existsSync(target)) {
+        fs.renameSync(target, backupOld);
+      }
+      fs.renameSync(src, target);
+    } else {
+      fs.renameSync(src, target);
+    }
+  } catch (err) {
+    safeUnlink(src);
+    throw err;
+  }
+}
+
+/**
+ * Atomically replaces a binary on disk from an in-memory Buffer. On Windows, renames the active
+ * `.exe` to `.exe.old` first to bypass Windows file-locking on running executables.
  */
 export function replaceBinaryAtomically(
   execPath: string,
@@ -135,25 +239,186 @@ export function replaceBinaryAtomically(
   const target = path.resolve(execPath);
   const tmpNew = `${target}.new`;
   fs.writeFileSync(tmpNew, newBinaryBytes, { mode: 0o755 });
-  if (platform !== 'win32') {
-    try {
-      fs.chmodSync(tmpNew, 0o755);
-    } catch {
-      // ignore chmod errors on filesystems without POSIX permissions
-    }
-  }
+  installPreparedBinaryAtomically(target, tmpNew, platform);
+}
 
-  if (platform === 'win32') {
-    const backupOld = `${target}.old`;
-    if (fs.existsSync(backupOld)) {
-      fs.rmSync(backupOld, { force: true });
+export function getPatchCacheDir(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = os.homedir()
+): string {
+  return path.join(path.dirname(getUpdateCachePath(platform, env, homeDir)), 'patch-cache');
+}
+
+function writeFallbackNote(progressOpts: ProgressBaseOptions | null, text: string): void {
+  if (!progressOpts || progressOpts.json) return;
+  const stream = progressOpts.stream ?? process.stderr;
+  try {
+    stream.write(`  Note: ${text}\n`);
+  } catch {
+    // Cosmetic note must never fail an update
+  }
+}
+
+async function streamDownloadToFile(params: {
+  response: Response;
+  destPath: string;
+  decompressGzip: boolean;
+  onCompressedBytes?: (bytes: number) => void;
+}): Promise<{ downloadedBytes: number; writtenBytes: number; sha256: string }> {
+  const { response, destPath, decompressGzip, onCompressedBytes } = params;
+  const hash = crypto.createHash('sha256');
+  let downloadedBytes = 0;
+  let writtenBytes = 0;
+
+  const reader =
+    response.body && typeof response.body.getReader === 'function'
+      ? response.body.getReader()
+      : null;
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+
+    const fileOut = fs.createWriteStream(destPath, { mode: 0o755 });
+    const gunzip = decompressGzip ? zlib.createGunzip() : null;
+    const sink: NodeJS.WritableStream = gunzip ?? fileOut;
+
+    fileOut.on('error', fail);
+    if (gunzip) {
+      gunzip.on('error', (err) => {
+        fileOut.destroy();
+        fail(err);
+      });
+      gunzip.on('data', (chunk: Buffer) => {
+        hash.update(chunk);
+        writtenBytes += chunk.length;
+      });
+      gunzip.pipe(fileOut);
     }
-    if (fs.existsSync(target)) {
-      fs.renameSync(target, backupOld);
+
+    fileOut.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    });
+
+    const pump = async () => {
+      try {
+        if (reader) {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+            downloadedBytes += buf.length;
+            onCompressedBytes?.(downloadedBytes);
+            if (!gunzip) {
+              hash.update(buf);
+              writtenBytes += buf.length;
+            }
+            const ok = sink.write(buf);
+            if (!ok) {
+              await new Promise<void>((res) => sink.once('drain', () => res()));
+            }
+          }
+        } else {
+          const buf = Buffer.from(await response.arrayBuffer());
+          downloadedBytes += buf.length;
+          onCompressedBytes?.(downloadedBytes);
+          if (buf.length > 0) {
+            if (!gunzip) {
+              hash.update(buf);
+              writtenBytes += buf.length;
+            }
+            sink.write(buf);
+          }
+        }
+        sink.end();
+      } catch (err) {
+        if (gunzip) gunzip.destroy();
+        fileOut.destroy();
+        fail(err);
+      }
+    };
+
+    void pump();
+  });
+
+  return {
+    downloadedBytes,
+    writtenBytes,
+    sha256: hash.digest('hex'),
+  };
+}
+
+function makeDeltaFetchWrapper(params: {
+  fetchFn: typeof fetch;
+  targetTag: string;
+  binaryName: string;
+  expectedSha: string | null;
+}): typeof fetch {
+  const { fetchFn, targetTag, binaryName, expectedSha } = params;
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const res = await fetchFn(input, init);
+    const urlStr = String(input);
+    if (!expectedSha || !res.ok || !urlStr.includes('/releases')) {
+      return res;
     }
-    fs.renameSync(tmpNew, target);
-  } else {
-    fs.renameSync(tmpNew, target);
+    const contentType = res.headers?.get?.('content-type') || '';
+    if (!contentType.includes('json') && !urlStr.includes('per_page=')) {
+      return res;
+    }
+    try {
+      const payload = (await res.json()) as unknown;
+      if (Array.isArray(payload)) {
+        const patched = (payload as GitHubRelease[]).map((rel) => {
+          if (rel?.tag_name !== targetTag || !Array.isArray(rel.assets)) return rel;
+          return {
+            ...rel,
+            assets: rel.assets.map((asset) => {
+              if (asset.name === binaryName && !asset.digest) {
+                return { ...asset, digest: `sha256:${expectedSha}` };
+              }
+              return asset;
+            }),
+          };
+        });
+        return new Response(JSON.stringify(patched), {
+          status: res.status,
+          statusText: res.statusText,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify(payload), {
+        status: res.status,
+        statusText: res.statusText,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch {
+      return res;
+    }
+  }) as typeof fetch;
+}
+
+function describeUnavailableReason(reason: DeltaUnavailableReason | string): string {
+  switch (reason) {
+    case 'no_patches':
+      return 'No delta patch available for this version jump';
+    case 'too_long':
+      return 'Skipped delta patch (too many intermediate releases)';
+    case 'over_budget':
+      return 'Skipped delta patch (patch larger than compressed download)';
+    case 'malformed_chain':
+      return 'Delta patch chain incomplete or incompatible';
+    case 'network':
+      return 'Delta patch download failed';
+    default:
+      return String(reason);
   }
 }
 
@@ -162,10 +427,18 @@ export async function runSelfUpdate(options: {
   checkOnly?: boolean;
   dryRun?: boolean;
   force?: boolean;
+  /** Skip binary delta patching and download the full release (.gz fallback to raw). */
+  full?: boolean;
   platform?: NodeJS.Platform;
   arch?: string;
   execPath?: string;
   fetchImpl?: typeof fetch;
+  /** Override GitHub Releases listing API URL (for tests). */
+  releasesUrl?: string;
+  /** Override offline patch cache directory (for tests). */
+  patchCacheDir?: string;
+  /** Override standalone binary detection (for tests). */
+  isCompiledBinary?: boolean;
   /** Optional live progress display options (strictly stderr, silenced when json: true). */
   progress?: ProgressBaseOptions | false;
 }): Promise<UpdateResult> {
@@ -174,6 +447,11 @@ export async function runSelfUpdate(options: {
   const arch = options.arch ?? process.arch;
   const execPath = options.execPath ?? process.execPath;
   const assetName = resolvePlatformAssetName(platform, arch);
+  const gzAssetName = `${assetName}.gz`;
+  const patchAssetName = `${assetName}.patch`;
+  const releasesApiUrl = options.releasesUrl ?? GITHUB_RELEASES_API_URL;
+  const releasesLatestUrl = `${releasesApiUrl}/latest`;
+  const compiled = options.isCompiledBinary ?? isStandaloneCompiledBinary(execPath);
   const progressOpts = options.progress && typeof options.progress === 'object' ? options.progress : null;
   const showFullSteps = Boolean(progressOpts) && !options.checkOnly && !options.dryRun;
   const tracker = showFullSteps
@@ -188,7 +466,7 @@ export async function runSelfUpdate(options: {
     : null;
 
   const fetchRelease = async () => {
-    const response = await fetchFn(GITHUB_RELEASES_LATEST_URL, {
+    const response = await fetchFn(releasesLatestUrl, {
       headers: {
         Accept: 'application/vnd.github+json',
         'User-Agent': `MirrorGram-CLI/${options.currentVersion}`,
@@ -218,6 +496,8 @@ export async function runSelfUpdate(options: {
   const updateAvailable = compareSemver(options.currentVersion, latestVersion) < 0;
   const assets = Array.isArray(release.assets) ? release.assets : [];
   const binaryAsset = assets.find((a) => a.name === assetName);
+  const gzAsset = assets.find((a) => a.name === gzAssetName);
+  const patchAsset = assets.find((a) => a.name === patchAssetName);
   const checksumAsset = assets.find((a) => a.name === 'SHA256SUMS.txt');
 
   if (!updateAvailable && !options.force) {
@@ -234,11 +514,43 @@ export async function runSelfUpdate(options: {
       release_url: release.html_url || null,
       sha256_verified: false,
       exec_path: execPath,
+      method: 'none',
       message: `MirrorGram v${options.currentVersion} is already up to date (latest: v${latestVersion}).`,
     };
   }
 
+  const rawSize = typeof binaryAsset?.size === 'number' && binaryAsset.size > 0 ? binaryAsset.size : 0;
+  const gzSize = typeof gzAsset?.size === 'number' && gzAsset.size > 0 ? gzAsset.size : 0;
+  const patchSize = typeof patchAsset?.size === 'number' && patchAsset.size > 0 ? patchAsset.size : 0;
+
   if (options.checkOnly || options.dryRun) {
+    const canDelta =
+      !options.full &&
+      compiled &&
+      Boolean(patchAsset?.browser_download_url) &&
+      Boolean(gzAsset?.browser_download_url) &&
+      (gzSize <= 0 || patchSize <= gzSize * SIZE_THRESHOLD_RATIO);
+
+    const plannedMethod: UpdateMethod = canDelta
+      ? 'delta'
+      : gzAsset?.browser_download_url
+        ? 'gzip'
+        : 'raw';
+    const estDownload =
+      plannedMethod === 'delta'
+        ? patchSize
+        : plannedMethod === 'gzip'
+          ? gzSize
+          : rawSize;
+    const sizeNote =
+      plannedMethod === 'delta' && estDownload > 0
+        ? `, delta ~${formatBytes(estDownload)}${rawSize > 0 ? ` vs ${formatBytes(rawSize)} full` : ''}`
+        : plannedMethod === 'gzip' && estDownload > 0
+          ? `, gzipped ${formatBytes(estDownload)}${rawSize > 0 ? ` vs ${formatBytes(rawSize)} raw` : ''}`
+          : estDownload > 0
+            ? `, ${formatBytes(estDownload)}`
+            : '';
+
     return {
       ok: true,
       current_version: options.currentVersion,
@@ -248,39 +560,288 @@ export async function runSelfUpdate(options: {
       check_only: Boolean(options.checkOnly),
       dry_run: Boolean(options.dryRun),
       asset_name: assetName,
-      download_url: binaryAsset?.browser_download_url || null,
+      download_url:
+        (plannedMethod === 'delta'
+          ? patchAsset?.browser_download_url
+          : plannedMethod === 'gzip'
+            ? gzAsset?.browser_download_url
+            : binaryAsset?.browser_download_url) ||
+        binaryAsset?.browser_download_url ||
+        null,
       release_url: release.html_url || null,
       sha256_verified: false,
       exec_path: execPath,
+      method: plannedMethod,
+      ...(estDownload > 0 ? { downloaded_bytes: estDownload } : {}),
+      ...(rawSize > 0 ? { full_size_bytes: rawSize } : {}),
+      ...(rawSize > 0 && estDownload > 0 ? { saved_bytes: Math.max(0, rawSize - estDownload) } : {}),
       message: updateAvailable
-        ? `Update available: v${options.currentVersion} → v${latestVersion} (${assetName}).`
-        : `Would force-reinstall v${latestVersion} (${assetName}).`,
+        ? `Update available: v${options.currentVersion} → v${latestVersion} (${assetName}${sizeNote}, via ${plannedMethod}).`
+        : `Would force-reinstall v${latestVersion} (${assetName}${sizeNote}, via ${plannedMethod}).`,
     };
   }
 
-  if (!binaryAsset?.browser_download_url) {
+  if (!binaryAsset?.browser_download_url && !gzAsset?.browser_download_url) {
     throw new Error(
       `Release v${latestVersion} does not contain a prebuilt asset named "${assetName}".`
     );
   }
 
-  if (!isStandaloneCompiledBinary(execPath)) {
+  if (!compiled) {
     throw new Error(
       `Running from source runtime (${path.basename(execPath)}). ` +
-        `Update via \`git pull && npm install\` or download ${binaryAsset.browser_download_url}.`
+        `Update via \`git pull && npm install\` or download ${binaryAsset?.browser_download_url || gzAsset?.browser_download_url}.`
     );
   }
 
   // Fetch expected SHA-256 checksums if published alongside the release
   let expectedSha: string | null = null;
   if (checksumAsset?.browser_download_url) {
-    const sumRes = await fetchFn(checksumAsset.browser_download_url, {
-      headers: { 'User-Agent': `MirrorGram-CLI/${options.currentVersion}` },
-    });
-    if (sumRes.ok) {
-      const sums = parseSha256Sums(await sumRes.text());
-      expectedSha = sums.get(assetName) || null;
+    try {
+      const sumRes = await fetchFn(checksumAsset.browser_download_url, {
+        headers: { 'User-Agent': `MirrorGram-CLI/${options.currentVersion}` },
+      });
+      if (sumRes.ok) {
+        const sums = parseSha256Sums(await sumRes.text());
+        expectedSha = sums.get(assetName) || null;
+      }
+    } catch {
+      // Fall back to GitHub asset digest below if available
     }
+  }
+  if (!expectedSha && binaryAsset?.digest) {
+    expectedSha = extractDigestHex(binaryAsset.digest);
+  }
+
+  const targetPath = path.resolve(execPath);
+  const tmpNewPath = `${targetPath}.new`;
+  let fallbackReason: string | null = null;
+
+  // --- Tier 1: Binary delta patching via binpatch (TRDIFF10 / bsdiff + zstd) ---
+  const shouldTryDelta =
+    !options.full &&
+    updateAvailable &&
+    fs.existsSync(targetPath) &&
+    Boolean(patchAsset?.browser_download_url) &&
+    Boolean(gzAsset?.browser_download_url);
+
+  if (shouldTryDelta) {
+    const cacheDir = options.patchCacheDir ?? getPatchCacheDir();
+    const cache = makeCache(cacheDir);
+    const applyBarRef: { current: ByteProgressHandle | null } = { current: null };
+    let unavailableCode: DeltaUnavailableReason | null = null;
+
+    try {
+      safeUnlink(tmpNewPath);
+      const source = githubReleaseSource({
+        releasesUrl: releasesApiUrl,
+        binaryName: assetName,
+        userAgent: `MirrorGram-CLI/${options.currentVersion}`,
+        fetch: makeDeltaFetchWrapper({
+          fetchFn,
+          targetTag: release.tag_name,
+          binaryName: assetName,
+          expectedSha,
+        }),
+      });
+
+      const deltaResult = await resolveAndApply({
+        source,
+        currentVersion: normalizeTagV(options.currentVersion),
+        targetVersion: release.tag_name,
+        oldPath: targetPath,
+        destPath: tmpNewPath,
+        cache,
+        telemetry: {
+          onUnavailable: (reason) => {
+            unavailableCode = reason;
+          },
+        },
+        onProgress: (ev: ProgressEvent) => {
+          if (!tracker) return;
+          if (ev.type === 'phase' && ev.phase === 'apply') {
+            applyBarRef.current = tracker.createByteStep(1, `Patching ${assetName}`, 0, {
+              spotlight: true,
+              headerLine: `[2/3] Applying delta patch for ${assetName}`,
+            });
+          } else if (ev.type === 'bytes' && ev.phase === 'apply') {
+            if (applyBarRef.current) {
+              if (ev.total && ev.total > 0) applyBarRef.current.setTotal(ev.total);
+              applyBarRef.current.update(ev.written);
+            }
+          } else if (ev.type === 'done' && ev.phase === 'apply') {
+            applyBarRef.current?.finish(`[2/3] Applied delta patch for ${assetName}`);
+            applyBarRef.current = null;
+          }
+        },
+      });
+
+      if (deltaResult) {
+        // Double-check against SHA256SUMS.txt if present (belt-and-suspenders)
+        const verifyBar = tracker
+          ? tracker.createByteStep(2, 'Verifying SHA-256 & installing', 1)
+          : null;
+        let actualSha = deltaResult.sha256;
+        if (expectedSha) {
+          actualSha = await computeFileSha256(tmpNewPath);
+          if (actualSha !== expectedSha) {
+            verifyBar?.fail('SHA-256 mismatch after delta patch');
+            throw new Error(
+              `SHA-256 mismatch after delta patch (expected ${expectedSha}, got ${actualSha}).`
+            );
+          }
+        }
+        const finalStatSize = fs.statSync(tmpNewPath).size;
+        installPreparedBinaryAtomically(targetPath, tmpNewPath, platform);
+        await cache.clear().catch(() => {});
+
+        const fullSizeBytes = rawSize > 0 ? rawSize : finalStatSize;
+        const savedBytes = Math.max(0, fullSizeBytes - deltaResult.patchBytes);
+        verifyBar?.update(1);
+        verifyBar?.finish(
+          `[3/3] Updated v${options.currentVersion} → v${latestVersion} via delta patch (${formatBytes(deltaResult.patchBytes)} downloaded, saved ${formatBytes(savedBytes)})`
+        );
+
+        return {
+          ok: true,
+          current_version: options.currentVersion,
+          latest_version: latestVersion,
+          update_available: updateAvailable,
+          updated: true,
+          check_only: false,
+          dry_run: false,
+          asset_name: assetName,
+          download_url: patchAsset!.browser_download_url,
+          release_url: release.html_url || null,
+          sha256_verified: true,
+          exec_path: execPath,
+          method: 'delta',
+          downloaded_bytes: deltaResult.patchBytes,
+          full_size_bytes: fullSizeBytes,
+          saved_bytes: savedBytes,
+          chain_length: deltaResult.chainLength,
+          fallback_reason: null,
+          message: `Updated v${options.currentVersion} → v${latestVersion} via delta patch (${formatBytes(deltaResult.patchBytes)} downloaded, saved ${formatBytes(savedBytes)}).`,
+        };
+      }
+
+      fallbackReason = unavailableCode ?? 'no_patches';
+      writeFallbackNote(
+        progressOpts,
+        `${describeUnavailableReason(fallbackReason)} — falling back to full download.`
+      );
+    } catch (err) {
+      applyBarRef.current?.fail(err instanceof Error ? err.message : String(err));
+      safeUnlink(tmpNewPath);
+      await cache.clear().catch(() => {});
+      fallbackReason = err instanceof Error ? err.message : String(err);
+      writeFallbackNote(
+        progressOpts,
+        `Delta patch failed (${fallbackReason}) — falling back to full download.`
+      );
+    }
+  } else if (options.full) {
+    fallbackReason = 'full_flag';
+  }
+
+  // --- Tier 2: Compressed .gz full-download fallback ---
+  if (gzAsset?.browser_download_url) {
+    let dlBar: ByteProgressHandle | null = null;
+    try {
+      safeUnlink(tmpNewPath);
+      const gzRes = await fetchFn(gzAsset.browser_download_url, {
+        headers: { 'User-Agent': `MirrorGram-CLI/${options.currentVersion}` },
+      });
+      if (!gzRes.ok) {
+        throw new Error(`HTTP ${gzRes.status} ${gzRes.statusText}`);
+      }
+      const contentLengthHeader =
+        typeof gzRes.headers?.get === 'function' ? Number(gzRes.headers.get('content-length')) : NaN;
+      const expectedGzBytes =
+        Number.isFinite(contentLengthHeader) && contentLengthHeader > 0
+          ? contentLengthHeader
+          : gzSize;
+
+      dlBar = tracker
+        ? tracker.createByteStep(1, gzAssetName, expectedGzBytes, {
+            spotlight: true,
+            headerLine: `[2/3] Downloading ${gzAssetName}`,
+          })
+        : null;
+
+      const { downloadedBytes, writtenBytes, sha256 } = await streamDownloadToFile({
+        response: gzRes,
+        destPath: tmpNewPath,
+        decompressGzip: true,
+        onCompressedBytes: (n) => dlBar?.update(n),
+      });
+
+      if (writtenBytes === 0) {
+        throw new Error(`Decompressed binary ${assetName} was empty.`);
+      }
+      dlBar?.finish(`[2/3] Downloaded ${gzAssetName} (${formatBytes(downloadedBytes)})`);
+      dlBar = null;
+
+      let sha256Verified = false;
+      const verifyBar = tracker
+        ? tracker.createByteStep(2, 'Verifying SHA-256 & installing', writtenBytes)
+        : null;
+      if (expectedSha) {
+        if (sha256 !== expectedSha) {
+          verifyBar?.fail('SHA-256 mismatch');
+          throw new Error(
+            `SHA-256 verification failed for ${assetName} from ${gzAssetName} (expected ${expectedSha}, got ${sha256}).`
+          );
+        }
+        sha256Verified = true;
+      }
+
+      installPreparedBinaryAtomically(targetPath, tmpNewPath, platform);
+      const fullSizeBytes = rawSize > 0 ? rawSize : writtenBytes;
+      const savedBytes = Math.max(0, fullSizeBytes - downloadedBytes);
+      verifyBar?.update(writtenBytes);
+      verifyBar?.finish(
+        `[3/3] Updated v${options.currentVersion} -> v${latestVersion} via gzip (${formatBytes(downloadedBytes)} downloaded${savedBytes > 0 ? `, saved ${formatBytes(savedBytes)}` : ''})${sha256Verified ? ' (SHA-256 verified)' : ''}`
+      );
+
+      return {
+        ok: true,
+        current_version: options.currentVersion,
+        latest_version: latestVersion,
+        update_available: updateAvailable,
+        updated: true,
+        check_only: false,
+        dry_run: false,
+        asset_name: assetName,
+        download_url: gzAsset.browser_download_url,
+        release_url: release.html_url || null,
+        sha256_verified: sha256Verified,
+        exec_path: execPath,
+        method: 'gzip',
+        downloaded_bytes: downloadedBytes,
+        full_size_bytes: fullSizeBytes,
+        saved_bytes: savedBytes,
+        fallback_reason: fallbackReason,
+        message: `Updated MirrorGram v${options.currentVersion} → v${latestVersion} via compressed download (${formatBytes(downloadedBytes)}${savedBytes > 0 ? `, saved ${formatBytes(savedBytes)}` : ''})${sha256Verified ? ' (SHA-256 verified)' : ''}.`,
+      };
+    } catch (err) {
+      dlBar?.fail(err instanceof Error ? err.message : String(err));
+      safeUnlink(tmpNewPath);
+      const gzErrMsg = err instanceof Error ? err.message : String(err);
+      if (!binaryAsset?.browser_download_url) {
+        throw new Error(`Failed to install from ${gzAssetName}: ${gzErrMsg}`);
+      }
+      fallbackReason = gzErrMsg;
+      writeFallbackNote(
+        progressOpts,
+        `Compressed download failed (${gzErrMsg}) — falling back to raw binary.`
+      );
+    }
+  }
+
+  // --- Tier 3: Raw uncompressed binary download fallback ---
+  if (!binaryAsset?.browser_download_url) {
+    throw new Error(`Release v${latestVersion} does not contain a usable asset for "${assetName}".`);
   }
 
   const binRes = await fetchFn(binaryAsset.browser_download_url, {
@@ -297,9 +858,7 @@ export async function runSelfUpdate(options: {
   const expectedTotalBytes =
     Number.isFinite(contentLengthHeader) && contentLengthHeader > 0
       ? contentLengthHeader
-      : typeof binaryAsset.size === 'number' && binaryAsset.size > 0
-        ? binaryAsset.size
-        : 0;
+      : rawSize;
 
   const dlBar = tracker
     ? tracker.createByteStep(1, assetName, expectedTotalBytes, {
@@ -389,6 +948,11 @@ export async function runSelfUpdate(options: {
     release_url: release.html_url || null,
     sha256_verified: sha256Verified,
     exec_path: execPath,
+    method: 'raw',
+    downloaded_bytes: binBuf.length,
+    full_size_bytes: binBuf.length,
+    saved_bytes: 0,
+    fallback_reason: fallbackReason,
     message: `Updated MirrorGram v${options.currentVersion} → v${latestVersion}${
       sha256Verified ? ' (SHA-256 verified)' : ''
     }.`,

@@ -128,7 +128,7 @@ test('Stage 1 prompt excludes full action schemas, caps domains at 3, and trigge
 });
 
 test('Stage 2 prompt loads only selected domains plus universal read-only helpers', () => {
-  const prompt = buildStage2SystemPrompt(['catalog'], { allowBeta: false });
+  const prompt = buildStage2SystemPrompt(['catalog']);
 
   // Selected domain actions present
   assert.ok(prompt.includes('catalog.pdf'));
@@ -214,7 +214,7 @@ test('Action Registry validates types/unknown keys/shell injection and builds qu
   assert.ok(!registeredNames.includes('ai.setup'));
 });
 
-test('Risk tiers: Tier 1 auto-runs, Tier 2 respects --dry-run, Tier 3 beta blocked without --allow-beta and refuses -y bypass when destructive', async () => {
+test('Risk tiers: Tier 1 auto-runs, Tier 2 respects --dry-run, destructive actions are available by default and refuse -y bypass', async () => {
   const cfg = makeFakeAiConfig();
 
   // Tier 1 auto-runs + Tier 2 dry-run plan
@@ -278,26 +278,41 @@ test('Risk tiers: Tier 1 auto-runs, Tier 2 respects --dry-run, Tier 3 beta block
   assert.match(multiRes.plan?.steps[0].equivalent_command || '', /^mirrorgram download -s /);
   assert.match(multiRes.plan?.steps[1].equivalent_command || '', /^mirrorgram catalog pdf -s /);
 
-  // Tier 3 (beta) refused without --allow-beta
-  const betaBlocked = await runTwoStageAgentLoop({
+  // Clean domain is now available by default in Stage 2 (no beta gate)
+  let cleanStage2Seen = false;
+  const cleanPlanLoop = await runTwoStageAgentLoop({
     userRequest: 'Delete my old messages in General chat',
     config: cfg,
-    allowBeta: false,
+    dryRun: true,
     callAiStage1: async () => ({
       text: JSON.stringify({ domains: ['clean'], handoff: null, direct_reply: null }),
       provider: 'gemini',
       model: 'gemini-2.5-flash',
       usedFallback: false,
     }),
+    callAiStage2: async (msgs) => {
+      cleanStage2Seen = msgs[0].content.includes('clean.my_messages');
+      return {
+        text: JSON.stringify({
+          type: 'confirm_plan',
+          summary: 'Clean old messages',
+          steps: [{ tool: 'clean.my_messages', args: { chat: 'General', before: '2025-01-01' } }],
+          notes: [],
+        }),
+        provider: 'gemini',
+        model: 'gemini-2.5-flash',
+        usedFallback: false,
+      };
+    },
     runReadTool: async () => ({}),
     askUser: async () => null,
     confirmPlan: async () => true,
   });
-  assert.equal(betaBlocked.status, 'beta_blocked');
-  assert.match(betaBlocked.betaNotice?.dryRunCommand || '', /--dry-run/);
-  assert.match(betaBlocked.betaNotice?.message || '', /--allow-beta/);
+  assert.equal(cleanStage2Seen, true, 'clean.my_messages must be available in Stage 2 by default');
+  assert.equal(cleanPlanLoop.status, 'dry_run_plan');
+  assert.equal(cleanPlanLoop.plan?.steps[0].riskTier, 'destructive');
 
-  // Destructive beta action refuses -y auto-bypass when non-interactive (runs dry-run preview first)
+  // Destructive action refuses -y auto-bypass when non-interactive (runs dry-run preview first)
   const cleanAction = getActionByName('clean.my_messages')!;
   const origRun = cleanAction.run;
   const seenDryRuns: boolean[] = [];
@@ -306,22 +321,18 @@ test('Risk tiers: Tier 1 auto-runs, Tier 2 respects --dry-run, Tier 3 beta block
     return { previewed: ctx.dryRun };
   };
   try {
-    const destructivePlan = validateStage2Decision(
-      {
-        type: 'confirm_plan',
-        summary: 'Clean old messages',
-        steps: [{ tool: 'clean.my_messages', args: { chat: 'General', before: '2025-01-01' } }],
-        notes: [],
-      },
-      { allowBeta: true }
-    );
+    const destructivePlan = validateStage2Decision({
+      type: 'confirm_plan',
+      summary: 'Clean old messages',
+      steps: [{ tool: 'clean.my_messages', args: { chat: 'General', before: '2025-01-01' } }],
+      notes: [],
+    });
     assert.equal(destructivePlan.type, 'confirm_plan');
     if (destructivePlan.type === 'confirm_plan') {
       const outcome = await executeValidatedPlanSteps({
         plan: destructivePlan,
         globalOpts: makeFakeGlobalOpts({ yes: true }),
         interactive: false,
-        allowBeta: true,
         aiConfig: cfg,
         pool: new Map(),
         onPreflightCaptured: () => {},

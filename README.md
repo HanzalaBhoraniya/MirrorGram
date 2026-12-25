@@ -17,9 +17,9 @@ Running `mirrorgram` with no arguments opens a **two-door launcher** so you can 
 
 | Safety Tier | Examples | AI Assistant Behavior |
 | --- | --- | --- |
-| **Read-Only** (`core`) | `channel.list`, `account.list`, `download.search_videos`, `download.preflight`, `fs.inspect_folder`, `inbox.unread`, `launch.check`, `ai.status`, `audit.logs`, `audit.db_verify`, `rebrand.preview` | Auto-runs with zero prompts (up to 4 per turn) |
-| **Core Actions** (`confirm`) | `download.range`, `download.filtered`, `backup.run`, `backup.sync`, `catalog.pdf`, `catalog.list_channel`, `export.chat`, `watch.start` | Pre-flight summary card + exact CLI equivalent + single confirmation (or `-y` / `--dry-run`) |
-| **Experimental / Beta** (`--allow-beta`) | `clean.*`, `broadcast.run`, `away.start`, `schedule.add`, `note.add`, `inbox.read`, `inbox.mute`, `channel.repair` | Disabled by default (prints `--dry-run` command). With `--allow-beta`, runs dry-run preview first; destructive actions ignore `-y` and require interactive confirmation |
+| **Read-Only** (auto) | `inbox.unread`, `msg.read`, `msg.search`, `channel.list`, `channel.permissions`, `account.list`, `member.list`, `chat.resolve`, `download.search_videos`, `download.preflight`, `fs.inspect_folder`, `launch.check`, `ai.status`, `audit.logs`, `audit.db_verify`, `update.check`, `rebrand.preview`, `schedule.list`, `group.list` | Auto-runs with zero prompts (up to 4 per turn) |
+| **Standard Actions** (1 confirm) | `download.range`, `download.filtered`, `backup.run`, `backup.sync`, `catalog.pdf`, `catalog.list_channel`, `export.chat`, `watch.start`, `inbox.mark_read`, `inbox.mute`, `channel.repair`, `away.start`, `schedule.add`, `note.add` | Pre-flight summary card + exact CLI equivalent + single confirmation (or `-y` / `--dry-run`) |
+| **Destructive / Bulk Actions** (preview + confirm) | `clean.my_messages`, `clean.service`, `clean.deleted_accounts`, `broadcast.run`, `msg.delete`, `chat.leave` | Always runs a mandatory `--dry-run` preview first; ignores `-y/--yes` in AI mode and requires explicit interactive confirmation |
 | **Credential Handoffs** (Never AI) | `auth.login`, `auth.vault`, `auth.logout`, `ai.setup`, `api_hash`, `StringSession`, OTP/2FA, `AIza...` keys | Never sent to Gemini—hands off cleanly to the masked local terminal command |
 
 ---
@@ -101,7 +101,7 @@ mirrorgram download --from https://t.me/c/123456789/10 --to https://t.me/c/12345
 | `watch` | `watch`, `watch start` | Real-time live mirror daemon (`NewMessage` + reconnect resilience) with filters, `--ai-filter`, `--translate`, `--ai-rename`, caption rebranding, and `--topic` |
 | `group` | `create`, `add`, `list`, `show`, `remove` | Create reusable recipient contact groups from Telegram DM dialogs (`--from-dialogs`, `--mutual`) or `--users` lists |
 | `broadcast` | `broadcast`, `run`, `history` | Paced, spintax-enabled DM broadcaster with `{first_name}` personalization, multi-group deduplication, `--resume`, and `PEER_FLOOD` protection |
-| `inbox` | `unread`, `read`, `mute` | Triage unread chats (`--interactive`), bulk mark read (`channels.readHistory` / `messages.readHistory`), and mute/unmute inactive dialogs |
+| `inbox` | `unread`, `mark-read` (`read`), `mute` | Triage unread chats (`--interactive`), bulk mark read (`channels.readHistory` / `messages.readHistory`), and mute/unmute inactive dialogs |
 | `clean` | `my-messages`, `service`, `deleted-accounts` | Safely delete self-authored messages (`--before`, `--match`), remove join/pin service notices, and purge dead-account DMs |
 | `schedule` | `add`, `list`, `remove`, `note` (+ `mirrorgram note`) | Queue native server-side scheduled messages (`--at +2h`, `YYYY-MM-DD HH:mm`) and push quick notes/files straight to Saved Messages (`me`) |
 | `away` | `away`, `away start` | Cooldown-protected incoming DM auto-responder with `{first_name}`/spintax, `--until`, `--contacts-only`, and bot/`777000` guards |
@@ -143,7 +143,7 @@ mirrorgram broadcast history --id 1
 ```bash
 # Triage unread DMs interactively, bulk mark channels/bots read, or mute inactive chats
 mirrorgram inbox unread --type dm --interactive
-mirrorgram inbox read --channels --bots --dry-run
+mirrorgram inbox mark-read --channels --bots --dry-run
 mirrorgram inbox mute --inactive 30d -y
 
 # Preview and safely clean self-authored messages, service notices, or dead DMs

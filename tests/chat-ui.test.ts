@@ -34,7 +34,6 @@ import { formatScorecardLines } from '../src/core/progress.ts';
 const BASE_STATUS: ChatStatusMeta = {
   modelMode: 'auto',
   modelId: 'gemini-3.5-flash-lite',
-  allowBeta: false,
   sessionTokens: 120,
   localSavedCount: 2,
 };
@@ -193,7 +192,7 @@ test('width safety at cols = 48, 80, and 120', () => {
     const header = renderHeaderLines({
       version: '1.0.4',
       cwd: '/very/deep/nested/directory/path/that/could/overflow/narrow/termux/screens',
-      statusMeta: { ...BASE_STATUS, allowBeta: true },
+      statusMeta: BASE_STATUS,
       columns: cols,
       theme,
     });

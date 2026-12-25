@@ -26,7 +26,7 @@ export const CREDIT_ASCII = 'MirrorGram - crafted by Hanzala Bhoraniya';
 
 const ESC = '\x1b';
 const BEL = '\x07';
-const ANSI_RE = /\x1B(?:\[[0-9;?]*[A-Za-z]|\][^\x07]*\x07)/g;
+const ANSI_RE = /\x1B(?:\[[0-9;?]*[A-Za-z]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
 
 export interface ProgressStreamLike {
   isTTY?: boolean;
@@ -731,15 +731,15 @@ export function createByteProgress(
     elapsedStr: string,
     detail?: string
   ) => {
-    const cols = r.columns;
-    const compact = cols < 64;
+    const maxCols = Math.max(20, r.columns - 1);
+    const compact = r.columns < 64;
     const isIndet = totalBytes <= 0;
     const ratio = isIndet ? 0 : Math.max(0, Math.min(1, currentBytes / totalBytes));
     const currentFrame = isIndet ? frameIdx++ : undefined;
 
     if (headerLine && !hasPrintedHeader) {
       hasPrintedHeader = true;
-      const shownHdr = truncate(headerLine, Math.max(8, cols));
+      const shownHdr = truncate(headerLine, Math.max(8, maxCols));
       r.stream.write(`\r${r.cEdge}${shownHdr}${r.cReset}${ESC}[K\n`);
     }
 
@@ -747,58 +747,86 @@ export function createByteProgress(
     let right1 = isIndet
       ? `${formatBytes(currentBytes)} downloaded`
       : `${pct}% ${r.gSep} ${speedStr}`;
-    if (right1.length > Math.max(8, cols - 7)) {
+    if (visibleLength(right1) > Math.max(8, maxCols - 7)) {
       right1 = isIndet ? formatBytes(currentBytes) : `${pct}%`;
     }
-    if (right1.length > Math.max(4, cols - 7)) {
-      right1 = truncate(right1, Math.max(4, cols - 7));
+    if (visibleLength(right1) > Math.max(4, maxCols - 7)) {
+      right1 = truncate(right1, Math.max(4, maxCols - 7));
     }
+    const right1Len = visibleLength(right1);
     const rawCredit = pickCreditText(r, opts.creditText);
-    const maxCreditCols = Math.max(6, cols - right1.length - 1);
+    const maxCreditCols = Math.max(1, maxCols - right1Len - 1);
     const shownCredit = truncate(rawCredit, maxCreditCols);
-    const gap1 = Math.max(1, cols - shownCredit.length - right1.length);
+    const creditLen = visibleLength(shownCredit);
+    const gap1 = Math.max(1, maxCols - creditLen - right1Len);
     const line1 = `${renderSpotlightCredit(r, shownCredit, ratio, currentFrame)}${' '.repeat(gap1)}${r.cDim}${right1}${r.cReset}`;
 
     // Line 2: Step/filename label + razor-thin hairline track + byte details
+    // Pick the richest metrics string that preserves elapsed/ETA cleanly without clipping at maxCols.
+    const curStr = formatBytes(currentBytes);
+    const totStr = formatBytes(totalBytes);
+    const etaStr = isIndet ? '' : formatEta(totalBytes - currentBytes, smoothSpeed);
+    const minReserveForBar = 6;
     let metrics2 = '';
     if (isIndet) {
-      metrics2 = compact
-        ? `${formatBytes(currentBytes)} downloaded`
-        : `${formatBytes(currentBytes)} downloaded ${r.gSep} ${speedStr} ${r.gSep} ${elapsedStr}`;
-    } else {
-      const etaStr = formatEta(totalBytes - currentBytes, smoothSpeed);
-      if (cols >= 76) {
-        metrics2 = `${formatBytes(currentBytes)} / ${formatBytes(totalBytes)} ${r.gSep} ETA ${etaStr} ${r.gSep} ${elapsedStr}`;
-      } else if (!compact) {
-        metrics2 = `${formatBytes(currentBytes)} / ${formatBytes(totalBytes)} ${r.gSep} ETA ${etaStr}`;
+      const full = `${curStr} downloaded ${r.gSep} ${speedStr} ${r.gSep} ${elapsedStr}`;
+      const med = `${curStr} ${r.gSep} ${speedStr} ${r.gSep} ${elapsedStr}`;
+      const short = `${curStr} downloaded`;
+      if (!compact && visibleLength(full) + minReserveForBar + 1 <= maxCols) {
+        metrics2 = full;
+      } else if (!compact && visibleLength(med) + minReserveForBar + 1 <= maxCols) {
+        metrics2 = med;
+      } else if (visibleLength(short) + minReserveForBar + 1 <= maxCols) {
+        metrics2 = short;
       } else {
-        metrics2 = `${formatBytes(currentBytes)}/${formatBytes(totalBytes)}`;
+        metrics2 = curStr;
+      }
+    } else {
+      const full = `${curStr} / ${totStr} ${r.gSep} ETA ${etaStr} ${r.gSep} ${elapsedStr}`;
+      const noEta = `${curStr} / ${totStr} ${r.gSep} ${elapsedStr}`;
+      const noElapsed = `${curStr} / ${totStr} ${r.gSep} ETA ${etaStr}`;
+      const tight = `${curStr}/${totStr}`;
+      if (!compact && visibleLength(full) + minReserveForBar + 1 <= maxCols) {
+        metrics2 = full;
+      } else if (!compact && visibleLength(noEta) + minReserveForBar + 1 <= maxCols) {
+        metrics2 = noEta;
+      } else if (!compact && visibleLength(noElapsed) + minReserveForBar + 1 <= maxCols) {
+        metrics2 = noElapsed;
+      } else {
+        metrics2 = tight;
       }
     }
 
-    const maxMetricsCols = Math.max(8, cols - 8);
-    if (metrics2.length > maxMetricsCols) {
-      metrics2 = isIndet
-        ? truncate(formatBytes(currentBytes), maxMetricsCols)
-        : truncate(`${formatBytes(currentBytes)}/${formatBytes(totalBytes)}`, maxMetricsCols);
+    if (visibleLength(metrics2) > maxCols) {
+      metrics2 = truncate(metrics2, maxCols);
     }
+    const metrics2Len = visibleLength(metrics2);
 
+    // Shrink label first, then shrink hairline track, never overflowing maxCols.
     const labelRaw = detail && !compact ? `${label} (${detail})` : label;
-    const minTrackW = compact ? 8 : 12;
-    const maxLabelW = compact ? 10 : Math.min(24, Math.floor(cols * 0.28));
-    let labelBudget = Math.max(0, cols - metrics2.length - minTrackW - 2);
+    const minTrackW = compact ? 6 : 8;
+    const maxLabelW = compact ? 10 : Math.min(24, Math.floor(maxCols * 0.28));
+    let labelBudget = Math.max(0, maxCols - metrics2Len - minTrackW - 2);
     if (labelBudget < 6) {
       labelBudget = 0;
     } else {
       labelBudget = Math.min(maxLabelW, labelBudget);
     }
     const shownLabel = labelBudget > 0 ? truncate(labelRaw, labelBudget) : '';
-    const labelPartLen = shownLabel ? shownLabel.length + 1 : 0;
-    const trackW = Math.max(6, cols - labelPartLen - metrics2.length - 1);
-    const bar2 = buildHairlineBar(r, trackW, ratio, currentFrame);
-    const line2 = shownLabel
-      ? `${shownLabel} ${bar2} ${r.cDim}${metrics2}${r.cReset}`
-      : `${bar2} ${r.cDim}${metrics2}${r.cReset}`;
+    const labelPartLen = shownLabel ? visibleLength(shownLabel) + 1 : 0;
+    const rawTrackW = maxCols - labelPartLen - metrics2Len - 1;
+    const trackW = rawTrackW >= 4 ? rawTrackW : 0;
+    let line2 = '';
+    if (trackW > 0) {
+      const bar2 = buildHairlineBar(r, trackW, ratio, currentFrame);
+      line2 = shownLabel
+        ? `${shownLabel} ${bar2} ${r.cDim}${metrics2}${r.cReset}`
+        : `${bar2} ${r.cDim}${metrics2}${r.cReset}`;
+    } else if (shownLabel && labelPartLen + metrics2Len <= maxCols) {
+      line2 = `${shownLabel} ${r.cDim}${metrics2}${r.cReset}`;
+    } else {
+      line2 = `${r.cDim}${metrics2}${r.cReset}`;
+    }
 
     if (!hasDrawnTwoLines) {
       writeFrameSync(r, `\r${line1}${ESC}[K\n\r${line2}${ESC}[K`);
@@ -937,43 +965,55 @@ export function createByteProgress(
       if (!r.json) {
         if (r.interactive) {
           if (useSpotlight) {
-            const cols = r.columns;
+            const maxCols = Math.max(20, r.columns - 1);
             if (headerLine && !hasPrintedHeader) {
               hasPrintedHeader = true;
-              r.stream.write(`\r${r.cEdge}${truncate(headerLine, Math.max(8, cols))}${r.cReset}${ESC}[K\n`);
+              r.stream.write(`\r${r.cEdge}${truncate(headerLine, Math.max(8, maxCols))}${r.cReset}${ESC}[K\n`);
             }
             // Snap Line 1 to full illuminated credit + green ✓ (OK ASCII fallback)
             const rawCredit = pickCreditText(r, opts.creditText);
-            const maxCreditCols = Math.max(6, cols - r.gCheck.length - 1);
+            const checkLen = visibleLength(r.gCheck);
+            const maxCreditCols = Math.max(1, maxCols - checkLen - 1);
             const shownCredit = truncate(rawCredit, maxCreditCols);
-            const gap1 = Math.max(1, cols - shownCredit.length - r.gCheck.length);
+            const gap1 = Math.max(1, maxCols - visibleLength(shownCredit) - checkLen);
             const doneLine1 = `${renderSpotlightCredit(r, shownCredit, 1, undefined, true)}${' '.repeat(gap1)}${r.cOk}${r.gCheck}${r.cReset}`;
 
-            // Snap Line 2 to full cyan track + final size & total time (preserve summaryText when supplied)
+            // Snap Line 2 to full cyan track + final size & total time (strictly within maxCols)
             let doneLine2 = '';
             if (summaryText) {
               const tail = elapsed;
-              const minBar = 6;
-              const reserveWithBar = tail.length + minBar + 2;
-              if (summaryText.length + reserveWithBar <= cols) {
-                const trackW = Math.min(28, cols - summaryText.length - tail.length - 2);
+              const summaryLen = visibleLength(summaryText);
+              const tailLen = visibleLength(tail);
+              const minBar = 4;
+              if (summaryLen + tailLen + minBar + 2 <= maxCols) {
+                const trackW = Math.min(28, maxCols - summaryLen - tailLen - 2);
                 const fullBar = buildHairlineBar(r, trackW, 1);
                 doneLine2 = `${summaryText} ${fullBar} ${r.cDim}${tail}${r.cReset}`;
-              } else if (summaryText.length + 1 + tail.length <= cols) {
+              } else if (summaryLen + 1 + tailLen <= maxCols) {
                 doneLine2 = `${summaryText} ${r.cDim}${tail}${r.cReset}`;
               } else {
-                doneLine2 = truncate(summaryText, cols);
+                doneLine2 = truncate(summaryText, maxCols);
               }
             } else {
-              const right2 = `${finalSize} ${r.gSep} ${elapsed}`;
-              const maxLbl = Math.max(0, cols - right2.length - 8);
+              const compactDone = r.columns < 64;
+              const fullRight = `${finalSize} ${r.gSep} ${elapsed}`;
+              const right2 =
+                compactDone && visibleLength(fullRight) + 6 + 1 > maxCols ? finalSize : fullRight;
+              const right2Len = visibleLength(right2);
+              const maxLbl = Math.max(0, maxCols - right2Len - 6);
               const shownLbl = maxLbl >= 6 ? truncate(label, Math.min(24, maxLbl)) : '';
-              const lblLen = shownLbl ? shownLbl.length + 1 : 0;
-              const trackW = Math.max(6, cols - lblLen - right2.length - 1);
-              const fullBar = buildHairlineBar(r, trackW, 1);
-              doneLine2 = shownLbl
-                ? `${shownLbl} ${fullBar} ${r.cDim}${right2}${r.cReset}`
-                : `${fullBar} ${r.cDim}${right2}${r.cReset}`;
+              const lblLen = shownLbl ? visibleLength(shownLbl) + 1 : 0;
+              const rawTrackW = maxCols - lblLen - right2Len - 1;
+              if (rawTrackW >= 4) {
+                const fullBar = buildHairlineBar(r, rawTrackW, 1);
+                doneLine2 = shownLbl
+                  ? `${shownLbl} ${fullBar} ${r.cDim}${right2}${r.cReset}`
+                  : `${fullBar} ${r.cDim}${right2}${r.cReset}`;
+              } else if (shownLbl && lblLen + right2Len <= maxCols) {
+                doneLine2 = `${shownLbl} ${r.cDim}${right2}${r.cReset}`;
+              } else {
+                doneLine2 = `${r.cDim}${truncate(right2, maxCols)}${r.cReset}`;
+              }
             }
 
             if (hasDrawnTwoLines) {

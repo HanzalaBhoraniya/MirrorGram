@@ -1,9 +1,9 @@
-import type { Command } from 'commander';
+import { Option, type Command } from 'commander';
 import { executeAgentAction, type AgentCmdOptions } from './do.ts';
 
 function attachAgentOptions(cmd: Command): Command {
   return cmd
-    .option('--allow-beta', 'Allow experimental (beta) actions with mandatory dry-run preview first')
+    .addOption(new Option('--allow-beta').hideHelp())
     .option('--max-turns <n>', 'Maximum clarification turns before stopping (1-20, default 8)')
     .option('--model <model>', 'Override Gemini model ID for this run')
     .option('--no-history', 'Disable saving non-sensitive prompts to local history');

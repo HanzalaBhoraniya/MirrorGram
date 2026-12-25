@@ -472,3 +472,51 @@ test('CLI version and help show subtle creator attribution without polluting non
   assert.match(cleanHelp, /MirrorGram — crafted by Hanzala Bhoraniya/);
   assert.match(cleanHelp, /https:\/\/github\.com\/HanzalaBhoraniya\/MirrorGram/);
 });
+
+test('Spotlight Sweep respects columns - 1 safety margin and never clips 25.4s or 2m 01s', () => {
+  for (const cols of [48, 64, 80, 100, 120]) {
+    let clock = 0;
+    const mock = makeMockStream({ isTTY: true, columns: cols });
+    const bar = createByteProgress('mirrorgram-windows-x64.exe', 157 * 1024 * 1024, {
+      stream: mock.stream,
+      color: true,
+      unicode: true,
+      osc: false,
+      columns: cols,
+      spotlight: true,
+      headerLine: '[2/3] Downloading mirrorgram-windows-x64.exe',
+      env: { WT_SESSION: '1', COLORTERM: 'truecolor' },
+      now: () => clock,
+    });
+
+    clock = 25_400;
+    bar.update(78 * 1024 * 1024);
+    const frame25 = stripAnsiText(mock.chunks[mock.chunks.length - 1] ?? '').replace(/\x1b\[1A/g, '');
+    if (cols >= 80) {
+      assert.match(frame25, /25\.4s/, `cols=${cols} clipped 25.4s in: ${JSON.stringify(frame25)}`);
+    }
+
+    clock = 121_000;
+    bar.update(130 * 1024 * 1024);
+    const frame121 = stripAnsiText(mock.chunks[mock.chunks.length - 1] ?? '').replace(/\x1b\[1A/g, '');
+    if (cols >= 80) {
+      assert.match(frame121, /2m 01s/, `cols=${cols} clipped 2m 01s in: ${JSON.stringify(frame121)}`);
+    }
+
+    bar.finish('[3/3] Updated v1.0.10 -> v1.0.11 via delta patch (412 KB downloaded, saved 156.9 MB)');
+
+    const maxAllowed = cols - 1;
+    for (const chunk of mock.chunks) {
+      const cleaned = stripAnsiText(chunk);
+      for (const seg of cleaned.split('\n')) {
+        const line = seg.replace(/\r/g, '');
+        if (!line) continue;
+        assert.ok(
+          visibleLength(line) <= maxAllowed,
+          `spotlight line at cols=${cols} exceeded maxCols=${maxAllowed} (${visibleLength(line)}): "${line}"`
+        );
+      }
+    }
+  }
+});
+

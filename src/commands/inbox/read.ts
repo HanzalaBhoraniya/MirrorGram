@@ -39,7 +39,8 @@ function sleepMs(ms: number): Promise<void> {
 export function registerInboxReadCommand(inboxCmd: Command): void {
   inboxCmd
     .command('read')
-    .description('Bulk mark unread channels, bots, groups, DMs, or a specific chat as read')
+    .alias('mark-read')
+    .description('Bulk mark unread channels, bots, groups, DMs, or a specific chat as read (clears unread badges only)')
     .option('--channels', 'Mark all unread broadcast channels as read')
     .option('--bots', 'Mark all unread bot chats as read')
     .option('--groups', 'Mark all unread basic groups and supergroups as read')

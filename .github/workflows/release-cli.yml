@@ -36,7 +36,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: '1.4.5'
 
       - name: Install dependencies
         run: npm ci || npm install
@@ -84,9 +84,14 @@ jobs:
           bun build src/cli.ts --compile --minify --target=bun-darwin-arm64 --outfile=dist/mirrorgram-macos-arm64
           bun build src/cli.ts --compile --minify --target=bun-linux-arm64 --outfile=dist/mirrorgram-android-arm64
 
-          (cd dist && sha256sum mirrorgram-* > SHA256SUMS.txt)
-          ls -lh dist/
-          cat dist/SHA256SUMS.txt
+          # Keep raw binaries intact for older v1.0.x updaters and create .gz archives alongside them
+          for bin in \
+            dist/mirrorgram-windows-x64.exe \
+            dist/mirrorgram-linux-x64 \
+            dist/mirrorgram-macos-arm64 \
+            dist/mirrorgram-android-arm64; do
+            gzip -9 -k -f "$bin"
+          done
 
           # Verify all 4 binaries exist and are at least 1 MB (1,048,576 bytes)
           MIN_BYTES=1048576
@@ -96,20 +101,13 @@ jobs:
             dist/mirrorgram-macos-arm64 \
             dist/mirrorgram-android-arm64; do
             test -s "$bin" || { echo "ERROR: Missing or empty binary: $bin" >&2; exit 1; }
+            test -s "${bin}.gz" || { echo "ERROR: Missing or empty compressed archive: ${bin}.gz" >&2; exit 1; }
             size="$(stat -c%s "$bin")"
             if [ "$size" -lt "$MIN_BYTES" ]; then
               echo "ERROR: Binary $bin is smaller than 1 MB (${size} bytes)" >&2
               exit 1
             fi
           done
-
-          # Verify SHA256SUMS.txt exists, is non-empty, and has all 4 hashes
-          test -s dist/SHA256SUMS.txt || { echo "ERROR: Missing or empty dist/SHA256SUMS.txt" >&2; exit 1; }
-          SUM_COUNT="$(wc -l < dist/SHA256SUMS.txt | tr -d ' ')"
-          if [ "$SUM_COUNT" -lt 4 ]; then
-            echo "ERROR: Expected 4 checksum entries in dist/SHA256SUMS.txt, found ${SUM_COUNT}" >&2
-            exit 1
-          fi
 
           # Smoke-test compiled Linux binary on runner (clean temp dir + --version check)
           chmod +x dist/mirrorgram-linux-x64
@@ -122,6 +120,40 @@ jobs:
           TMP_COLD="$(mktemp -d)"
           TELEGRAM_STUDIO_DATA_DIR="$TMP_COLD" ./dist/mirrorgram-linux-x64 audit db --json
           rm -rf "$TMP_COLD"
+
+      - name: Generate binary delta patches (binpatch)
+        id: binpatch
+        uses: BYK/binpatch/action@0.4.2
+        continue-on-error: true
+        with:
+          mode: generate-release
+          github-repo: ${{ github.repository }}
+          release-tag-prefix: 'v'
+          new-binaries-dir: dist
+          new-gz-dir: dist
+          patches-dir: patches
+          binary-glob: 'mirrorgram-*'
+          max-ratio: '50'
+          github-token: ${{ github.token }}
+
+      - name: Stage patches and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for patch_file in patches/*.patch; do
+            cp -f "$patch_file" dist/
+          done
+          (cd dist && sha256sum mirrorgram-* > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+          # Verify SHA256SUMS.txt exists, is non-empty, and covers at least raw + .gz assets (8 entries)
+          test -s dist/SHA256SUMS.txt || { echo "ERROR: Missing or empty dist/SHA256SUMS.txt" >&2; exit 1; }
+          SUM_COUNT="$(wc -l < dist/SHA256SUMS.txt | tr -d ' ')"
+          if [ "$SUM_COUNT" -lt 8 ]; then
+            echo "ERROR: Expected at least 8 checksum entries (4 raw + 4 .gz) in dist/SHA256SUMS.txt, found ${SUM_COUNT}" >&2
+            exit 1
+          fi
 
       - name: Create and push Git tag
         run: |

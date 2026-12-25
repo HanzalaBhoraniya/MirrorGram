@@ -57,11 +57,12 @@ export const ACTION_DOMAINS = [
   'away',
   'schedule',
   'note',
+  'group',
 ] as const;
 
 export type ActionDomain = (typeof ACTION_DOMAINS)[number];
 export type RiskTier = 'read' | 'confirm' | 'destructive';
-export type ActionStatus = 'core' | 'beta';
+export type ActionStatus = 'core';
 
 export interface ParamPropertySchema {
   type: 'string' | 'number' | 'boolean' | 'array';
@@ -166,25 +167,26 @@ export interface DomainSummaryInfo {
 }
 
 export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
-  { domain: 'channel', summary: 'List saved channels, inspect permission matrix, or repair/toggle role (repair is beta)', status: 'core' },
+  { domain: 'channel', summary: 'List saved channels, inspect permission matrix, or repair/toggle role for ONE saved channel (does NOT update MirrorGram CLI—use update)', status: 'core' },
   { domain: 'chat', summary: 'Resolve any DM/group/channel/"me", list members, unread flag, archive/folders, join, leave', status: 'core' },
-  { domain: 'msg', summary: 'Search, read, send, forward/copy, edit, pin, react, or delete specific messages', status: 'core' },
-  { domain: 'backup', summary: 'Adaptive forward/relay backups, Forum Topics, protected relay, and catch-up sync', status: 'core' },
+  { domain: 'msg', summary: 'Search, read text, send, forward/copy, edit, pin, react, or delete specific messages', status: 'core' },
+  { domain: 'backup', summary: 'Adaptive forward/relay backups, Forum Topics, protected relay, and catch-up sync (does NOT update MirrorGram CLI—use update)', status: 'core' },
   { domain: 'download', summary: 'Search videos, preflight range/disk space, and download ranges or filtered media', status: 'core' },
   { domain: 'catalog', summary: 'Build A4 Pure Photo Book / Visual Catalog PDFs and image list channels', status: 'core' },
   { domain: 'rebrand', summary: 'Preview HTML caption rebranding rules and 1,024-char limits', status: 'core' },
   { domain: 'export', summary: 'Export channel history to JSON, NDJSON, Markdown, or dark-mode HTML', status: 'core' },
   { domain: 'watch', summary: 'Start real-time live mirroring daemon (with optional Gemini filter/translate)', status: 'core' },
-  { domain: 'audit', summary: 'Verify SQLite integrity and inspect redacted diagnostic logs', status: 'core' },
-  { domain: 'update', summary: 'Check GitHub Releases and apply verified self-update in-place', status: 'core' },
-  { domain: 'inbox', summary: 'List unread dialogs (core); bulk mark-read and mute/unmute (beta)', status: 'core' },
+  { domain: 'audit', summary: 'Verify SQLite integrity and inspect redacted diagnostic logs (does NOT update MirrorGram CLI—use update)', status: 'core' },
+  { domain: 'update', summary: 'Check GitHub Releases and apply verified MirrorGram CLI self-update in-place', status: 'core' },
+  { domain: 'inbox', summary: 'read/list incoming & unread DMs/chats (inbox.unread), bulk mark-as-read (inbox.mark_read), or bulk mute/unmute', status: 'core' },
   { domain: 'launch', summary: 'Preflight-check Telegram group rules, slowmode, permissions, and mod bots', status: 'core' },
-  { domain: 'ai', summary: 'Check cached Gemini connection status and local archive stats', status: 'core' },
-  { domain: 'clean', summary: '[beta] Delete own messages, service notices, or dead-account DMs', status: 'beta' },
-  { domain: 'broadcast', summary: '[beta] Send paced DM campaigns to contact groups', status: 'beta' },
-  { domain: 'away', summary: '[beta] Run cooldown-protected DM auto-responder', status: 'beta' },
-  { domain: 'schedule', summary: '[beta] Schedule native server-side messages', status: 'beta' },
-  { domain: 'note', summary: '[beta] Save a quick note or file to Saved Messages (me)', status: 'beta' },
+  { domain: 'ai', summary: 'Check cached Gemini connection status and local archive stats (does NOT run full CLI doctor diagnostics)', status: 'core' },
+  { domain: 'clean', summary: 'Bulk delete own messages, service notices, or dead-account DMs by date/filter (use msg.delete for single IDs; dry-run preview mandatory)', status: 'core' },
+  { domain: 'broadcast', summary: 'Send paced DM campaigns to contact groups (use msg.send for one DM; dry-run preview mandatory)', status: 'core' },
+  { domain: 'away', summary: 'Run cooldown-protected DM auto-responder', status: 'core' },
+  { domain: 'schedule', summary: 'List, add, or remove native server-side scheduled messages', status: 'core' },
+  { domain: 'note', summary: 'Save a quick note or file to Saved Messages (me)', status: 'core' },
+  { domain: 'group', summary: 'List saved contact groups for broadcast campaigns', status: 'core' },
 ];
 
 const SHELL_META_RE = /[;&|`$<>]|\$\(|[\r\n\0]/;
@@ -211,6 +213,111 @@ export function quoteCliArg(value: string): string {
   return `"${clean.replace(/(["\\`$])/g, '\\$1')}"`;
 }
 
+const ANGLE_PLACEHOLDER_RE = /^<[^<>]+>$/;
+const PLACEHOLDER_TOKENS = new Set<string>([
+  'tbd',
+  'todo',
+  'none',
+  'null',
+  'undefined',
+  'n/a',
+  'na',
+  'channel_id',
+  'chat_id',
+  'peer_id',
+  'user_id',
+  'msg_id',
+  'message_id',
+  'unknown',
+  'placeholder',
+  'your_channel',
+  'your_chat',
+  'default',
+]);
+
+const TARGET_FIELD_NAMES = new Set<string>([
+  'channel',
+  'peer',
+  'source',
+  'dest',
+  'target',
+  'chat',
+  'from',
+  'to',
+  'query',
+]);
+
+const TELEGRAM_HANDLE_RE = /^@[A-Za-z0-9_]{3,64}$/;
+const TELEGRAM_URL_RE = /^https?:\/\/(?:t\.me|telegram\.me)\/[A-Za-z0-9_+][A-Za-z0-9_+/?=&%-]*$/i;
+const TELEGRAM_NUMERIC_ID_RE = /^(?:-100\d+|\d+|-\d+)$/;
+const BARE_PUNCTUATION_ONLY_RE = /^[\s\-_./:@#]+$/;
+
+/**
+ * Returns true when a value is empty, whitespace-only, null/undefined, or a common LLM placeholder.
+ */
+export function isPlaceholderValue(
+  value: unknown,
+  options: { allowDefault?: boolean } = {}
+): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (ANGLE_PLACEHOLDER_RE.test(trimmed)) return true;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'default' && options.allowDefault) return false;
+  return PLACEHOLDER_TOKENS.has(lower);
+}
+
+/**
+ * Validates that a value is a non-empty, non-placeholder string.
+ */
+export function assertNonEmptyString(
+  value: unknown,
+  fieldName: string,
+  options: { allowDefault?: boolean } = {}
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (value === undefined || value === null) {
+    return { ok: false, error: `Missing required string argument "${fieldName}".` };
+  }
+  if (typeof value !== 'string') {
+    return { ok: false, error: `Argument "${fieldName}" must be a non-empty string.` };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { ok: false, error: `Required argument "${fieldName}" cannot be empty or whitespace.` };
+  }
+  if (isPlaceholderValue(trimmed, options)) {
+    return {
+      ok: false,
+      error: `Argument "${fieldName}" cannot be a placeholder value ("${trimmed}").`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+/**
+ * Validates basic shape for Telegram peer/channel/ID/target strings.
+ * Accepts numeric IDs (-100.../digits), @handles, "me", valid t.me URLs, or trimmed non-empty titles.
+ */
+export function isValidTelegramTarget(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || isPlaceholderValue(trimmed)) return false;
+  if (trimmed.toLowerCase() === 'me') return true;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || /(?:^|\/)(?:t\.me|telegram\.me)\//i.test(trimmed)) {
+    const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    return TELEGRAM_URL_RE.test(normalized);
+  }
+  if (trimmed.startsWith('@')) {
+    return TELEGRAM_HANDLE_RE.test(trimmed);
+  }
+  if (/^-?\d+$/.test(trimmed)) {
+    return TELEGRAM_NUMERIC_ID_RE.test(trimmed) && !/^-?0+$/.test(trimmed);
+  }
+  if (BARE_PUNCTUATION_ONLY_RE.test(trimmed)) return false;
+  return trimmed.length >= 1;
+}
+
 function rejectUnknownKeys(
   raw: Record<string, unknown>,
   allowedKeys: readonly string[]
@@ -234,6 +341,8 @@ function validateSafeString(
   opts: {
     required?: boolean;
     allowShellMeta?: boolean;
+    allowDefault?: boolean;
+    isTarget?: boolean;
     maxLen?: number;
     pattern?: RegExp;
     patternHint?: string;
@@ -241,7 +350,7 @@ function validateSafeString(
   } = {}
 ): { ok: true; value: string | undefined } | { ok: false; error: string } {
   const v = raw[key];
-  if (v === undefined || v === null || v === '') {
+  if (v === undefined || v === null) {
     if (opts.required) {
       return { ok: false, error: `Missing required string argument "${key}".` };
     }
@@ -253,9 +362,18 @@ function validateSafeString(
   const trimmed = v.trim();
   if (!trimmed) {
     if (opts.required) {
-      return { ok: false, error: `Argument "${key}" cannot be empty.` };
+      return { ok: false, error: `Required argument "${key}" cannot be empty.` };
     }
     return { ok: true, value: undefined };
+  }
+  if (opts.required) {
+    const check = assertNonEmptyString(trimmed, key, { allowDefault: opts.allowDefault });
+    if (!check.ok) return check;
+  } else if (isPlaceholderValue(trimmed, { allowDefault: opts.allowDefault }) && opts.isTarget) {
+    return {
+      ok: false,
+      error: `Argument "${key}" cannot be a placeholder value ("${trimmed}").`,
+    };
   }
   const maxLen = opts.maxLen ?? 300;
   if (trimmed.length > maxLen) {
@@ -271,6 +389,12 @@ function validateSafeString(
     return {
       ok: false,
       error: `Argument "${key}" must be one of: ${opts.enumValues.join(', ')}.`,
+    };
+  }
+  if (opts.isTarget && !isValidTelegramTarget(trimmed)) {
+    return {
+      ok: false,
+      error: `Argument "${key}" ("${trimmed}") is not a valid Telegram target (use a numeric ID, @handle, "me", t.me link, or channel title).`,
     };
   }
   if (opts.pattern && !opts.pattern.test(trimmed)) {
@@ -357,6 +481,8 @@ interface FieldSpec {
   type: 'string' | 'int' | 'boolean' | 'endpoint' | 'string[]' | 'int[]';
   required?: boolean;
   allowShellMeta?: boolean;
+  allowDefault?: boolean;
+  isTarget?: boolean;
   maxLen?: number;
   maxItems?: number;
   pattern?: RegExp;
@@ -487,6 +613,12 @@ function buildValidator(specs: Record<string, FieldSpec>): (rawParams: unknown) 
         const res = validateSafeString(obj, key, {
           required: spec.required,
           allowShellMeta: spec.allowShellMeta,
+          allowDefault: spec.allowDefault,
+          isTarget:
+            spec.isTarget ??
+            (TARGET_FIELD_NAMES.has(key) &&
+              !spec.enumValues &&
+              !spec.pattern),
           maxLen: spec.maxLen,
           pattern: spec.pattern,
           patternHint: spec.patternHint,
@@ -533,12 +665,67 @@ function formatFlagPairs(base: string, flags: Array<string | null | undefined | 
 }
 
 function optFlag(flag: string, value: unknown): string | null {
-  if (value === undefined || value === null || value === '') return null;
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
   return `${flag} ${quoteCliArg(String(value))}`;
 }
 
 function boolFlag(flag: string, value: unknown): string | null {
   return value === true ? flag : null;
+}
+
+const EMPTY_QUOTED_ARG_RE = /(?:^|\s)(?:""|'')(?=\s|$)/;
+const TRAILING_VALUE_FLAG_RE =
+  /(?:^|\s)(?:-[sdcpqtmgon]|--(?:dir|from|to|range|topic|types|ext|min-size|max-size|after|before|match|exclude-match|output|threads|accounts|role|limit|level|account|mode|format|ai-filter|translate|cooldown|until|at|file|inactive|reply-to|ids|id|emoji|folder-id))$/;
+
+function extractCommandBase(rawCmd: string): string {
+  const tokens = rawCmd.trim().split(/\s+/);
+  const base: string[] = [];
+  for (const tok of tokens) {
+    if (!tok || tok.startsWith('-') || tok.startsWith('"') || tok.startsWith("'")) break;
+    base.push(tok);
+    if (base.length >= 3) break;
+  }
+  return base.length > 0 ? base.join(' ') : 'mirrorgram';
+}
+
+function hasValidRequiredParams(
+  def: Pick<AgentActionDef, 'paramsSchema'>,
+  params: Record<string, unknown>
+): boolean {
+  const required = def.paramsSchema.required;
+  if (!required || required.length === 0) return true;
+  for (const key of required) {
+    const val = params[key];
+    if (parseStepReference(val)) continue;
+    const prop = def.paramsSchema.properties[key];
+    if (val === undefined || val === null) return false;
+    if (prop?.type === 'string') {
+      if (typeof val !== 'string' || isPlaceholderValue(val)) return false;
+    } else if (prop?.type === 'number') {
+      if (typeof val !== 'number' || !Number.isFinite(val)) return false;
+    } else if (prop?.type === 'array') {
+      if (!Array.isArray(val) || val.length === 0) return false;
+    }
+  }
+  return true;
+}
+
+function wrapActionBuildCommand(def: AgentActionDef): AgentActionDef['buildCommand'] {
+  const rawBuilder = def.buildCommand;
+  return (params: Record<string, unknown>): string => {
+    const safeParams = isPlainObject(params) ? params : {};
+    const sample = rawBuilder({});
+    const helpBase = extractCommandBase(sample);
+    if (!hasValidRequiredParams(def, safeParams)) {
+      return `${helpBase} --help`;
+    }
+    const built = rawBuilder(safeParams).trim();
+    if (!built || EMPTY_QUOTED_ARG_RE.test(built) || TRAILING_VALUE_FLAG_RE.test(built)) {
+      return `${helpBase} --help`;
+    }
+    return built;
+  };
 }
 
 function appendGlobalArgv(argv: string[], ctx: ActionRunContext, forceDryRun?: boolean): string[] {
@@ -691,7 +878,10 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     validate: buildValidator({
       dir: { type: 'string', required: true, maxLen: 260 },
     }),
-    buildCommand: (p) => `mirrorgram download --dir ${quoteCliArg(String(p.dir || '.'))} --dry-run`,
+    buildCommand: (p) =>
+      p.dir && typeof p.dir === 'string' && !isPlaceholderValue(p.dir)
+        ? `mirrorgram download --dir ${quoteCliArg(p.dir)} --dry-run`
+        : 'mirrorgram download --help',
     run: async (params) => inspectFolderAccess(String(params.dir || '.')),
   },
   {
@@ -911,7 +1101,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'inbox',
     riskTier: 'read',
     status: 'core',
-    summary: 'List unread Telegram dialogs filtered by type (all, dm, group, channel, bot).',
+    summary: 'List and read previews/senders of incoming and unread messages (DMs, groups, channels, bots) using messages.getDialogs. Read-only. Does NOT mark chats as read.',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1047,7 +1237,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'audit',
     riskTier: 'read',
     status: 'core',
-    summary: 'Run read-only SQLite PRAGMA integrity_check on tele_manager.db.',
+    summary: 'Run read-only SQLite PRAGMA integrity_check on tele_manager.db. Does NOT update or repair the MirrorGram CLI binary—use update.check / update.apply.',
     paramsSchema: {
       type: 'object',
       properties: {},
@@ -1238,7 +1428,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'backup',
     riskTier: 'confirm',
     status: 'core',
-    summary: 'Mirror/backup a source channel into a destination channel (adaptive forward or protected relay).',
+    summary: 'Mirror/backup a source channel into a destination channel (adaptive forward or protected relay). Does NOT catch-up sync existing destinations (use backup.sync).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1291,7 +1481,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'backup',
     riskTier: 'confirm',
     status: 'core',
-    summary: 'Catch-up sync one or all completed backup destination channels.',
+    summary: 'Catch-up sync one or all completed backup destination channels. Does NOT start a new full backup from scratch (use backup.run).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1498,14 +1688,58 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
   },
 
   // =========================================================================
-  // TIER 3 — BETA / HIGH-RISK ACTIONS (disabled unless --allow-beta)
+  // TIER 3 — DESTRUCTIVE / BULK & ADDITIONAL CORE ACTIONS (gated strictly by riskTier)
   // =========================================================================
+  {
+    name: 'schedule.list',
+    domain: 'schedule',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'List pending server-side scheduled messages for a chat or Saved Messages ("me"). Read-only.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'Target chat (@username, title, ID, or "me")', default: 'me' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      target: { type: 'string', maxLen: 200 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram schedule list', [
+        optFlag('-t', p.target || 'me'),
+        optFlag('--account', p.account),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['schedule', 'list', '-t', String(params.target || 'me')];
+      pushFlag(argv, '--account', params.account);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'group.list',
+    domain: 'group',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'List saved contact groups with member counts from SQLite. Read-only.',
+    paramsSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    validate: buildValidator({}),
+    buildCommand: () => 'mirrorgram group list',
+    run: async (_params, ctx) => runCliSubcommandInProcess(['group', 'list'], ctx),
+  },
   {
     name: 'clean.my_messages',
     domain: 'clean',
     riskTier: 'destructive',
-    status: 'beta',
-    summary: '[beta] Delete your own messages in a chat before a date or matching a regex (dry-run preview mandatory).',
+    status: 'core',
+    summary: 'Bulk delete your own messages in a chat before a date or matching a regex (dry-run preview mandatory; ignores -y). Does NOT delete specific single IDs (use msg.delete).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1544,8 +1778,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     name: 'clean.service',
     domain: 'clean',
     riskTier: 'destructive',
-    status: 'beta',
-    summary: '[beta] Remove join/leave/pin service notices in a group or channel (dry-run preview mandatory).',
+    status: 'core',
+    summary: 'Bulk remove join/leave/pin service notices in a group or channel (dry-run preview mandatory; ignores -y).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1576,8 +1810,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     name: 'clean.deleted_accounts',
     domain: 'clean',
     riskTier: 'destructive',
-    status: 'beta',
-    summary: '[beta] Purge dead DMs with deleted Telegram accounts (dry-run preview mandatory).',
+    status: 'core',
+    summary: 'Purge dead DMs with deleted Telegram accounts (dry-run preview mandatory; ignores -y).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1603,8 +1837,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     name: 'broadcast.run',
     domain: 'broadcast',
     riskTier: 'destructive',
-    status: 'beta',
-    summary: '[beta] Send paced, spintax-personalized DM campaign (dry-run preview mandatory).',
+    status: 'core',
+    summary: 'Send paced, spintax-personalized DM campaign to multiple recipients/groups (dry-run preview mandatory; ignores -y). Does NOT send a single DM (use msg.send).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1643,8 +1877,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     name: 'away.start',
     domain: 'away',
     riskTier: 'confirm',
-    status: 'beta',
-    summary: '[beta] Start cooldown-protected incoming DM auto-responder.',
+    status: 'core',
+    summary: 'Start cooldown-protected incoming DM auto-responder.',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1683,8 +1917,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     name: 'schedule.add',
     domain: 'schedule',
     riskTier: 'confirm',
-    status: 'beta',
-    summary: '[beta] Queue a native server-side scheduled message.',
+    status: 'core',
+    summary: 'Queue a native server-side scheduled message.',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1719,8 +1953,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     name: 'note.add',
     domain: 'note',
     riskTier: 'confirm',
-    status: 'beta',
-    summary: '[beta] Push a quick note or file straight to Saved Messages (me).',
+    status: 'core',
+    summary: 'Push a quick note or file straight to Saved Messages (me).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1747,11 +1981,11 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     },
   },
   {
-    name: 'inbox.read',
+    name: 'inbox.mark_read',
     domain: 'inbox',
-    riskTier: 'destructive',
-    status: 'beta',
-    summary: '[beta] Bulk mark channels, bots, groups, DMs, or a specific chat as read.',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Marks unread chats as read (clears unread badges ONLY). Does NOT read or show message contents—use inbox.unread or msg.read to view messages.',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1771,7 +2005,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       chat: { type: 'string', maxLen: 200 },
     }),
     buildCommand: (p) =>
-      formatFlagPairs('mirrorgram inbox read', [
+      formatFlagPairs('mirrorgram inbox mark-read', [
         boolFlag('--channels', p.channels),
         boolFlag('--bots', p.bots),
         boolFlag('--groups', p.groups),
@@ -1780,7 +2014,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         '--dry-run',
       ]),
     run: async (params, ctx) => {
-      const argv = ['inbox', 'read'];
+      const argv = ['inbox', 'mark-read'];
       if (params.channels === true) argv.push('--channels');
       if (params.bots === true) argv.push('--bots');
       if (params.groups === true) argv.push('--groups');
@@ -1793,8 +2027,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     name: 'inbox.mute',
     domain: 'inbox',
     riskTier: 'confirm',
-    status: 'beta',
-    summary: '[beta] Mute or unmute inactive chats or a specific chat.',
+    status: 'core',
+    summary: 'Mute or unmute inactive chats or a specific chat.',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1827,9 +2061,9 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
   {
     name: 'channel.repair',
     domain: 'channel',
-    riskTier: 'destructive',
-    status: 'beta',
-    summary: '[beta] Repair saved channel entity metadata or toggle SOURCE/DESTINATION role.',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Repairs Telegram access_hash / cached channel metadata or toggles role for ONE specific existing saved channel (requires non-empty target). Does NOT update, upgrade, or repair the MirrorGram CLI app itself—use update.check / update.apply for CLI updates.',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1840,15 +2074,17 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       additionalProperties: false,
     },
     validate: buildValidator({
-      channel: { type: 'string', required: true, maxLen: 200 },
+      channel: { type: 'string', required: true, isTarget: true, maxLen: 200 },
       toggle_role: { type: 'boolean' },
     }),
     buildCommand: (p) =>
-      formatFlagPairs('mirrorgram channel repair', [
-        quoteCliArg(String(p.channel || '')),
-        boolFlag('--toggle-role', p.toggle_role),
-        '--dry-run',
-      ]),
+      typeof p.channel === 'string' && !isPlaceholderValue(p.channel)
+        ? formatFlagPairs('mirrorgram channel repair', [
+            quoteCliArg(p.channel),
+            boolFlag('--toggle-role', p.toggle_role),
+            '--dry-run',
+          ])
+        : 'mirrorgram channel repair --help',
     run: async (params, ctx) => {
       const argv = ['channel', 'repair', String(params.channel)];
       if (params.toggle_role === true) argv.push('--toggle-role');
@@ -1960,7 +2196,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'msg',
     riskTier: 'read',
     status: 'core',
-    summary: 'Fetch specific message IDs or latest N (<=25) messages from a peer.',
+    summary: 'Fetch and display text/media metadata of specific message IDs or latest N (<=25) messages from a peer. Read-only. Does NOT mark chats as read (use inbox.mark_read for that).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -2060,7 +2296,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'msg',
     riskTier: 'confirm',
     status: 'core',
-    summary: 'Send one immediate text message (optional reply_to or local file) to a single resolved peer.',
+    summary: 'Send one immediate text message (optional reply_to or local file) to a single resolved peer. Does NOT send bulk campaigns (use broadcast.run).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -2218,7 +2454,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         emoji: { type: 'string', description: 'Reaction emoji (empty string clears reaction)' },
         account: { type: 'string', description: 'Optional account selector' },
       },
-      required: ['peer', 'id', 'emoji'],
+      required: ['peer', 'id'],
       additionalProperties: false,
     },
     outputsSchema: {
@@ -2244,7 +2480,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'chat',
     riskTier: 'confirm',
     status: 'core',
-    summary: 'Mark a dialog unread or read manually.',
+    summary: 'Manually mark a dialog unread (or clear the unread flag). Does NOT list incoming messages (use inbox.unread) or bulk-mark chats read (use inbox.mark_read).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -2341,17 +2577,24 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       type: 'object',
       properties: {
         force: { type: 'boolean', description: 'Reinstall even if already on latest version' },
+        full: { type: 'boolean', description: 'Skip delta patching and download the full release' },
       },
       additionalProperties: false,
     },
     outputsSchema: {
       updated: { type: 'boolean', description: 'Whether binary was updated' },
       latest_version: { type: 'string', description: 'Target release version' },
+      method: { type: 'string', description: 'Update method used (delta, gzip, raw, or none)' },
     },
     validate: buildValidator({
       force: { type: 'boolean' },
+      full: { type: 'boolean' },
     }),
-    buildCommand: (p) => formatFlagPairs('mirrorgram update', [boolFlag('--force', p.force)]),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram update', [
+        boolFlag('--force', p.force),
+        boolFlag('--full', p.full),
+      ]),
     run: async (params, ctx) => {
       const version = typeof packageJson?.version === 'string' ? packageJson.version : '1.0.0';
       return await runSelfUpdate({
@@ -2359,6 +2602,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         checkOnly: false,
         dryRun: ctx.dryRun,
         force: Boolean(params.force),
+        full: Boolean(params.full),
         progress: ctx.globalOpts.json
           ? false
           : { json: ctx.globalOpts.json, color: ctx.globalOpts.color, noAnim: ctx.globalOpts.noAnim },
@@ -2370,7 +2614,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'msg',
     riskTier: 'destructive',
     status: 'core',
-    summary: 'Delete specific message IDs (revoke:true for DMs/basic groups, channels.deleteMessages for channels). Dry-run preview mandatory; ignores -y in AI mode.',
+    summary: 'Delete specific message IDs (revoke:true for DMs/basic groups, channels.deleteMessages for channels). Dry-run preview mandatory; ignores -y in AI mode. Does NOT bulk-clean by date/regex (use clean.my_messages).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -2427,6 +2671,12 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
   },
 ];
 
+// Structurally guard every registered action's buildCommand() against empty/placeholder required args
+for (const action of ACTION_REGISTRY) {
+  (action as { buildCommand: AgentActionDef['buildCommand'] }).buildCommand =
+    wrapActionBuildCommand(action);
+}
+
 const ACTION_MAP = new Map<string, AgentActionDef>(
   ACTION_REGISTRY.map((a) => [a.name, a])
 );
@@ -2438,37 +2688,26 @@ export function getActionByName(name: string): AgentActionDef | undefined {
 /**
  * Returns the scoped subset of actions for Stage 2:
  * - All actions belonging to the selected domains
- * - Plus universal read-only helpers (channel.list, account.list, fs.inspect_folder)
- * - Beta actions are included in `availableActions` ONLY when `allowBeta` is true;
- *   otherwise they are returned in `disabledBetaInfo` so the LLM can politely explain
- *   the `--dry-run` manual command and `--allow-beta` flag without being allowed to invoke them.
+ * - Plus universal read-only helpers (channel.list, chat.resolve, account.list, fs.inspect_folder)
+ * Every implemented action is enabled by default; safety is enforced strictly by riskTier.
  */
 export function getScopedActionsForDomains(
-  domains: readonly string[],
-  options: { allowBeta?: boolean } = {}
+  domains: readonly string[]
 ): {
   readTools: AgentActionDef[];
   planActions: AgentActionDef[];
-  disabledBetaActions: AgentActionDef[];
   allAllowedNames: Set<string>;
 } {
   const domainSet = new Set<string>(domains);
   const universalSet = new Set<string>(UNIVERSAL_READ_ONLY_ACTIONS);
-  const allowBeta = Boolean(options.allowBeta);
 
   const readTools: AgentActionDef[] = [];
   const planActions: AgentActionDef[] = [];
-  const disabledBetaActions: AgentActionDef[] = [];
   const allAllowedNames = new Set<string>();
 
   for (const action of ACTION_REGISTRY) {
     const inScope = domainSet.has(action.domain) || universalSet.has(action.name);
     if (!inScope) continue;
-
-    if (action.status === 'beta' && !allowBeta) {
-      disabledBetaActions.push(action);
-      continue;
-    }
 
     allAllowedNames.add(action.name);
     if (action.riskTier === 'read') {
@@ -2478,7 +2717,7 @@ export function getScopedActionsForDomains(
     }
   }
 
-  return { readTools, planActions, disabledBetaActions, allAllowedNames };
+  return { readTools, planActions, allAllowedNames };
 }
 
 /**

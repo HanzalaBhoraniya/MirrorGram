@@ -622,8 +622,11 @@ printf '%sFetching latest release metadata from GitHub (%s/%s)...%s\n' "$C_DIM" 
 RELEASE_JSON_FILE="${TMP_DIR}/release.json"
 TAG_NAME=""
 BINARY_URL=""
+GZ_URL=""
 SUMS_URL=""
 ASSET_SIZE=0
+GZ_SIZE=0
+GZ_ASSET_NAME="${ASSET_NAME}.gz"
 
 http_fetch_file "$RELEASE_API_URL" "$RELEASE_JSON_FILE" "application/vnd.github+json"
 LATEST_STATUS="${HTTP_STATUS:-000}"
@@ -632,9 +635,13 @@ if [ "$LATEST_STATUS" = "200" ]; then
   RELEASE_JSON="$(cat "$RELEASE_JSON_FILE")"
   TAG_NAME="$(printf '%s' "$RELEASE_JSON" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
   BINARY_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/${ASSET_NAME}\"" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
+  GZ_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/${GZ_ASSET_NAME}\"" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
   SUMS_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*/SHA256SUMS\.txt"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
   if [ -n "$BINARY_URL" ]; then
     ASSET_SIZE="$(extract_asset_size "$RELEASE_JSON_FILE" "$ASSET_NAME")"
+  fi
+  if [ -n "$GZ_URL" ]; then
+    GZ_SIZE="$(extract_asset_size "$RELEASE_JSON_FILE" "$GZ_ASSET_NAME")"
   fi
 elif [ "$LATEST_STATUS" != "404" ]; then
   # Immediately fail with clear red message on rate limits (403/429), 5xx, or network errors
@@ -653,8 +660,12 @@ if [ -z "$BINARY_URL" ]; then
 
   if [ -n "$BINARY_URL" ]; then
     TAG_NAME="$(printf '%s' "$BINARY_URL" | sed -E 's#.*/releases/download/([^/]+)/[^/]+$#\1#')"
+    GZ_URL="$(printf '%s' "$RELEASES_LIST_JSON" | grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/releases/download/${TAG_NAME}/${GZ_ASSET_NAME}\"" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
     SUMS_URL="$(printf '%s' "$RELEASES_LIST_JSON" | grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/releases/download/${TAG_NAME}/SHA256SUMS\\.txt\"" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
     ASSET_SIZE="$(extract_asset_size "$RELEASES_LIST_FILE" "$ASSET_NAME")"
+    if [ -n "$GZ_URL" ]; then
+      GZ_SIZE="$(extract_asset_size "$RELEASES_LIST_FILE" "$GZ_ASSET_NAME")"
+    fi
   elif [ "$LATEST_STATUS" = "404" ]; then
     err "Fetching latest release metadata failed with HTTP 404 (Not Found) at ${RELEASE_API_URL}, and no published release in ${RELEASES_PAGE_URL} contains '${ASSET_NAME}' yet."
   else
@@ -665,124 +676,179 @@ fi
 [ -n "$TAG_NAME" ] || err "Could not determine release tag for '${ASSET_NAME}'. Check ${RELEASES_PAGE_URL}."
 
 TMP_BIN="${TMP_DIR}/${ASSET_NAME}"
-info "Downloading ${ASSET_NAME} (${TAG_NAME})..."
+TMP_GZ="${TMP_DIR}/${GZ_ASSET_NAME}"
 
-case "${ASSET_SIZE:-0}" in
-  ''|*[!0-9]*)
-    ASSET_SIZE=0
-    ;;
-esac
+download_asset_with_progress() {
+  local dl_url="$1"
+  local dl_dest="$2"
+  local dl_label="$3"
+  local dl_size="${4:-0}"
 
-if [ "$SPOTLIGHT_ENABLED" -eq 1 ] && command -v curl >/dev/null 2>&1; then
-  # Fall back to HTTP HEAD Content-Length when API metadata omitted asset size
-  if [ "$ASSET_SIZE" -le 0 ]; then
-    HEAD_CL="$(curl -fsIL -H "User-Agent: MirrorGram-Installer-Unix/1.0" "$BINARY_URL" 2>/dev/null | awk 'tolower($1)=="content-length:" { gsub(/[^0-9]/,"",$2); if ($2+0>0) cl=$2 } END { print cl+0 }' || true)"
-    case "${HEAD_CL:-0}" in
-      ''|*[!0-9]*) HEAD_CL=0 ;;
-    esac
-    ASSET_SIZE="$HEAD_CL"
-  fi
+  case "${dl_size:-0}" in
+    ''|*[!0-9]*) dl_size=0 ;;
+  esac
 
-  : > "$TMP_BIN"
-  : > "$CURL_ERR"
-  SPOTLIGHT_FIRST_DRAW=1
-  printf '\033[?25l'
-  CURSOR_HIDDEN=1
+  info "Downloading ${dl_label} (${TAG_NAME})..."
 
-  START_MS="$(now_ms)"
-  LAST_MS="$START_MS"
-  LAST_BYTES=0
-  SMOOTH_SPEED="0.0"
-  FRAME=0
-
-  curl -fL --silent --show-error -H "User-Agent: MirrorGram-Installer-Unix/1.0" "$BINARY_URL" -o "$TMP_BIN" 2>"$CURL_ERR" &
-  DL_PID=$!
-
-  while kill -0 "$DL_PID" 2>/dev/null; do
-    CUR_BYTES=0
-    if [ -f "$TMP_BIN" ]; then
-      CUR_BYTES="$(wc -c < "$TMP_BIN" | tr -d '[:space:]')"
-      case "$CUR_BYTES" in
-        ''|*[!0-9]*) CUR_BYTES=0 ;;
+  if [ "$SPOTLIGHT_ENABLED" -eq 1 ] && command -v curl >/dev/null 2>&1; then
+    if [ "$dl_size" -le 0 ]; then
+      local head_cl=""
+      head_cl="$(curl -fsIL -H "User-Agent: MirrorGram-Installer-Unix/1.0" "$dl_url" 2>/dev/null | awk 'tolower($1)=="content-length:" { gsub(/[^0-9]/,"",$2); if ($2+0>0) cl=$2 } END { print cl+0 }' || true)"
+      case "${head_cl:-0}" in
+        ''|*[!0-9]*) head_cl=0 ;;
       esac
+      dl_size="$head_cl"
     fi
 
-    NOW_MS="$(now_ms)"
-    ELAPSED_MS=$(( NOW_MS - START_MS ))
-    if [ "$ELAPSED_MS" -lt 1 ]; then ELAPSED_MS=1; fi
-    DT_MS=$(( NOW_MS - LAST_MS ))
+    : > "$dl_dest"
+    : > "$CURL_ERR"
+    SPOTLIGHT_FIRST_DRAW=1
+    printf '\033[?25l'
+    CURSOR_HIDDEN=1
 
-    if [ "$DT_MS" -ge 100 ] || [ "$FRAME" -eq 0 ]; then
-      if [ "$DT_MS" -gt 0 ]; then
-        SMOOTH_SPEED="$(awk -v cur="$CUR_BYTES" -v last="$LAST_BYTES" -v dt="$DT_MS" -v prev="$SMOOTH_SPEED" '
-          BEGIN {
-            inst = ((cur - last) / 1048576.0) / (dt / 1000.0);
-            if (inst < 0) inst = 0;
-            if (prev + 0 <= 0) printf "%.1f", inst;
-            else printf "%.1f", (prev * 0.6) + (inst * 0.4);
-          }
-        ')"
-      fi
-      LAST_BYTES="$CUR_BYTES"
-      LAST_MS="$NOW_MS"
+    local start_ms last_ms last_bytes smooth_speed frame
+    start_ms="$(now_ms)"
+    last_ms="$start_ms"
+    last_bytes=0
+    smooth_speed="0.0"
+    frame=0
 
-      if [ "$ASSET_SIZE" -gt 0 ]; then
-        PCT=$(( CUR_BYTES * 100 / ASSET_SIZE ))
-        if [ "$PCT" -gt 99 ]; then PCT=99; fi
-        emit_osc_progress 1 "$PCT"
-        render_spotlight_frame "$CUR_BYTES" "$ASSET_SIZE" "$SMOOTH_SPEED" "$ELAPSED_MS" "progress" "$FRAME"
-      else
-        emit_osc_progress 3 0
-        render_spotlight_frame "$CUR_BYTES" 0 "$SMOOTH_SPEED" "$ELAPSED_MS" "indeterminate" "$FRAME"
+    curl -fL --silent --show-error -H "User-Agent: MirrorGram-Installer-Unix/1.0" "$dl_url" -o "$dl_dest" 2>"$CURL_ERR" &
+    DL_PID=$!
+
+    while kill -0 "$DL_PID" 2>/dev/null; do
+      local cur_bytes=0
+      if [ -f "$dl_dest" ]; then
+        cur_bytes="$(wc -c < "$dl_dest" | tr -d '[:space:]')"
+        case "$cur_bytes" in
+          ''|*[!0-9]*) cur_bytes=0 ;;
+        esac
       fi
-      FRAME=$(( FRAME + 1 ))
+
+      local now_ts elapsed_ms dt_ms
+      now_ts="$(now_ms)"
+      elapsed_ms=$(( now_ts - start_ms ))
+      if [ "$elapsed_ms" -lt 1 ]; then elapsed_ms=1; fi
+      dt_ms=$(( now_ts - last_ms ))
+
+      if [ "$dt_ms" -ge 100 ] || [ "$frame" -eq 0 ]; then
+        if [ "$dt_ms" -gt 0 ]; then
+          smooth_speed="$(awk -v cur="$cur_bytes" -v last="$last_bytes" -v dt="$dt_ms" -v prev="$smooth_speed" '
+            BEGIN {
+              inst = ((cur - last) / 1048576.0) / (dt / 1000.0);
+              if (inst < 0) inst = 0;
+              if (prev + 0 <= 0) printf "%.1f", inst;
+              else printf "%.1f", (prev * 0.6) + (inst * 0.4);
+            }
+          ')"
+        fi
+        last_bytes="$cur_bytes"
+        last_ms="$now_ts"
+
+        if [ "$dl_size" -gt 0 ]; then
+          local pct=$(( cur_bytes * 100 / dl_size ))
+          if [ "$pct" -gt 99 ]; then pct=99; fi
+          emit_osc_progress 1 "$pct"
+          render_spotlight_frame "$cur_bytes" "$dl_size" "$smooth_speed" "$elapsed_ms" "progress" "$frame"
+        else
+          emit_osc_progress 3 0
+          render_spotlight_frame "$cur_bytes" 0 "$smooth_speed" "$elapsed_ms" "indeterminate" "$frame"
+        fi
+        frame=$(( frame + 1 ))
+      fi
+
+      sleep 0.1 2>/dev/null || sleep 1
+    done
+
+    local dl_exit=0
+    set +e
+    wait "$DL_PID"
+    dl_exit=$?
+    set -e
+    DL_PID=""
+
+    local end_ms total_elapsed_ms
+    end_ms="$(now_ms)"
+    total_elapsed_ms=$(( end_ms - start_ms ))
+    if [ "$total_elapsed_ms" -lt 100 ]; then total_elapsed_ms=100; fi
+
+    if [ "$dl_exit" -ne 0 ]; then
+      if [ "$CURSOR_HIDDEN" -eq 1 ]; then
+        printf '\033[?25h'
+        CURSOR_HIDDEN=0
+      fi
+      emit_osc_progress 2 100
+      return 1
     fi
 
-    sleep 0.1 2>/dev/null || sleep 1
-  done
+    local final_bytes
+    final_bytes="$(wc -c < "$dl_dest" | tr -d '[:space:]')"
+    case "$final_bytes" in
+      ''|*[!0-9]*) final_bytes=0 ;;
+    esac
+    if [ "$final_bytes" -le 0 ]; then
+      if [ "$CURSOR_HIDDEN" -eq 1 ]; then
+        printf '\033[?25h'
+        CURSOR_HIDDEN=0
+      fi
+      return 1
+    fi
 
-  set +e
-  wait "$DL_PID"
-  DL_EXIT=$?
-  set -e
-  DL_PID=""
-
-  END_MS="$(now_ms)"
-  TOTAL_ELAPSED_MS=$(( END_MS - START_MS ))
-  if [ "$TOTAL_ELAPSED_MS" -lt 100 ]; then TOTAL_ELAPSED_MS=100; fi
-
-  if [ "$DL_EXIT" -ne 0 ]; then
+    render_spotlight_frame "$final_bytes" "$final_bytes" "$smooth_speed" "$total_elapsed_ms" "done" "$frame"
     if [ "$CURSOR_HIDDEN" -eq 1 ]; then
       printf '\033[?25h'
       CURSOR_HIDDEN=0
     fi
-    emit_osc_progress 2 100
-    ERR_TEXT="$(tr '\n' ' ' < "$CURL_ERR" | sed -E 's/[[:space:]]+/ /g; s/^ | $//g')"
-    printf '%sError: Downloading %s (%s) failed%s. Check %s and retry.%s\n' \
-      "$C_RED" "$ASSET_NAME" "$TAG_NAME" "${ERR_TEXT:+ (${ERR_TEXT})}" "$RELEASES_PAGE_URL" "$C_RESET" >&2
-    exit 1
+    emit_osc_progress 0 0
+    return 0
+  else
+    local dl_start_ms dl_end_ms final_bytes
+    dl_start_ms="$(now_ms)"
+    http_fetch_file "$dl_url" "$dl_dest"
+    case "${HTTP_STATUS:-000}" in
+      200|201|202|206) ;;
+      *) return 1 ;;
+    esac
+    [ -s "$dl_dest" ] || return 1
+    dl_end_ms="$(now_ms)"
+    final_bytes="$(wc -c < "$dl_dest" | tr -d '[:space:]')"
+    printf '%s - 100%% (%s MB in %ss)\n' "$CREDIT_ASCII" "$(format_mb "$final_bytes")" "$(format_secs $(( dl_end_ms - dl_start_ms )))"
+    return 0
   fi
+}
 
-  FINAL_BYTES="$(wc -c < "$TMP_BIN" | tr -d '[:space:]')"
-  case "$FINAL_BYTES" in
-    ''|*[!0-9]*) FINAL_BYTES=0 ;;
-  esac
-  [ "$FINAL_BYTES" -gt 0 ] || err "Downloaded binary '${ASSET_NAME}' is empty."
+HAVE_GUNZIP=0
+if command -v gunzip >/dev/null 2>&1 || command -v gzip >/dev/null 2>&1; then
+  HAVE_GUNZIP=1
+fi
 
-  render_spotlight_frame "$FINAL_BYTES" "$FINAL_BYTES" "$SMOOTH_SPEED" "$TOTAL_ELAPSED_MS" "done" "$FRAME"
-  if [ "$CURSOR_HIDDEN" -eq 1 ]; then
-    printf '\033[?25h'
-    CURSOR_HIDDEN=0
+DOWNLOADED_OK=0
+if [ -n "$GZ_URL" ] && [ "$HAVE_GUNZIP" -eq 1 ]; then
+  if download_asset_with_progress "$GZ_URL" "$TMP_GZ" "$GZ_ASSET_NAME" "$GZ_SIZE"; then
+    printf '%sDecompressing %s...%s\n' "$C_DIM" "$GZ_ASSET_NAME" "$C_RESET"
+    if command -v gunzip >/dev/null 2>&1; then
+      if gunzip -c "$TMP_GZ" > "$TMP_BIN" 2>/dev/null && [ -s "$TMP_BIN" ]; then
+        DOWNLOADED_OK=1
+      fi
+    elif gzip -dc "$TMP_GZ" > "$TMP_BIN" 2>/dev/null && [ -s "$TMP_BIN" ]; then
+      DOWNLOADED_OK=1
+    fi
   fi
-  emit_osc_progress 0 0
-else
-  DL_START_MS="$(now_ms)"
-  http_fetch_file "$BINARY_URL" "$TMP_BIN"
-  fail_on_http_error "Downloading ${ASSET_NAME} (${TAG_NAME})" "$BINARY_URL" "$TMP_BIN"
+  if [ "$DOWNLOADED_OK" -ne 1 ]; then
+    rm -f "$TMP_BIN" "$TMP_GZ"
+    warn "Compressed download (${GZ_ASSET_NAME}) unavailable or failed — falling back to raw ${ASSET_NAME}..."
+  fi
+fi
+
+if [ "$DOWNLOADED_OK" -ne 1 ]; then
+  if ! download_asset_with_progress "$BINARY_URL" "$TMP_BIN" "$ASSET_NAME" "$ASSET_SIZE"; then
+    if [ -s "$CURL_ERR" ]; then
+      ERR_TEXT="$(tr '\n' ' ' < "$CURL_ERR" | sed -E 's/[[:space:]]+/ /g; s/^ | $//g')"
+      err "Downloading ${ASSET_NAME} (${TAG_NAME}) failed${ERR_TEXT:+ (${ERR_TEXT})}. Check ${RELEASES_PAGE_URL} and retry."
+    fi
+    fail_on_http_error "Downloading ${ASSET_NAME} (${TAG_NAME})" "$BINARY_URL" "$TMP_BIN"
+  fi
   [ -s "$TMP_BIN" ] || err "Downloaded binary '${ASSET_NAME}' is empty."
-  DL_END_MS="$(now_ms)"
-  FINAL_BYTES="$(wc -c < "$TMP_BIN" | tr -d '[:space:]')"
-  printf '%s - 100%% (%s MB in %ss)\n' "$CREDIT_ASCII" "$(format_mb "$FINAL_BYTES")" "$(format_secs $(( DL_END_MS - DL_START_MS )))"
 fi
 
 # Verify SHA-256 checksum against SHA256SUMS.txt

@@ -291,7 +291,7 @@ function startCliPreviewServer(version: string, port: number, host: string): voi
 async function handleSelfUpdateCommand(
   cmd: Command,
   version: string,
-  opts: { check?: boolean; force?: boolean } = {}
+  opts: { check?: boolean; force?: boolean; full?: boolean } = {}
 ): Promise<void> {
   const globalOpts = resolveGlobalOptions(cmd);
   const c = createColorizer(globalOpts.color);
@@ -301,6 +301,7 @@ async function handleSelfUpdateCommand(
     checkOnly: Boolean(opts.check),
     dryRun: globalOpts.dryRun,
     force: Boolean(opts.force),
+    full: Boolean(opts.full),
     progress: globalOpts.json
       ? false
       : { json: globalOpts.json, color: globalOpts.color, noAnim: globalOpts.noAnim },
@@ -545,13 +546,14 @@ export function createCliProgram(argv: string[] = process.argv): Command {
   registerChatCommands(program);
   registerMsgCommands(program);
 
-  // In-place self-updater command (`mirrorgram update [--check] [--force]`)
+  // In-place self-updater command (`mirrorgram update [--check] [--force] [--full]`)
   program
     .command('update')
     .description('Check GitHub Releases and self-update the MirrorGram CLI binary in-place')
     .option('--check', 'Only check if a newer release is available without modifying the binary')
     .option('--force', 'Reinstall the latest release even if already on the same version')
-    .action(async (opts: { check?: boolean; force?: boolean }, cmd: Command) => {
+    .option('--full', 'Skip delta patching and download the full release binary')
+    .action(async (opts: { check?: boolean; force?: boolean; full?: boolean }, cmd: Command) => {
       await handleSelfUpdateCommand(cmd, version, opts);
     });
 
