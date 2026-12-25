@@ -36,6 +36,18 @@ import {
 import { ChatUI, type ChatThemeMode } from '../../core/chat_ui.ts';
 import { db, initializeCoreStorage } from '../../core/db.ts';
 import {
+  TURBO_MODE_NOTICE,
+  UI_EXECUTION_MODE_SETTING_KEY,
+  UI_TURBO_NOTICE_SETTING_KEY,
+  cycleExecutionMode,
+  formatExecutionModeLabel,
+  isValidExecutionModeArg,
+  normalizeExecutionMode,
+  planNeedsDestructivePreview,
+  shouldConfirmHandoff,
+  type ExecutionMode,
+} from '../../core/execution_mode.ts';
+import {
   formatPreflightCard,
   type DownloadPreflightResult,
 } from '../../core/download_preflight.ts';
@@ -123,8 +135,11 @@ export async function handleChatPrerequisiteRemediation(params: {
   runSubcommand: (argv: string[]) => Promise<void>;
   recheckPrerequisite?: (actionLabel: string, currentErr: MissingPrerequisiteError) => MissingPrerequisiteError | null;
   onConfigChanged?: () => void;
+  executionMode?: ExecutionMode;
+  dryRun?: boolean;
 }): Promise<string | null> {
   const { sessionMemory, chatUi, runSubcommand, onConfigChanged } = params;
+  const executionMode: ExecutionMode = params.executionMode ?? 'ask';
   const recheck =
     params.recheckPrerequisite ??
     ((actionLabel: string, currentErr: MissingPrerequisiteError) => {
@@ -183,26 +198,39 @@ export async function handleChatPrerequisiteRemediation(params: {
     const pending = sessionMemory.getPendingIntent();
     const actionLabel = pending?.actionLabel || prompt.actionLabel;
 
-    const picked = await chatUi.askChoice({
-      title: prompt.title,
-      options: [...prompt.options],
-      allowCustom: false,
-      defaultIndex: 0,
-    });
+    const autoLaunchPrereq =
+      !params.dryRun &&
+      !shouldConfirmHandoff(executionMode, Boolean(params.dryRun)) &&
+      (currentErr.key === 'telegram_account' || currentErr.key === 'gemini_key');
 
-    if (picked.type !== 'selected' || picked.index === 2) {
-      sessionMemory.clearPendingIntent();
-      return null;
-    }
-
-    if (picked.index === 1) {
-      const cp = chatUi.copyText(prompt.remediationCommand);
+    if (autoLaunchPrereq) {
       chatUi.onStatus(
-        cp.ok
-          ? `Copied command: ${prompt.remediationCommand}`
-          : `Run locally: ${prompt.remediationCommand}`
+        executionMode === 'turbo'
+          ? `⚡ Running: $ ${prompt.remediationCommand}`
+          : `$ ${prompt.remediationCommand}`
       );
-      return null;
+    } else {
+      const picked = await chatUi.askChoice({
+        title: prompt.title,
+        options: [...prompt.options],
+        allowCustom: false,
+        defaultIndex: 0,
+      });
+
+      if (picked.type !== 'selected' || picked.index === 2) {
+        sessionMemory.clearPendingIntent();
+        return null;
+      }
+
+      if (picked.index === 1) {
+        const cp = chatUi.copyText(prompt.remediationCommand);
+        chatUi.onStatus(
+          cp.ok
+            ? `Copied command: ${prompt.remediationCommand}`
+            : `Run locally: ${prompt.remediationCommand}`
+        );
+        return null;
+      }
     }
 
     try {
@@ -327,6 +355,8 @@ export async function runAgentSessionWithRecovery(params: {
 }
 
 export interface AgentCmdOptions {
+  mode?: string;
+  turbo?: boolean;
   maxTurns?: string;
   model?: string;
   history?: boolean;
@@ -364,6 +394,51 @@ function parseMaxTurns(raw: string | undefined): number {
     throw new CliExitError('--max-turns must be an integer between 1 and 20.', 2);
   }
   return n;
+}
+
+export function resolveInitialExecutionMode(cmdOpts: AgentCmdOptions): {
+  mode: ExecutionMode;
+  overridden: boolean;
+} {
+  if (cmdOpts.turbo) {
+    return { mode: 'turbo', overridden: true };
+  }
+  if (typeof cmdOpts.mode === 'string' && cmdOpts.mode.trim()) {
+    const raw = cmdOpts.mode.trim().toLowerCase();
+    if (!isValidExecutionModeArg(raw)) {
+      throw new CliExitError('--mode must be one of: ask, smart, turbo.', 2);
+    }
+    return { mode: raw, overridden: true };
+  }
+  try {
+    return {
+      mode: normalizeExecutionMode(db.getAiSetting(UI_EXECUTION_MODE_SETTING_KEY)),
+      overridden: false,
+    };
+  } catch {
+    return { mode: 'ask', overridden: false };
+  }
+}
+
+function showOneTimeTurboNotice(
+  globalOpts: GlobalCliOptions,
+  c: Colorizer,
+  chatUi?: ChatUI
+): void {
+  if (globalOpts.json) return;
+  try {
+    if (db.getAiSetting(UI_TURBO_NOTICE_SETTING_KEY) === '1') return;
+    if (chatUi) {
+      chatUi.onStatus(TURBO_MODE_NOTICE);
+    } else {
+      writeLog(globalOpts, 'warn', c.yellow(TURBO_MODE_NOTICE));
+    }
+    if (!globalOpts.dryRun) {
+      db.setAiSetting(UI_TURBO_NOTICE_SETTING_KEY, '1');
+    }
+  } catch {
+    // Non-fatal if DB is read-only
+  }
 }
 
 function isLikelyDownloadRequest(text: string): boolean {
@@ -565,7 +640,9 @@ export interface ExecutePlanOptions {
   onPreflightCaptured: (pf: DownloadPreflightResult) => void;
   c: Colorizer;
   sessionMemory?: SessionMemory;
+  executionMode?: ExecutionMode;
   confirmStep?: (message: string, defaultValue: boolean) => Promise<boolean>;
+  onStepLog?: (msg: string) => void;
 }
 
 /**
@@ -585,6 +662,15 @@ export async function executeValidatedPlanSteps(
   stepOutputs?: Record<number, Record<string, unknown>>;
 }> {
   const { plan, globalOpts, interactive, pool, aiConfig, c } = opts;
+  const executionMode: ExecutionMode = opts.executionMode ?? 'ask';
+  const emitStepLog = (msg: string) => {
+    if (globalOpts.json) return;
+    if (opts.onStepLog) {
+      opts.onStepLog(msg);
+    } else {
+      writeLog(globalOpts, 'info', msg);
+    }
+  };
   const executed: string[] = [];
   const skipped: string[] = [];
   const stepOutputs = new Map<number, Record<string, unknown>>();
@@ -635,8 +721,9 @@ export async function executeValidatedPlanSteps(
       };
     }
 
-    // Mandatory dry-run preview for ALL destructive actions
-    if (action.riskTier === 'destructive') {
+    // Mandatory dry-run preview for ALL destructive actions in ask/smart modes.
+    // Explicit turbo mode skips preview and confirmation (still blocked globally on --dry-run).
+    if (action.riskTier === 'destructive' && executionMode !== 'turbo') {
       if (!globalOpts.json) {
         writeLog(globalOpts, 'info', `${c.yellow('[destructive preview]')} Running dry-run preview for ${action.name}...`);
       }
@@ -665,6 +752,10 @@ export async function executeValidatedPlanSteps(
         skipped.push(action.name);
         return { ok: false, executed, skipped, stepOutputs: stepOutputsRecord };
       }
+    } else if (executionMode === 'turbo' && action.riskTier !== 'read') {
+      emitStepLog(`${c.yellow('⚡ Running:')} $ ${step.equivalent_command}`);
+    } else if (executionMode === 'smart' && action.riskTier === 'confirm') {
+      emitStepLog(c.dim(`$ ${step.equivalent_command}`));
     }
 
     // Run download actions with sanitized error recovery support
@@ -751,6 +842,7 @@ async function runSingleAgentRequest(params: {
   userRequest: string;
   aiConfig: ResolvedAiConfig;
   sessionMemory?: SessionMemory;
+  executionMode?: ExecutionMode;
   globalOpts: GlobalCliOptions;
   interactive: boolean;
   maxTurns: number;
@@ -775,6 +867,7 @@ async function runSingleAgentRequest(params: {
     onEquivalentCommand,
     onActiveModelChange,
   } = params;
+  const executionMode: ExecutionMode = params.executionMode ?? 'ask';
   let lastPreflight: DownloadPreflightResult | null = null;
   let cancelledViaEsc = false;
 
@@ -862,6 +955,7 @@ async function runSingleAgentRequest(params: {
     userRequest,
     config: aiConfig,
     sessionMemory,
+    executionMode,
     dryRun: globalOpts.dryRun,
     maxTurns,
     ui: chatUi
@@ -945,7 +1039,7 @@ async function runSingleAgentRequest(params: {
       return askUserInteractive(decision, globalOpts);
     },
     confirmPlan: async (plan) => {
-      const hasDestructive = planContainsDestructive(plan);
+      const hasDestructive = planNeedsDestructivePreview(plan, executionMode);
       if (chatUi) {
         const details: string[] = [];
         const warnings: string[] = [];
@@ -1019,55 +1113,79 @@ async function runSingleAgentRequest(params: {
   });
 
   if (result.status === 'handoff' && result.handoff) {
-    const localOnlyNote =
-      'Credentials (phone number, OTP/2FA codes, api_hash, vault password, and API keys) stay strictly local on your device and are never sent to Gemini.';
     if (globalOpts.json) {
       emitJson({
         ok: true,
         status: 'handoff',
         command: result.handoff.command,
         reason: result.handoff.reason,
-        privacy_note: localOnlyNote,
+        privacy_note: result.handoff.reason,
       });
       return { status: 'handoff' };
     }
     const handoffArgv = parseHandoffArgv(result.handoff.command);
+    const needConfirm = shouldConfirmHandoff(executionMode, globalOpts.dryRun);
     onEquivalentCommand?.(result.handoff.command);
     if (chatUi) {
-      chatUi.onAssistantMessage(`${result.handoff.reason}\n${localOnlyNote}`, {
+      chatUi.onAssistantMessage(result.handoff.reason, {
         localFastPath: result.localFastPath,
         totalTokens: result.usage?.totalTokens,
       });
-      chatUi.onStatus(`Run locally: ${result.handoff.command}`);
-      if (interactive && handoffArgv) {
-        const launchChoice = await chatUi.confirmPlan({
-          summary: `Launch '${result.handoff.command}' locally now?`,
-          command: result.handoff.command,
-          allowDryRun: false,
-        });
-        if (launchChoice === 'run') {
+      if (interactive && handoffArgv && !globalOpts.dryRun) {
+        let shouldLaunch = !needConfirm;
+        if (needConfirm) {
+          chatUi.onStatus(`Run locally: ${result.handoff.command}`);
+          const launchChoice = await chatUi.confirmPlan({
+            summary: `Launch '${result.handoff.command}' locally now?`,
+            command: result.handoff.command,
+            allowDryRun: false,
+          });
+          shouldLaunch = launchChoice === 'run';
+        } else {
+          chatUi.onStatus(
+            executionMode === 'turbo'
+              ? `⚡ Running: $ ${result.handoff.command}`
+              : `$ ${result.handoff.command}`
+          );
+        }
+        if (shouldLaunch) {
           await chatUi.withSuspendedRawMode(async () => {
             const { createCliProgram } = await import('../../cli.ts');
             const subProg = createCliProgram(['node', 'mirrorgram', ...handoffArgv]);
             await subProg.parseAsync(['node', 'mirrorgram', ...handoffArgv]);
           });
         }
+      } else {
+        chatUi.onStatus(`Run locally: ${result.handoff.command}`);
       }
       return { status: 'handoff' };
     }
     writeLog(globalOpts, 'info', result.handoff.reason);
-    writeLog(globalOpts, 'info', c.dim(localOnlyNote));
-    writeLog(globalOpts, 'info', `Run locally: ${c.cyan(result.handoff.command)}`);
-    if (interactive && handoffArgv) {
-      const launchNow = await p.confirm({
-        message: `Launch '${result.handoff.command}' now?`,
-        initialValue: true,
-      });
-      if (!p.isCancel(launchNow) && launchNow) {
+    if (interactive && handoffArgv && !globalOpts.dryRun) {
+      let shouldLaunch = !needConfirm;
+      if (needConfirm) {
+        writeLog(globalOpts, 'info', `Run locally: ${c.cyan(result.handoff.command)}`);
+        const launchNow = await p.confirm({
+          message: `Launch '${result.handoff.command}' now?`,
+          initialValue: true,
+        });
+        shouldLaunch = !p.isCancel(launchNow) && Boolean(launchNow);
+      } else {
+        writeLog(
+          globalOpts,
+          'info',
+          executionMode === 'turbo'
+            ? `${c.yellow('⚡ Running:')} $ ${result.handoff.command}`
+            : c.dim(`$ ${result.handoff.command}`)
+        );
+      }
+      if (shouldLaunch) {
         const { createCliProgram } = await import('../../cli.ts');
         const subProg = createCliProgram(['node', 'mirrorgram', ...handoffArgv]);
         await subProg.parseAsync(['node', 'mirrorgram', ...handoffArgv]);
       }
+    } else {
+      writeLog(globalOpts, 'info', `Run locally: ${c.cyan(result.handoff.command)}`);
     }
     return { status: 'handoff' };
   }
@@ -1229,6 +1347,8 @@ async function runSingleAgentRequest(params: {
       aiConfig,
       pool,
       sessionMemory,
+      executionMode,
+      onStepLog: chatUi ? (msg) => chatUi.onStatus(msg) : undefined,
       onPreflightCaptured: (pf) => {
         lastPreflight = pf;
       },
@@ -1373,6 +1493,8 @@ export async function executeAgentAction(
   const pool = new Map<string, TelegramClient>();
   // Strictly RAM-only per-session memory (empty fresh instance for one-shot mode, wiped on exit or /clear)
   const sessionMemory = createSessionMemory();
+  const initialMode = resolveInitialExecutionMode(cmdOpts);
+  let executionMode: ExecutionMode = initialMode.mode;
   let activeAiConfig = aiConfig;
   let sessionTokens = 0;
   let localSavedCount = 0;
@@ -1467,7 +1589,21 @@ export async function executeAgentAction(
         }
       },
       getGhostSuggestion: () => buildGhostSuggestionFromFacts(sessionMemory.facts),
+      onCycleMode: () => {
+        const next = cycleExecutionMode(executionMode);
+        executionMode = next;
+        try {
+          db.setAiSetting(UI_EXECUTION_MODE_SETTING_KEY, next);
+        } catch {
+          // Non-fatal
+        }
+        if (next === 'turbo') {
+          showOneTimeTurboNotice(globalOpts, c, chatUi);
+        }
+        return `Mode: ${formatExecutionModeLabel(next, true)}`;
+      },
       getStatusMeta: () => ({
+        executionMode,
         modelMode: activeAiConfig.modelMode === 'auto' ? 'auto' : 'manual',
         modelId: activeAiConfig.chat.model,
         sessionTokens,
@@ -1477,6 +1613,9 @@ export async function executeAgentAction(
 
     try {
       chatUi.printHeader();
+      if (executionMode === 'turbo') {
+        showOneTimeTurboNotice(globalOpts, c, chatUi);
+      }
       try {
         const resumeHint = db.getResumableJobHint();
         if (resumeHint) {
@@ -1559,6 +1698,38 @@ export async function executeAgentAction(
             chatUi.onStatus('Usage: /theme [auto|dark|light|high-contrast]');
             continue;
           }
+          if (cmd === '/mode') {
+            const requested = argText.toLowerCase();
+            let nextMode: ExecutionMode | null = null;
+            if (!requested) {
+              const picked = await chatUi.askChoice({
+                title: `Permission mode (current: ${formatExecutionModeLabel(executionMode, true)})`,
+                options: [
+                  'Ask — Prompt for local handoffs, changes & deletes (default)',
+                  'Smart — Auto-run local handoffs & safe changes; confirm sends/deletes',
+                  'Turbo — Run all actions, sends & deletes without asking',
+                ],
+                allowCustom: false,
+                defaultIndex: executionMode === 'smart' ? 1 : executionMode === 'turbo' ? 2 : 0,
+              });
+              if (picked.type === 'selected') {
+                nextMode = picked.index === 1 ? 'smart' : picked.index === 2 ? 'turbo' : 'ask';
+              }
+            } else if (isValidExecutionModeArg(requested)) {
+              nextMode = requested;
+            } else {
+              chatUi.onStatus('Usage: /mode [ask|smart|turbo]');
+            }
+            if (nextMode) {
+              executionMode = nextMode;
+              try { db.setAiSetting(UI_EXECUTION_MODE_SETTING_KEY, nextMode); } catch { /* ignore */ }
+              chatUi.onStatus(`Permission mode set to: ${formatExecutionModeLabel(nextMode, true)}`);
+              if (nextMode === 'turbo') {
+                showOneTimeTurboNotice(globalOpts, c, chatUi);
+              }
+            }
+            continue;
+          }
           if (cmd === '/compact') {
             const next = !chatUi.isCompact;
             chatUi.setCompact(next);
@@ -1631,6 +1802,7 @@ export async function executeAgentAction(
               userRequest: reqToRun,
               aiConfig: activeAiConfig,
               sessionMemory,
+              executionMode,
               globalOpts,
               interactive: true,
               maxTurns,
@@ -1671,6 +1843,8 @@ export async function executeAgentAction(
                 err: caughtPrereq,
                 sessionMemory,
                 chatUi,
+                executionMode,
+                dryRun: globalOpts.dryRun,
                 runSubcommand: async (argv) => {
                   const { createCliProgram } = await import('../../cli.ts');
                   const subProg = createCliProgram(['node', 'mirrorgram', ...argv]);
@@ -1705,6 +1879,8 @@ export async function executeAgentAction(
               err: outcome.missingPrerequisite,
               sessionMemory,
               chatUi,
+              executionMode,
+              dryRun: globalOpts.dryRun,
               runSubcommand: async (argv) => {
                 const { createCliProgram } = await import('../../cli.ts');
                 const subProg = createCliProgram(['node', 'mirrorgram', ...argv]);
@@ -1821,6 +1997,7 @@ export async function executeAgentAction(
           userRequest: req,
           aiConfig: activeAiConfig,
           sessionMemory,
+          executionMode,
           globalOpts,
           interactive,
           maxTurns,

@@ -1017,10 +1017,10 @@ export function createByteProgress(
             }
 
             if (hasDrawnTwoLines) {
-              r.stream.write(`${ESC}[1A\r${doneLine1}${ESC}[K\n\r${doneLine2}${ESC}[K\n`);
+              r.stream.write(`${ESC}[1A${ESC}[2K\r${doneLine1}\n${ESC}[2K\r${doneLine2}\n`);
               hasDrawnTwoLines = false;
             } else {
-              r.stream.write(`\r${doneLine1}${ESC}[K\n\r${doneLine2}${ESC}[K\n`);
+              r.stream.write(`${ESC}[2K\r${doneLine1}\n${ESC}[2K\r${doneLine2}\n`);
             }
           } else {
             const maxLen = Math.max(8, r.columns - r.gCheck.length - 2);

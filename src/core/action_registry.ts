@@ -140,7 +140,7 @@ export const HANDOFF_TOPICS: Readonly<
 > = {
   'auth.login': {
     command: 'mirrorgram auth login',
-    reason: 'Phone numbers, OTP login codes, API hashes, and 2FA passwords are entered locally and never sent to Gemini.',
+    reason: 'Credentials (phone, OTP/2FA codes, api_hash, vault password, and API keys) are entered locally and never sent to Gemini.',
   },
   'auth.vault': {
     command: 'mirrorgram auth vault --status',

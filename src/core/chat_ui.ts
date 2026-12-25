@@ -4,6 +4,7 @@ import path from 'path';
 import readline from 'readline';
 import { redactText } from '../../server/paths.ts';
 import type { AiFailoverEvent } from './ai_client.ts';
+import { formatExecutionModeLabel, type ExecutionMode } from './execution_mode.ts';
 import {
   CREATOR_NAME,
   formatElapsed,
@@ -47,6 +48,7 @@ export interface SlashCommandDef {
 
 export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
   { command: '/clear', description: 'Reset in-session memory (0 tok · local)' },
+  { command: '/mode', description: 'Permission mode: ask, smart, or turbo (Shift+Tab)' },
   { command: '/copy', description: 'Copy last CLI command to clipboard' },
   { command: '/model', description: 'Pick Gemini model or view health pool' },
   { command: '/auto', description: 'Switch to Auto-Select & live failover' },
@@ -133,9 +135,11 @@ export interface ChatUiOptions {
   getStatusMeta?: () => ChatStatusMeta;
   getChannels?: () => ChannelCompletionItem[];
   getGhostSuggestion?: () => string | null;
+  onCycleMode?: () => string | void;
 }
 
 export interface ChatStatusMeta {
+  executionMode?: ExecutionMode;
   modelMode: 'auto' | 'manual';
   modelId: string;
   sessionTokens: number;
@@ -696,6 +700,18 @@ export function renderHeaderLines(params: {
   return [line1, line2, line3];
 }
 
+function styleExecutionModeBadge(mode: ExecutionMode | undefined, theme: ChatRenderTheme): { plain: string; styled: string } {
+  if (!mode) return { plain: '', styled: '' };
+  const plain = formatExecutionModeLabel(mode, theme.unicode);
+  if (mode === 'turbo') {
+    return { plain, styled: `${theme.cReset}${theme.cBold}${theme.cWarn}${plain}${theme.cReset}${theme.cDim}` };
+  }
+  if (mode === 'smart') {
+    return { plain, styled: `${theme.cReset}${theme.cSky}${plain}${theme.cReset}${theme.cDim}` };
+  }
+  return { plain, styled: plain };
+}
+
 export function renderStatusStripLine(
   meta: ChatStatusMeta,
   cols: number,
@@ -706,23 +722,42 @@ export function renderStatusStripLine(
   const tokStr = `~${meta.sessionTokens} tok`;
   const localStr = meta.localSavedCount > 0 ? ` (${meta.localSavedCount} local)` : '';
   const sep = ` ${theme.gSep} `;
-  const modeLabel = meta.modelMode === 'auto' ? 'Auto' : 'Manual';
+  const modelModeLabel = meta.modelMode === 'auto' ? 'Auto' : 'Manual';
+  const execBadge = styleExecutionModeBadge(meta.executionMode, theme);
+  const execPlainPrefix = execBadge.plain ? `${execBadge.plain}${sep}` : '';
+  const execStyledPrefix = execBadge.styled ? `${execBadge.styled}${sep}` : '';
 
-  // Ensure token counter stays completely unclipped whenever it fits in the row budget.
+  // Keep token counter completely unclipped whenever it fits in the row budget.
   const fullLeft = hint ? trunc(hint, Math.max(10, Math.floor(width * 0.55)), theme) : '? for shortcuts';
-  const candidateRights = [
-    `${modeLabel}${sep}${meta.modelId}${sep}${tokStr}${localStr}`,
-    `${meta.modelId}${sep}${tokStr}`,
-    tokStr,
+  const candidateRights: Array<{ plain: string; styled: string }> = [
+    {
+      plain: `${execPlainPrefix}${modelModeLabel}${sep}${meta.modelId}${sep}${tokStr}${localStr}`,
+      styled: `${execStyledPrefix}${modelModeLabel}${sep}${meta.modelId}${sep}${tokStr}${localStr}`,
+    },
+    {
+      plain: `${execPlainPrefix}${meta.modelId}${sep}${tokStr}`,
+      styled: `${execStyledPrefix}${meta.modelId}${sep}${tokStr}`,
+    },
+    {
+      plain: `${execPlainPrefix}${tokStr}`,
+      styled: `${execStyledPrefix}${tokStr}`,
+    },
+    {
+      plain: `${meta.modelId}${sep}${tokStr}`,
+      styled: `${meta.modelId}${sep}${tokStr}`,
+    },
+    {
+      plain: tokStr,
+      styled: tokStr,
+    },
   ];
 
   let leftPlain = fullLeft;
-  let rightPlain = tokStr;
 
-  const pickBestFit = (left: string): string | null => {
+  const pickBestFit = (left: string): { plain: string; styled: string } | null => {
     const leftLen = visibleLength(left);
     for (const r of candidateRights) {
-      if (leftLen + 1 + visibleLength(r) <= width) {
+      if (leftLen + 1 + visibleLength(r.plain) <= width) {
         return r;
       }
     }
@@ -743,9 +778,9 @@ export function renderStatusStripLine(
     }
   }
 
-  rightPlain = matched ?? tokStr;
-  const gap = Math.max(1, width - visibleLength(leftPlain) - visibleLength(rightPlain));
-  return `${theme.cDim}${leftPlain}${' '.repeat(gap)}${rightPlain}${theme.cReset}`;
+  const chosen = matched ?? { plain: tokStr, styled: tokStr };
+  const gap = Math.max(1, width - visibleLength(leftPlain) - visibleLength(chosen.plain));
+  return `${theme.cDim}${leftPlain}${' '.repeat(gap)}${chosen.styled}${theme.cReset}`;
 }
 
 /**
@@ -936,7 +971,8 @@ export function buildShortcutsCardLines(columns: number, theme: ChatRenderTheme)
     'Keyboard Shortcuts & Commands',
     '  Enter           Submit prompt or execute highlighted /command',
     '  Shift+Enter     Insert newline (desktop) · Ctrl+J or \\ + Enter everywhere',
-    '  /               Commands: /clear /copy /model /auto /status /theme /compact /clear-history /manual /help /exit',
+    '  /               Commands: /mode /clear /copy /model /auto /status /theme /compact /clear-history /manual /help /exit',
+    '  Shift+Tab       Cycle permission mode: ask → smart → turbo',
     '  @               Autocomplete saved channels (0 tok, local DB)',
     '  Tab             Complete /command, @channel, folder path, or ghost suggestion',
     '  Ctrl+O          Expand or collapse long output blocks (> 15 lines)',
@@ -966,6 +1002,7 @@ export type ComposerStepAction =
   | { kind: 'redraw' }
   | { kind: 'toggle_shortcuts' }
   | { kind: 'toggle_expand' }
+  | { kind: 'cycle_mode' }
   | { kind: 'clear_screen' }
   | { kind: 'submit'; text: string }
   | { kind: 'slash'; command: string; raw: string }
@@ -1231,6 +1268,11 @@ export class ComposerController {
       return { kind: 'redraw' };
     }
 
+    // Shift+Tab (`\x1b[Z`) cycles execution permission mode (ask -> smart -> turbo)
+    if ((key.shift && name === 'tab') || seq === `${ESC}[Z`) {
+      return { kind: 'cycle_mode' };
+    }
+
     // Tab: slash menu -> @channel menu -> ghost suggestion -> local folder completion
     if (name === 'tab') {
       if (this.slashOpen) {
@@ -1477,6 +1519,7 @@ export class ChatUI implements AgentChatUiAdapter {
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
   private readonly getStatusMeta: () => ChatStatusMeta;
+  private readonly onCycleMode?: () => string | void;
   private readonly isInteractiveTty: boolean;
   private readonly caps: TerminalCaps;
   private readonly composer: ComposerController;
@@ -1511,9 +1554,11 @@ export class ChatUI implements AgentChatUiAdapter {
     this.overrideCols = opts.columns;
     this.overrideRows = opts.rows;
     this.themeOpts = { color: opts.color, unicode: opts.unicode, osc: opts.osc };
+    this.onCycleMode = opts.onCycleMode;
     this.getStatusMeta =
       opts.getStatusMeta ??
       (() => ({
+        executionMode: 'ask',
         modelMode: 'auto',
         modelId: 'gemini',
         sessionTokens: 0,
@@ -2118,6 +2163,14 @@ export class ChatUI implements AgentChatUiAdapter {
         const key = (keyArg || {}) as KeyEventLike;
         const action = this.composer.handleKey(str, key);
 
+        if (action.kind === 'cycle_mode') {
+          const flash = this.onCycleMode?.();
+          if (typeof flash === 'string' && flash.trim()) {
+            this.composer.hint = flash.trim();
+          }
+          draw();
+          return;
+        }
         if (action.kind === 'toggle_shortcuts') {
           this.clearActiveBlock();
           this.shortcutsVisible = !this.shortcutsVisible;

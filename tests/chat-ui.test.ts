@@ -154,23 +154,23 @@ test('composer invariants: zero rounded corners, zero vertical walls, strictly o
 test('slash command filtering, Tab completion, unknown slash command, and ? shortcuts toggle (0 AI calls)', () => {
   assert.equal(filterSlashCommands('/').length, 6, 'Root slash caps visible items at 6');
   const mMatches = filterSlashCommands('/m').map((c) => c.command);
-  assert.deepEqual(mMatches, ['/model', '/manual', '/theme', '/compact']);
-  assert.equal(completeSlashCommand('/m', 0), '/model');
-  assert.equal(completeSlashCommand('/m', 1), '/manual');
+  assert.deepEqual(mMatches, ['/mode', '/model', '/manual', '/theme', '/compact']);
+  assert.equal(completeSlashCommand('/m', 0), '/mode');
+  assert.equal(completeSlashCommand('/m', 1), '/model');
   assert.equal(filterSlashCommands('hello').length, 0);
 
   const composer = new ComposerController();
   // ? on empty buffer toggles shortcuts
   assert.deepEqual(composer.handleKey('?', { sequence: '?' }), { kind: 'toggle_shortcuts' });
 
-  // Type `/m`, Tab completes to `/model`, Enter executes slash
+  // Type `/m`, Tab completes to `/mode`, Enter executes slash
   composer.handleKey('/', { sequence: '/' });
   composer.handleKey('m', { sequence: 'm' });
   assert.equal(composer.slashOpen, true);
   composer.handleKey(undefined, { name: 'tab' });
-  assert.equal(composer.buffer, '/model');
+  assert.equal(composer.buffer, '/mode');
   const execAction = composer.handleKey(undefined, { name: 'return' });
-  assert.deepEqual(execAction, { kind: 'slash', command: '/model', raw: '/model' });
+  assert.deepEqual(execAction, { kind: 'slash', command: '/mode', raw: '/mode' });
 
   // Unknown slash command passes through cleanly for inline notice
   for (const ch of '/unknown') composer.handleKey(ch, { sequence: ch });

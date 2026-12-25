@@ -4,6 +4,8 @@ import { executeAgentAction, type AgentCmdOptions } from './do.ts';
 function attachAgentOptions(cmd: Command): Command {
   return cmd
     .addOption(new Option('--allow-beta').hideHelp())
+    .option('--mode <mode>', 'Permission mode for this run (ask, smart, or turbo)')
+    .option('--turbo', 'Shortcut for --mode turbo (run actions without confirmation prompts)')
     .option('--max-turns <n>', 'Maximum clarification turns before stopping (1-20, default 8)')
     .option('--model <model>', 'Override Gemini model ID for this run')
     .option('--no-history', 'Disable saving non-sensitive prompts to local history');

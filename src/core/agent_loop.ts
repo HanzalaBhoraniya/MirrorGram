@@ -38,6 +38,7 @@ import {
   type ResolvedAiConfig,
 } from './ai_client.ts';
 import type { AgentChatUiAdapter } from './chat_ui.ts';
+import { shouldConfirmPlan, type ExecutionMode } from './execution_mode.ts';
 import {
   MissingPrerequisiteError,
   checkPrerequisitesForDomainOrAction,
@@ -877,6 +878,7 @@ export async function runTwoStageAgentLoop(options: {
   userRequest: string;
   config: ResolvedAiConfig;
   sessionMemory?: SessionMemory;
+  executionMode?: ExecutionMode;
   dryRun?: boolean;
   maxTurns?: number;
   maxReadToolsPerTurn?: number;
@@ -1627,6 +1629,29 @@ export async function runTwoStageAgentLoop(options: {
           plan: decision,
           turnsUsed,
           toolCallsMade,
+          usage,
+          activeModel,
+          failoverFrom,
+          history,
+        };
+      }
+
+      const mode: ExecutionMode = options.executionMode ?? 'ask';
+      if (!shouldConfirmPlan(decision, mode)) {
+        history.push({ step: history.length + 1, decision, confirmed: true });
+        options.sessionMemory?.recordTurn(
+          options.userRequest,
+          `Executed plan (${mode}): ${decision.summary}`
+        );
+        return {
+          status: 'confirmed',
+          domains: route.domains,
+          plan: decision,
+          turnsUsed,
+          toolCallsMade,
+          usage,
+          activeModel,
+          failoverFrom,
           history,
         };
       }
