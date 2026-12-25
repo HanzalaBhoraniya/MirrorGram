@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import {
-  executeValidatedPlanSteps,
-  resolveInitialExecutionMode,
-} from '../src/commands/agent/do.ts';
+import { executeValidatedPlanSteps } from '../src/commands/agent/do.ts';
 import { HANDOFF_TOPICS, getActionByName } from '../src/core/action_registry.ts';
 import { runTwoStageAgentLoop } from '../src/core/agent_loop.ts';
 import type { ResolvedAiConfig } from '../src/core/ai_client.ts';
@@ -17,13 +15,10 @@ import {
   renderStatusStripLine,
   filterSlashCommands,
 } from '../src/core/chat_ui.ts';
-import { db, initializeCoreStorage } from '../src/core/db.ts';
 import {
   TURBO_MODE_NOTICE,
-  UI_EXECUTION_MODE_SETTING_KEY,
   cycleExecutionMode,
   formatExecutionModeLabel,
-  normalizeExecutionMode,
   shouldConfirmHandoff,
   shouldConfirmPlan,
 } from '../src/core/execution_mode.ts';
@@ -78,34 +73,59 @@ function makeGlobalOpts(overrides: Partial<GlobalCliOptions> = {}): GlobalCliOpt
 }
 
 describe('execution permission modes (ask | smart | turbo)', () => {
-  it('defaults fresh DB to ask, persists /mode changes, and overrides per run via --mode / --turbo', async () => {
+  it('defaults fresh DB to ask, persists /mode changes, and overrides per run via --mode / --turbo', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-exec-mode-'));
-    const prevDataDir = process.env.MIRRORGRAM_DATA_DIR;
-    process.env.MIRRORGRAM_DATA_DIR = tmpDir;
+    const repoRoot = process.cwd();
+    const tsxBin = path.join(
+      repoRoot,
+      'node_modules',
+      '.bin',
+      process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
+    );
     try {
-      await initializeCoreStorage();
-      assert.equal(normalizeExecutionMode(undefined), 'ask');
-      assert.equal(normalizeExecutionMode('auto'), 'ask', 'Never allow "auto" collision');
-      assert.equal(resolveInitialExecutionMode({}).mode, 'ask');
+      const code = `
+        import assert from 'node:assert/strict';
+        import { resolveInitialExecutionMode } from './src/commands/agent/do.ts';
+        import { db, initializeCoreStorage } from './src/core/db.ts';
+        import {
+          UI_EXECUTION_MODE_SETTING_KEY,
+          normalizeExecutionMode,
+        } from './src/core/execution_mode.ts';
 
-      // Persist turbo
-      db.setAiSetting(UI_EXECUTION_MODE_SETTING_KEY, 'turbo');
-      assert.equal(resolveInitialExecutionMode({}).mode, 'turbo');
+        await initializeCoreStorage();
+        assert.equal(normalizeExecutionMode(undefined), 'ask');
+        assert.equal(normalizeExecutionMode('auto'), 'ask', 'Never allow "auto" collision');
+        assert.equal(resolveInitialExecutionMode({}).mode, 'ask');
 
-      // CLI overrides do not overwrite persisted DB value
-      const smartOverride = resolveInitialExecutionMode({ mode: 'smart' });
-      assert.equal(smartOverride.mode, 'smart');
-      assert.equal(smartOverride.overridden, true);
-      assert.equal(db.getAiSetting(UI_EXECUTION_MODE_SETTING_KEY), 'turbo');
+        // Persist turbo
+        db.setAiSetting(UI_EXECUTION_MODE_SETTING_KEY, 'turbo');
+        assert.equal(resolveInitialExecutionMode({}).mode, 'turbo');
 
-      const turboOverride = resolveInitialExecutionMode({ turbo: true });
-      assert.equal(turboOverride.mode, 'turbo');
-      assert.equal(turboOverride.overridden, true);
+        // CLI overrides do not overwrite persisted DB value
+        const smartOverride = resolveInitialExecutionMode({ mode: 'smart' });
+        assert.equal(smartOverride.mode, 'smart');
+        assert.equal(smartOverride.overridden, true);
+        assert.equal(db.getAiSetting(UI_EXECUTION_MODE_SETTING_KEY), 'turbo');
 
-      assert.throws(() => resolveInitialExecutionMode({ mode: 'yolo' }), /--mode must be one of/);
+        const turboOverride = resolveInitialExecutionMode({ turbo: true });
+        assert.equal(turboOverride.mode, 'turbo');
+        assert.equal(turboOverride.overridden, true);
+
+        assert.throws(() => resolveInitialExecutionMode({ mode: 'yolo' }), /--mode must be one of/);
+        console.log('EXEC_MODE_DB_OK');
+      `;
+      const out = execFileSync(tsxBin, ['--input-type=module', '-e', code], {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          TELEGRAM_STUDIO_DATA_DIR: tmpDir,
+          NO_COLOR: '1',
+        },
+        encoding: 'utf8',
+        timeout: 25_000,
+      }).trim();
+      assert.equal(out.split(/\r?\n/).pop(), 'EXEC_MODE_DB_OK');
     } finally {
-      if (prevDataDir === undefined) delete process.env.MIRRORGRAM_DATA_DIR;
-      else process.env.MIRRORGRAM_DATA_DIR = prevDataDir;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
