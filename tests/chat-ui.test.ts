@@ -443,6 +443,7 @@ test('runTwoStageAgentLoop integrates AgentChatUiAdapter hooks, dry_run plan, ca
     userRequest: 'download #1 to #5 from Course Vault',
     config: TEST_AI_CONFIG,
     sessionMemory: memory,
+    checkPrerequisites: () => null,
     ui: adapter,
     callAiStage1: async () => ({
       text: JSON.stringify({ domains: ['download'], handoff: null, direct_reply: null }),

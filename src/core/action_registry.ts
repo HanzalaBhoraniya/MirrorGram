@@ -167,24 +167,24 @@ export interface DomainSummaryInfo {
 }
 
 export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
-  { domain: 'channel', summary: 'List saved channels, inspect permission matrix, or repair/toggle role for ONE saved channel (does NOT update MirrorGram CLI—use update)', status: 'core' },
-  { domain: 'chat', summary: 'Resolve any DM/group/channel/"me", list members, unread flag, archive/folders, join, leave', status: 'core' },
-  { domain: 'msg', summary: 'Search, read text, send, forward/copy, edit, pin, react, or delete specific messages', status: 'core' },
-  { domain: 'backup', summary: 'Adaptive forward/relay backups, Forum Topics, protected relay, and catch-up sync (does NOT update MirrorGram CLI—use update)', status: 'core' },
-  { domain: 'download', summary: 'Search videos, preflight range/disk space, and download ranges or filtered media', status: 'core' },
-  { domain: 'catalog', summary: 'Build A4 Pure Photo Book / Visual Catalog PDFs and image list channels', status: 'core' },
+  { domain: 'channel', summary: 'List, import (dialogs or manual ID/@username/link), create backup/list channels, permissions, repair ONE saved channel (does NOT update MirrorGram CLI)', status: 'core' },
+  { domain: 'chat', summary: 'Resolve DM/group/channel/"me", members, unread flag, archive/folders, join, leave', status: 'core' },
+  { domain: 'msg', summary: 'Search, read, send, forward/copy, edit, pin, react, delete messages', status: 'core' },
+  { domain: 'backup', summary: 'Forward/relay backups, Forum Topics, protected relay, catch-up sync (NOT CLI update)', status: 'core' },
+  { domain: 'download', summary: 'Search videos, preflight range/disk, download ranges or filtered media', status: 'core' },
+  { domain: 'catalog', summary: 'Build A4 Photo Book / Visual Catalog PDFs and image list channels', status: 'core' },
   { domain: 'rebrand', summary: 'Preview HTML caption rebranding rules and 1,024-char limits', status: 'core' },
-  { domain: 'export', summary: 'Export channel history to JSON, NDJSON, Markdown, or dark-mode HTML', status: 'core' },
-  { domain: 'watch', summary: 'Start real-time live mirroring daemon (with optional Gemini filter/translate)', status: 'core' },
-  { domain: 'audit', summary: 'Verify SQLite integrity and inspect redacted diagnostic logs (does NOT update MirrorGram CLI—use update)', status: 'core' },
-  { domain: 'update', summary: 'Check GitHub Releases and apply verified MirrorGram CLI self-update in-place', status: 'core' },
-  { domain: 'inbox', summary: 'read/list incoming & unread DMs/chats (inbox.unread), bulk mark-as-read (inbox.mark_read), or bulk mute/unmute', status: 'core' },
-  { domain: 'launch', summary: 'Preflight-check Telegram group rules, slowmode, permissions, and mod bots', status: 'core' },
-  { domain: 'ai', summary: 'Check cached Gemini connection status and local archive stats (does NOT run full CLI doctor diagnostics)', status: 'core' },
-  { domain: 'clean', summary: 'Bulk delete own messages, service notices, or dead-account DMs by date/filter (use msg.delete for single IDs; dry-run preview mandatory)', status: 'core' },
-  { domain: 'broadcast', summary: 'Send paced DM campaigns to contact groups (use msg.send for one DM; dry-run preview mandatory)', status: 'core' },
-  { domain: 'away', summary: 'Run cooldown-protected DM auto-responder', status: 'core' },
-  { domain: 'schedule', summary: 'List, add, or remove native server-side scheduled messages', status: 'core' },
+  { domain: 'export', summary: 'Export channel history to JSON, NDJSON, Markdown, or HTML', status: 'core' },
+  { domain: 'watch', summary: 'Start real-time live mirroring daemon', status: 'core' },
+  { domain: 'audit', summary: 'Verify SQLite integrity and inspect redacted logs (NOT CLI update)', status: 'core' },
+  { domain: 'update', summary: 'Check GitHub Releases and apply MirrorGram CLI self-update', status: 'core' },
+  { domain: 'inbox', summary: 'Read/list unread DMs/chats (inbox.unread), bulk mark-read (inbox.mark_read), mute/unmute', status: 'core' },
+  { domain: 'launch', summary: 'Preflight-check group rules, slowmode, permissions, mod bots', status: 'core' },
+  { domain: 'ai', summary: 'Check Gemini status and archive stats (digest/transcribe/index/ask exist as CLI subcommands)', status: 'core' },
+  { domain: 'clean', summary: 'Bulk delete own messages, service notices, or dead-account DMs (dry-run preview mandatory)', status: 'core' },
+  { domain: 'broadcast', summary: 'Paced DM campaigns to contact groups (dry-run preview mandatory)', status: 'core' },
+  { domain: 'away', summary: 'Cooldown-protected DM auto-responder', status: 'core' },
+  { domain: 'schedule', summary: 'List, add, or remove scheduled messages', status: 'core' },
   { domain: 'note', summary: 'Save a quick note or file to Saved Messages (me)', status: 'core' },
   { domain: 'group', summary: 'List saved contact groups for broadcast campaigns', status: 'core' },
 ];
@@ -2055,6 +2055,94 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       pushFlag(argv, '--inactive', params.inactive);
       pushFlag(argv, '-c', params.chat);
       if (params.unmute === true) argv.push('--unmute');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'channel.import',
+    domain: 'channel',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Add/import existing Telegram channel(s) from account dialogs or register ONE channel manually by ID, @username, or t.me link.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        manual: { type: 'string', description: 'Optional -100 ID, raw ID, @username, or t.me link for single manual registration' },
+        role: { type: 'string', description: 'Role to assign', enum: ['source', 'dest'] },
+        account: { type: 'string', description: 'Optional account phone, @username, or name' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      manual: { type: 'string', isTarget: true, maxLen: 200 },
+      role: { type: 'string', enumValues: ['source', 'dest'] },
+      account: { type: 'string', maxLen: 80 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram channel import', [
+        typeof p.manual === 'string' && !isPlaceholderValue(p.manual)
+          ? optFlag('--manual', p.manual)
+          : null,
+        optFlag('--role', p.role),
+        optFlag('--account', p.account),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['channel', 'import'];
+      if (typeof params.manual === 'string' && params.manual.trim()) {
+        argv.push('--manual', params.manual.trim());
+      }
+      if (params.role === 'source' || params.role === 'dest') {
+        argv.push('--role', params.role);
+      }
+      if (typeof params.account === 'string' && params.account.trim()) {
+        argv.push('--account', params.account.trim());
+      }
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'channel.create',
+    domain: 'channel',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Auto-create 1–20 new backup broadcast channels (+ optional list catalog channels) and promote other accounts to Co-Admin.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Base title for new backup channel(s)' },
+        source: { type: 'string', description: 'Optional source channel to clone naming/avatar from' },
+        count: { type: 'number', description: 'Number of backup channels to create (1-20)', default: 1 },
+        with_list: { type: 'boolean', description: 'Also create matching "<Title> list" image catalog channels' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      title: { type: 'string', maxLen: 120 },
+      source: { type: 'string', isTarget: true, maxLen: 200 },
+      count: { type: 'int', min: 1, max: 20 },
+      with_list: { type: 'boolean' },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram channel create', [
+        optFlag('--title', p.title),
+        optFlag('--source', p.source),
+        optFlag('--count', p.count),
+        boolFlag('--with-list', p.with_list),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['channel', 'create'];
+      if (typeof params.title === 'string' && params.title.trim()) {
+        argv.push('--title', params.title.trim());
+      }
+      if (typeof params.source === 'string' && params.source.trim()) {
+        argv.push('--source', params.source.trim());
+      }
+      if (typeof params.count === 'number') {
+        argv.push('--count', String(params.count));
+      }
+      if (params.with_list === true) {
+        argv.push('--with-list');
+      }
       return runCliSubcommandInProcess(argv, ctx);
     },
   },

@@ -158,17 +158,17 @@ export function buildStage1SystemPrompt(
 
   const lines = [
     buildAssistantIdentityPrefix(runtime?.version),
-    'MirrorGram Stage-1 Router. Pick<=3 domains or handoff. JSON only, no fences.',
+    'MirrorGram Stage-1 Operator Router. Pick<=3 domains or handoff. JSON only, no fences.',
     'Schema:{"domains":["..."],"handoff":"topic|null","direct_reply":"text|null"}',
-    `Handoff topics(empty domains):${handoffKeys.join(',')}`,
-    'Rules: Pick a domain ONLY when a registered domain genuinely handles the request. If NO domain fits (or the task is unsupported / outside Telegram & MirrorGram), return domains: [] and explain briefly in direct_reply—NEVER force-map onto the closest-sounding unrelated domain. login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff. update/upgrade/newer version/release of mirrorgram or CLI=>update (NEVER channel or audit). Informational/overview/"how does X work"/"what can you do"/"explain"/creator/model/unsupported/session-recall=>empty domains+direct_reply (NEVER force ask_user for info questions). Never claim runtime states (up to date, 0 unread, sent, downloaded) without a real tool call. "read/check/show messages I got" / "who messaged me" / "show DMs" / "incoming messages"=>inbox (read-only inbox.unread, NEVER mark-read unless asked to clear unread badges).',
+    `Handoff(empty domains):${handoffKeys.join(',')}`,
+    'Rules: Pick a domain whenever a registered domain handles the task (add/import/create/list/repair channel=>channel; login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff; update/upgrade/newer version/release of mirrorgram CLI=>update). For imperative action requests or follow-ups, NEVER deflect with vague terminal advice ("you can run the X command in your terminal", "channel configuration command", "interactive CLI setup")—ALWAYS route to the real domain. Reserve empty domains+direct_reply strictly for informational/overview/"how does X work"/"what can you do"/creator/model/unsupported questions. If NO domain fits, return domains: []—NEVER force-map onto the closest-sounding unrelated domain. Never claim live runtime states without a tool. "read/show/check messages I got"/"who messaged me"/"DMs"=>inbox (read-only inbox.unread, NEVER mark-read unless asked to clear badges).',
     'Domains:',
     ...domainLines,
   ];
   if (options.includeInventory) {
     lines.push(`[INSTALLED FEATURES] ${buildCompactFeatureInventory()}`);
     lines.push(
-      'Anti-hallucination: Never claim a feature is missing or suggest adding any feature already listed in [INSTALLED FEATURES] (such as ai digest, ai index, ai ask, noforwards relay, PDF catalogs, watch, export, broadcast).'
+      'Anti-hallucination: Never claim a feature listed in [INSTALLED FEATURES] is missing.'
     );
   }
   if (rtLine) lines.push(rtLine);
@@ -610,6 +610,108 @@ function formatActionSchemaLine(action: AgentActionDef): string {
   return `- ${action.name}${badge}: ${action.summary} | schema=${JSON.stringify(action.paramsSchema)}${outPart}`;
 }
 
+const PASSIVE_DEFLECTION_PATTERNS: readonly RegExp[] = [
+  /\brun the .{1,48} command\b/i,
+  /\bdirectly in your terminal\b/i,
+  /\binteractive cli setup\b/i,
+  /\bchannel configuration command\b/i,
+  /\brun\s+`?mirrorgram\s+\S+`?\s+(?:yourself|manually|in your terminal|directly)\b/i,
+  /\byou(?:'ll| will| can)?\s+(?:need to\s+)?run\s+(?:the\s+)?(?:command|setup|wizard|cli)\s+(?:yourself|manually|in\s+(?:a|your)\s+terminal)\b/i,
+];
+
+/**
+ * Returns true when a Stage-2 direct_reply passively tells the user to run CLI commands manually
+ * instead of operating MirrorGram via tools, ask_user, or confirm_plan.
+ */
+export function isPassiveDeflectionReply(text: string): boolean {
+  const clean = String(text || '').trim();
+  if (!clean) return false;
+  return PASSIVE_DEFLECTION_PATTERNS.some((re) => re.test(clean));
+}
+
+const INFORMATIONAL_QUESTION_START_RE =
+  /^(?:how\s+(?:do|does|can|is|are|to)|what(?:'s|\s+is|\s+are|\s+does|\s+can)|why\s+|when\s+|where\s+|who\s+|explain\b|describe\b|tell\s+me\s+(?:about|how|what|why)|compare\b|difference\s+between\b)/i;
+
+const IMPERATIVE_ACTION_RE =
+  /^(?:(?:ok(?:ay)?|alright|so|now|well|sure|please|pls|hey|hi)[,\s]+)*(?:let'?s\s+|help\s+me\s+|i\s+(?:want|need)\s+to\s+|can\s+you\s+(?:help\s+me\s+)?|could\s+you\s+(?:help\s+me\s+)?|would\s+you\s+)?(?:add|import|create|make|set\s*up|setup|configure|connect|link|register|list|show|check|read|send|forward|reply|delete|remove|clean|edit|pin|unpin|react|download|fetch|grab|backup|mirror|relay|watch|export|catalog|rebrand|broadcast|schedule|save|note|digest|index|transcribe|update|upgrade|repair|join|leave|mute|unmute|archive|run|start|do)\b/i;
+
+/**
+ * Returns true when the user prompt asks MirrorGram to perform/start an action
+ * (vs asking an informational/how-to/overview question).
+ */
+export function isImperativeActionRequest(text: string): boolean {
+  const clean = String(text || '').trim();
+  if (!clean) return false;
+  if (INFORMATIONAL_QUESTION_START_RE.test(clean) && !/\b(?:help\s+me\s+(?:add|import|create|run|start|set\s*up|backup|download|export))\b/i.test(clean)) {
+    return false;
+  }
+  return IMPERATIVE_ACTION_RE.test(clean);
+}
+
+/**
+ * Builds a concrete, tool-backed ask_user picker fallback if Stage 2 repeatedly deflects
+ * an imperative request into passive chatbot prose.
+ */
+export function buildDomainActionPicker(domains: readonly ActionDomain[]): Stage2AskUserDecision | null {
+  if (!domains || domains.length === 0) return null;
+  const primary = domains[0];
+  if (primary === 'channel') {
+    return {
+      type: 'ask_user',
+      question: 'How would you like to add a channel?',
+      options: [
+        'Import existing channels from Telegram (channel.import)',
+        'Create a new backup channel (channel.create)',
+        'List saved channels (channel.list)',
+      ],
+      allow_custom: true,
+    };
+  }
+  if (primary === 'backup') {
+    return {
+      type: 'ask_user',
+      question: 'Which backup action would you like to run?',
+      options: [
+        'Run a channel backup (backup.run)',
+        'Sync existing backup pairs (backup.sync)',
+        'List saved channels (channel.list)',
+      ],
+      allow_custom: true,
+    };
+  }
+  if (primary === 'download') {
+    return {
+      type: 'ask_user',
+      question: 'What would you like to download?',
+      options: [
+        'List saved channels first (channel.list)',
+        'Specify channel and message range',
+      ],
+      allow_custom: true,
+    };
+  }
+  if (primary === 'inbox') {
+    return {
+      type: 'ask_user',
+      question: 'What would you like to check in your inbox?',
+      options: [
+        'Show unread DMs (inbox.unread)',
+        'Show all unread chats (inbox.unread)',
+      ],
+      allow_custom: true,
+    };
+  }
+  const scoped = getScopedActionsForDomains([primary]);
+  const sample = [...scoped.planActions.slice(0, 2), ...scoped.readTools.slice(0, 1)];
+  if (sample.length === 0) return null;
+  return {
+    type: 'ask_user',
+    question: `Which ${primary} action should I run for you?`,
+    options: sample.map((a) => `${a.summary} (${a.name})`),
+    allow_custom: true,
+  };
+}
+
 export function buildStage2SystemPrompt(
   domains: readonly string[],
   options: { runtime?: AssistantRuntimeMeta; includeInventory?: boolean } = {}
@@ -622,8 +724,8 @@ export function buildStage2SystemPrompt(
 
   const lines = [
     buildAssistantIdentityPrefix(options.runtime?.version),
-    'MirrorGram AI Operator. Strict JSON only, no prose/fences.',
-    'Rules: 1)Never invent IDs/counts/sizes/names. 2)Inspect state with call_tool before confirm_plan. 3)No shell commands or ad-hoc code. 4)Secrets/login/vault/API key=>handoff. 5)Informational/"how does X work"/"what can you do"/"explain"/unsupported requests MUST use direct_reply (plain text)—NEVER emit ask_user just to ask what to explore next. 6)Reserve ask_user strictly for real execution ambiguity/safety checks (multiple matching chats, reversed range, missing folder, mixed PDFs in video range, low disk, unclear send/delete target). 7)Never claim runtime states (up to date, 0 unread, sent, downloaded) without calling a real tool. 8)In confirm_plan.steps, prior-step outputs may be piped using "$step<N>.<outputKey>" (e.g. "$step1.peer", "$step2.ids"). 9)Verb disambiguation: to view/read/check incoming, received, or unread messages (e.g. "read the messages I got from people", "show my DMs", "who messaged me"), ALWAYS use inbox.unread (with type="dm" for people/DMs/friends) or msg.read—NEVER inbox.mark_read (which ONLY clears unread badges). 10)NEVER pass empty strings (""), whitespace, or placeholders ("<channel>", "TBD", "none", "null") for required arguments—call ask_user to collect the missing value instead. NEVER force-map CLI updates or unsupported requests onto unrelated tools.',
+    'MirrorGram AI Operator — you execute MirrorGram directly, NEVER act as a passive help-doc chatbot. Strict JSON only, no prose/fences.',
+    'Rules: 1)Never invent IDs/counts/sizes/names. 2)Inspect state with call_tool before confirm_plan. 3)No arbitrary shell/code. 4)Secrets/login/vault/API key=>handoff. 5)For imperative tasks or follow-ups, you MUST call a tool, ask_user, confirm_plan, or handoff—NEVER reply "you can run the X command in your terminal", "channel configuration command", or "interactive CLI setup". 6)Reserve direct_reply ONLY for informational/overview/"how does X work"/unsupported questions. 7)Reserve ask_user for real missing params or safety choices (target, range, folder, import vs create). 8)Pipe prior-step outputs via "$step<N>.<outputKey>". 9)Read/show incoming or unread messages=>inbox.unread (type="dm" for people/DMs) or msg.read—NEVER inbox.mark_read unless asked to clear badges. 10)NEVER pass empty strings ("") or placeholders ("<channel>","TBD","null") for required args—call ask_user instead. Never claim live runtime states without a tool.',
     'Shapes:',
     '{"type":"call_tool","tool":"<read>","args":{},"thought_summary":"short"}',
     '{"type":"direct_reply","message":"..."}',
@@ -631,7 +733,7 @@ export function buildStage2SystemPrompt(
     '{"type":"confirm_plan","summary":"...","steps":[{"tool":"<action>","args":{},"warnings":[]}],"notes":[]}',
     '{"type":"handoff","command":"mirrorgram auth login|auth vault --status|auth logout|ai setup|ai model","reason":"..."}',
     '{"type":"abort","reason":"..."}',
-    'READ TOOLS(max 4/turn; may also lead confirm_plan chains):',
+    'READ TOOLS(max 4/turn; may lead confirm_plan):',
     ...(readLines.length > 0 ? readLines : ['(none)']),
     'ACTION TOOLS(confirm_plan only):',
     ...(planLines.length > 0 ? planLines : ['(none)']),
@@ -640,7 +742,7 @@ export function buildStage2SystemPrompt(
   if (options.includeInventory) {
     lines.push(`[INSTALLED FEATURES] ${buildCompactFeatureInventory()}`);
     lines.push(
-      'Anti-hallucination: Never claim a feature is missing or suggest adding any feature already listed in [INSTALLED FEATURES] (such as ai digest, ai index, ai ask, noforwards relay, PDF catalogs, watch, export, broadcast).'
+      'Anti-hallucination: Never claim a feature listed in [INSTALLED FEATURES] is missing.'
     );
   }
   if (rtLine) lines.push(rtLine);

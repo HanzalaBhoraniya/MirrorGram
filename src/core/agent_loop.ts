@@ -9,21 +9,25 @@ import {
   DEFAULT_MAX_AGENT_TURNS_V2,
   DEFAULT_MAX_READ_TOOLS_PER_TURN,
   Stage2ValidationError,
+  buildDomainActionPicker,
   buildStage2SystemPrompt,
   detectCliSelfIntentMismatch,
   detectDeterministicHandoff,
   detectLocalGreetingOrHelp,
   detectLocalReadOnlyOneLiner,
   isExploratoryOrMetaQuestion,
+  isImperativeActionRequest,
+  isPassiveDeflectionReply,
   parseStage2DecisionText,
   resolveHandoffTarget,
   runStage1DomainRouter,
   type AssistantRuntimeMeta,
+  type Stage1RouteResult,
   type Stage2AskUserDecision,
   type Stage2ConfirmPlanDecision,
   type Stage2Decision,
 } from './agent_router.ts';
-import type { SessionMemory } from './agent_session.ts';
+import { isAffirmativeFollowUp, type SessionMemory } from './agent_session.ts';
 import {
   callAiChat,
   recordAiUsageSafe,
@@ -37,9 +41,13 @@ import type { AgentChatUiAdapter } from './chat_ui.ts';
 import {
   MissingPrerequisiteError,
   checkPrerequisitesForDomainOrAction,
+  detectLocalMissingAccountIntent,
   isMissingPrerequisiteError,
   isQuestionAboutFeatureOrUsage,
+  matchLocalActionIntent,
 } from './prerequisites.ts';
+
+export const MAX_LLM_CALLS_PER_TURN = 4;
 
 export const ALLOWED_READ_ONLY_TOOLS = [
   'list_channels',
@@ -888,6 +896,18 @@ export async function runTwoStageAgentLoop(options: {
   ui?: AgentChatUiAdapter;
 }): Promise<TwoStageLoopResult> {
   const prereqCheck = options.checkPrerequisites ?? checkPrerequisitesForDomainOrAction;
+  const rawRequest = String(options.userRequest || '').trim();
+  const pendingIntent = options.sessionMemory?.getPendingIntent() ?? null;
+  const lastIntent = options.sessionMemory?.getLastIntent() ?? null;
+  const usedFollowUp =
+    isAffirmativeFollowUp(rawRequest) && Boolean(pendingIntent || lastIntent);
+  const effectiveRequest = usedFollowUp
+    ? (pendingIntent?.request || lastIntent?.request || rawRequest)
+    : rawRequest;
+  const inheritedDomains: ActionDomain[] = usedFollowUp && lastIntent?.domains?.length
+    ? (lastIntent.domains as ActionDomain[])
+    : [];
+
   const buildMissingPrereqResult = (
     err: MissingPrerequisiteError,
     domains: ActionDomain[],
@@ -897,10 +917,17 @@ export async function runTwoStageAgentLoop(options: {
     localFastPath = false
   ): TwoStageLoopResult => {
     options.sessionMemory?.setPendingIntent({
-      request: options.userRequest,
+      request: effectiveRequest,
       actionLabel: err.actionLabel,
       missingKey: err.key,
     });
+    if (domains.length > 0) {
+      options.sessionMemory?.setLastIntent({
+        request: effectiveRequest,
+        domains,
+        actionLabel: err.actionLabel,
+      });
+    }
     return {
       status: 'missing_prerequisite',
       domains,
@@ -963,7 +990,9 @@ export async function runTwoStageAgentLoop(options: {
   };
 
   // Zero-token fast path 1: Greetings, small talk, creator/model identity, help & capabilities
-  const localGreeting = detectLocalGreetingOrHelp(options.userRequest, runtimeMeta);
+  const localGreeting = usedFollowUp
+    ? null
+    : detectLocalGreetingOrHelp(effectiveRequest, runtimeMeta);
   if (localGreeting) {
     recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
     options.sessionMemory?.recordTurn(options.userRequest, localGreeting);
@@ -981,7 +1010,7 @@ export async function runTwoStageAgentLoop(options: {
   }
 
   // Zero-token fast path 2: Credential/account/API-key handoff
-  const fastHandoff = detectDeterministicHandoff(options.userRequest);
+  const fastHandoff = detectDeterministicHandoff(effectiveRequest);
   if (fastHandoff) {
     recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
     options.sessionMemory?.recordTurn(
@@ -1000,12 +1029,36 @@ export async function runTwoStageAgentLoop(options: {
     };
   }
 
+  // Zero-token fast path 2.5: Missing Telegram account on obvious action intents
+  if (!options.dryRun || options.checkPrerequisites) {
+    const matchedAction = matchLocalActionIntent(effectiveRequest);
+    if (matchedAction) {
+      const missingErr = options.checkPrerequisites
+        ? options.checkPrerequisites({
+            domains: [matchedAction.domain],
+            userRequest: effectiveRequest,
+          })
+        : detectLocalMissingAccountIntent(effectiveRequest)?.error ?? null;
+      if (missingErr) {
+        recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+        return buildMissingPrereqResult(
+          missingErr,
+          [matchedAction.domain],
+          0,
+          0,
+          [],
+          true
+        );
+      }
+    }
+  }
+
   // Zero-token fast path 3: Unambiguous read-only 1-liners
-  const fastRead = detectLocalReadOnlyOneLiner(options.userRequest);
+  const fastRead = detectLocalReadOnlyOneLiner(effectiveRequest);
   if (fastRead) {
     const fastPrereq = prereqCheck({
       tool: fastRead.tool,
-      userRequest: options.userRequest,
+      userRequest: effectiveRequest,
     });
     if (fastPrereq) {
       return buildMissingPrereqResult(fastPrereq, [], 0, 0, [], true);
@@ -1051,23 +1104,43 @@ export async function runTwoStageAgentLoop(options: {
     }
   }
 
-  // Stage 1: tiny domain picker
-  let route;
-  try {
-    route = await runStage1DomainRouter({
-      userRequest: options.userRequest,
-      config: options.config,
-      sessionMemory: options.sessionMemory,
-      callAi: options.callAiStage1,
-      onFailover: handleFailover,
-      onAiResponse: trackResponse,
-    });
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+  let llmCalls = 0;
+
+  // Stage 1: tiny domain picker (reuse inherited domains on affirmative follow-ups to save tokens)
+  let route: Stage1RouteResult;
+  if (usedFollowUp && inheritedDomains.length > 0) {
+    route = { domains: inheritedDomains, handoff: null, direct_reply: null };
+  } else {
+    try {
+      llmCalls++;
+      route = await runStage1DomainRouter({
+        userRequest: effectiveRequest,
+        config: options.config,
+        sessionMemory: options.sessionMemory,
+        callAi: options.callAiStage1,
+        onFailover: handleFailover,
+        onAiResponse: trackResponse,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return {
+          status: 'cancelled',
+          domains: [],
+          reason: redactText(err.message || 'Cancelled.'),
+          turnsUsed: 0,
+          toolCallsMade: 0,
+          usage,
+          activeModel,
+          failoverFrom,
+          history: [],
+        };
+      }
+      const msg = redactText(err instanceof Error ? err.message : String(err));
+      options.onError?.(msg);
       return {
-        status: 'cancelled',
+        status: 'error',
         domains: [],
-        reason: redactText(err.message || 'Cancelled.'),
+        reason: msg,
         turnsUsed: 0,
         toolCallsMade: 0,
         usage,
@@ -1076,19 +1149,6 @@ export async function runTwoStageAgentLoop(options: {
         history: [],
       };
     }
-    const msg = redactText(err instanceof Error ? err.message : String(err));
-    options.onError?.(msg);
-    return {
-      status: 'error',
-      domains: [],
-      reason: msg,
-      turnsUsed: 0,
-      toolCallsMade: 0,
-      usage,
-      activeModel,
-      failoverFrom,
-      history: [],
-    };
   }
 
   if (route.handoff) {
@@ -1128,17 +1188,22 @@ export async function runTwoStageAgentLoop(options: {
     };
   }
 
+  options.sessionMemory?.setLastIntent({
+    request: effectiveRequest,
+    domains: route.domains,
+  });
+
   // Check local prerequisites IMMEDIATELY after Stage 1 picks domains, BEFORE asking
   // for channel title/@username/ID/folder/range or entering Stage 2.
   // Skip live account gating during --dry-run previews (matches download/export/watch/create).
   if (
     (!options.dryRun || options.checkPrerequisites) &&
-    !isQuestionAboutFeatureOrUsage(options.userRequest) &&
-    !isExploratoryOrMetaQuestion(options.userRequest)
+    !isQuestionAboutFeatureOrUsage(effectiveRequest) &&
+    !isExploratoryOrMetaQuestion(effectiveRequest)
   ) {
     const domainPrereq = prereqCheck({
       domains: route.domains,
-      userRequest: options.userRequest,
+      userRequest: effectiveRequest,
     });
     if (domainPrereq) {
       return buildMissingPrereqResult(domainPrereq, route.domains, 0, 0, []);
@@ -1160,7 +1225,7 @@ export async function runTwoStageAgentLoop(options: {
         onFailover: handleFailover,
       }));
 
-  const safeStage2Request = redactText(String(options.userRequest || '').trim());
+  const safeStage2Request = redactText(effectiveRequest);
   const stage2InitialUser = options.sessionMemory
     ? options.sessionMemory.buildUserPromptWithContext(safeStage2Request)
     : safeStage2Request;
@@ -1170,7 +1235,7 @@ export async function runTwoStageAgentLoop(options: {
       role: 'system',
       content: buildStage2SystemPrompt(route.domains, {
         runtime: runtimeMeta,
-        includeInventory: isExploratoryOrMetaQuestion(options.userRequest),
+        includeInventory: isExploratoryOrMetaQuestion(effectiveRequest),
       }),
     },
     { role: 'user', content: stage2InitialUser },
@@ -1182,10 +1247,26 @@ export async function runTwoStageAgentLoop(options: {
   let toolCallsMade = 0;
   let consecutiveReadTools = 0;
   let schemaRetryUsed = false;
+  let deflectionRetryUsed = false;
+  let deflectionFallbackUsed = false;
 
   while (turnsUsed < maxTurns) {
+    if (llmCalls >= MAX_LLM_CALLS_PER_TURN) {
+      return {
+        status: 'max_turns',
+        domains: route.domains,
+        reason: `Reached per-turn model call limit (${MAX_LLM_CALLS_PER_TURN}).`,
+        turnsUsed,
+        toolCallsMade,
+        usage,
+        activeModel,
+        failoverFrom,
+        history,
+      };
+    }
     let aiResp: AiChatResponse;
     try {
+      llmCalls++;
       const prunedMessages = pruneAgentHistory(messages, 4);
       aiResp = await invokeAi(prunedMessages, options.config);
       trackResponse(aiResp);
@@ -1413,6 +1494,88 @@ export async function runTwoStageAgentLoop(options: {
     turnsUsed++;
 
     if (decision.type === 'direct_reply') {
+      const shouldGuardDeflection =
+        (isImperativeActionRequest(effectiveRequest) || usedFollowUp) &&
+        toolCallsMade === 0 &&
+        isPassiveDeflectionReply(decision.message);
+
+      if (shouldGuardDeflection) {
+        if (!options.dryRun || options.checkPrerequisites) {
+          const deflectionPrereq = prereqCheck({
+            domains: route.domains,
+            userRequest: effectiveRequest,
+          });
+          if (deflectionPrereq) {
+            return buildMissingPrereqResult(
+              deflectionPrereq,
+              route.domains,
+              turnsUsed,
+              toolCallsMade,
+              history
+            );
+          }
+        }
+        if (!deflectionRetryUsed && llmCalls < MAX_LLM_CALLS_PER_TURN) {
+          deflectionRetryUsed = true;
+          turnsUsed = Math.max(0, turnsUsed - 1);
+          messages.push({
+            role: 'user',
+            content:
+              'Do not tell the user to run CLI commands manually; invoke a tool, ask_user, or confirm_plan.',
+          });
+          continue;
+        }
+        const picker = buildDomainActionPicker(route.domains);
+        if (picker && !deflectionFallbackUsed) {
+          deflectionFallbackUsed = true;
+          const answer = await options.askUser(picker);
+          if (answer === null) {
+            history.push({ step: history.length + 1, decision: picker });
+            return {
+              status: 'cancelled',
+              domains: route.domains,
+              reason: 'User cancelled prompt.',
+              turnsUsed,
+              toolCallsMade,
+              usage,
+              activeModel,
+              failoverFrom,
+              history,
+            };
+          }
+          const cleanAnswer = redactText(answer.trim());
+          history.push({ step: history.length + 1, decision: picker, userReply: cleanAnswer });
+          if (llmCalls < MAX_LLM_CALLS_PER_TURN) {
+            messages.push({ role: 'user', content: `USER_REPLY: ${cleanAnswer}` });
+            continue;
+          }
+          const fallbackMsg = `Selected "${cleanAnswer}". Choose a concrete ${route.domains[0]} action to continue.`;
+          options.sessionMemory?.recordTurn(options.userRequest, fallbackMsg);
+          return {
+            status: 'direct_reply',
+            domains: route.domains,
+            directReply: fallbackMsg,
+            turnsUsed,
+            toolCallsMade,
+            usage,
+            activeModel,
+            failoverFrom,
+            history,
+          };
+        }
+        return {
+          status: 'aborted',
+          domains: route.domains,
+          reason: 'Could not select a concrete MirrorGram action automatically.',
+          turnsUsed,
+          toolCallsMade,
+          usage,
+          activeModel,
+          failoverFrom,
+          history,
+        };
+      }
+
       options.sessionMemory?.recordTurn(options.userRequest, decision.message);
       history.push({ step: history.length + 1, decision });
       return {

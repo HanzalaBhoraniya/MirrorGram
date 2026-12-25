@@ -473,3 +473,88 @@ export function isQuestionAboutFeatureOrUsage(userRequest: string): boolean {
     clean
   );
 }
+
+const LOCAL_MISSING_ACCOUNT_PATTERNS: Array<{
+  domain: ActionDomain;
+  actionLabel: string;
+  re: RegExp;
+}> = [
+  {
+    domain: 'channel',
+    actionLabel: 'add a channel',
+    re: /\b(?:add|import|create|register|connect|link|setup|set\s+up)\b.*\bchannels?\b/i,
+  },
+  {
+    domain: 'inbox',
+    actionLabel: 'check your Telegram inbox',
+    re: /\b(?:check|read|show|list|view|get)\b.*\b(?:unread|incoming\s+messages?|dms?|messages?\s+i\s+(?:got|received))\b/i,
+  },
+  {
+    domain: 'backup',
+    actionLabel: 'run a Telegram backup',
+    re: /\b(?:run|start|do|make|create|perform)\b.*\bbackup\b|^backup(?:\s+now|\s+channels?)?$/i,
+  },
+  {
+    domain: 'download',
+    actionLabel: 'download from Telegram',
+    re: /\b(?:download|fetch|grab|save)\b.*\b(?:videos?|media|pdfs?|files?|messages?|from\s+@|#\d+)\b/i,
+  },
+  {
+    domain: 'export',
+    actionLabel: 'export a Telegram chat',
+    re: /\b(?:export|dump)\b.*\b(?:channel|chat|history|messages?|members?)\b/i,
+  },
+  {
+    domain: 'broadcast',
+    actionLabel: 'run a broadcast campaign',
+    re: /\b(?:send|run|start)\b.*\bbroadcast\b/i,
+  },
+  {
+    domain: 'schedule',
+    actionLabel: 'manage scheduled messages',
+    re: /\bschedule\b.*\b(?:message|post|send)\b/i,
+  },
+];
+
+/**
+ * Matches obvious action intents locally without hitting the DB or Gemini.
+ */
+export function matchLocalActionIntent(
+  userRequest: string
+): { domain: ActionDomain; actionLabel: string } | null {
+  const clean = String(userRequest || '').trim();
+  if (!clean || isQuestionAboutFeatureOrUsage(clean) || isCliSelfUpdatePrompt(clean)) {
+    return null;
+  }
+  if (/^(?:what|who|why|when|where|can\s+you\s+explain|tell\s+me\s+about)\b/i.test(clean)) {
+    return null;
+  }
+  for (const entry of LOCAL_MISSING_ACCOUNT_PATTERNS) {
+    if (entry.re.test(clean)) {
+      return { domain: entry.domain, actionLabel: entry.actionLabel };
+    }
+  }
+  return null;
+}
+
+/**
+ * 0-token local fast-path for obvious action requests when 0 Telegram accounts are logged in.
+ * Immediately returns a typed MissingPrerequisiteError without burning Gemini tokens.
+ */
+export function detectLocalMissingAccountIntent(
+  userRequest: string,
+  stateOverride?: LocalPrerequisiteState
+): { domain: ActionDomain; error: MissingPrerequisiteError } | null {
+  const matched = matchLocalActionIntent(userRequest);
+  if (!matched) return null;
+
+  const state = stateOverride ?? readLocalPrerequisiteState();
+  if (state.activeAccounts > 0) return null;
+
+  return {
+    domain: matched.domain,
+    error: new MissingPrerequisiteError('telegram_account', {
+      actionLabel: matched.actionLabel,
+    }),
+  };
+}

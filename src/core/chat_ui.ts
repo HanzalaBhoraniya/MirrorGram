@@ -702,37 +702,49 @@ export function renderStatusStripLine(
   theme: ChatRenderTheme,
   hint?: string
 ): string {
-  const width = clampCols(cols);
-  const leftPlain = hint ? trunc(hint, Math.max(10, Math.floor(width * 0.6)), theme) : '? for shortcuts';
-
-  const modeStr =
-    meta.modelMode === 'auto'
-      ? `Auto ${theme.gSep} ${meta.modelId}`
-      : `Manual ${theme.gSep} ${meta.modelId}`;
+  const width = Math.max(20, clampCols(cols) - 1);
   const tokStr = `~${meta.sessionTokens} tok`;
   const localStr = meta.localSavedCount > 0 ? ` (${meta.localSavedCount} local)` : '';
+  const sep = ` ${theme.gSep} `;
+  const modeLabel = meta.modelMode === 'auto' ? 'Auto' : 'Manual';
 
-  let rightPlain = '';
-  if (width >= 76) {
-    rightPlain = `${modeStr} ${theme.gSep} ${tokStr}${localStr}`;
-  } else if (width >= 64) {
-    rightPlain = `${meta.modelId} ${theme.gSep} ${tokStr}`;
-  } else {
-    rightPlain = tokStr;
-  }
+  // Ensure token counter stays completely unclipped whenever it fits in the row budget.
+  const fullLeft = hint ? trunc(hint, Math.max(10, Math.floor(width * 0.55)), theme) : '? for shortcuts';
+  const candidateRights = [
+    `${modeLabel}${sep}${meta.modelId}${sep}${tokStr}${localStr}`,
+    `${meta.modelId}${sep}${tokStr}`,
+    tokStr,
+  ];
 
-  if (leftPlain.length + 1 + rightPlain.length > width) {
-    const availRight = width - leftPlain.length - 1;
-    if (availRight >= tokStr.length) {
-      rightPlain = tokStr;
-    } else if (availRight >= 4) {
-      rightPlain = trunc(rightPlain, availRight, theme);
+  let leftPlain = fullLeft;
+  let rightPlain = tokStr;
+
+  const pickBestFit = (left: string): string | null => {
+    const leftLen = visibleLength(left);
+    for (const r of candidateRights) {
+      if (leftLen + 1 + visibleLength(r) <= width) {
+        return r;
+      }
+    }
+    return null;
+  };
+
+  let matched = pickBestFit(leftPlain);
+  if (matched === null) {
+    // Prefer shortening the left hint over clipping the token counter.
+    const maxLeftForTok = width - 1 - visibleLength(tokStr);
+    if (maxLeftForTok >= 4) {
+      leftPlain = trunc(fullLeft, maxLeftForTok, theme);
+      matched = pickBestFit(leftPlain);
+    } else if (visibleLength(tokStr) <= width) {
+      return `${theme.cDim}${tokStr}${theme.cReset}`;
     } else {
-      return `${theme.cDim}${trunc(leftPlain, width, theme)}${theme.cReset}`;
+      return `${theme.cDim}${trunc(fullLeft, width, theme)}${theme.cReset}`;
     }
   }
 
-  const gap = Math.max(1, width - leftPlain.length - rightPlain.length);
+  rightPlain = matched ?? tokStr;
+  const gap = Math.max(1, width - visibleLength(leftPlain) - visibleLength(rightPlain));
   return `${theme.cDim}${leftPlain}${' '.repeat(gap)}${rightPlain}${theme.cReset}`;
 }
 

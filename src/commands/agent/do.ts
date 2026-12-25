@@ -759,6 +759,7 @@ async function runSingleAgentRequest(params: {
   chatUi?: ChatUI;
   onTurnUsage?: (info: { tokens: number; localFastPath: boolean }) => void;
   onEquivalentCommand?: (cmd: string) => void;
+  onActiveModelChange?: (modelId: string) => void;
 }): Promise<AgentRequestOutcome> {
   const {
     userRequest,
@@ -772,6 +773,7 @@ async function runSingleAgentRequest(params: {
     chatUi,
     onTurnUsage,
     onEquivalentCommand,
+    onActiveModelChange,
   } = params;
   let lastPreflight: DownloadPreflightResult | null = null;
   let cancelledViaEsc = false;
@@ -838,6 +840,9 @@ async function runSingleAgentRequest(params: {
     const res = await chatUi.withThinking(label, async ({ signal, update }) => {
       return await fn(signal, (ev) => {
         pendingFailovers.push(ev);
+        if (ev.nextModel) {
+          onActiveModelChange?.(ev.nextModel);
+        }
         update(`Auto: ${ev.failedModel} ${ev.reason} → ${ev.nextModel}`);
       });
     });
@@ -1005,6 +1010,9 @@ async function runSingleAgentRequest(params: {
   });
 
   const turnTokens = result.usage?.totalTokens ?? 0;
+  if (result.activeModel && result.activeModel !== aiConfig.chat.model) {
+    onActiveModelChange?.(result.activeModel);
+  }
   onTurnUsage?.({
     tokens: turnTokens,
     localFastPath: Boolean(result.localFastPath),
@@ -1631,6 +1639,14 @@ export async function executeAgentAction(
               chatUi,
               onEquivalentCommand: (eqCmd) => {
                 lastEquivalentCommand = eqCmd;
+              },
+              onActiveModelChange: (modelId) => {
+                if (activeAiConfig.modelMode === 'auto' && modelId && modelId !== activeAiConfig.chat.model) {
+                  activeAiConfig = {
+                    ...activeAiConfig,
+                    chat: { ...activeAiConfig.chat, model: modelId },
+                  };
+                }
               },
               onTurnUsage: ({ tokens, localFastPath }) => {
                 sessionTokens += tokens;

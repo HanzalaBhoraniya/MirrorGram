@@ -8,6 +8,24 @@ export interface PendingIntent {
   missingKey: PrerequisiteKey;
 }
 
+export interface LastIntent {
+  request: string;
+  domains: string[];
+  actionLabel?: string;
+}
+
+const AFFIRMATIVE_FOLLOW_UP_RE =
+  /^(?:(?:yeah+|yep+|yup+|yes+|sure+|ok(?:ay)?|alright|please|pls|go\s+ahead|do\s+it|do\s+that|let'?s\s+do\s+it|proceed|continue|sounds?\s+good|help\s+me(?:\s+(?:in|with)\s+(?:that|it|this))?|walk\s+me\s+through(?:\s+(?:it|that))?|set\s+it\s+up|start\s+it|run\s+it)[,!.?\s]*)+$/i;
+
+/**
+ * Detects short affirmative follow-ups like "yeah", "help me in that", "do it", "go ahead".
+ */
+export function isAffirmativeFollowUp(input: string): boolean {
+  const clean = String(input || '').trim();
+  if (!clean || clean.length > 64) return false;
+  return AFFIRMATIVE_FOLLOW_UP_RE.test(clean);
+}
+
 export const MAX_SESSION_EXCHANGES = 6;
 export const MAX_SESSION_TOKENS = 450;
 export const MAX_USER_TURN_CHARS = 180;
@@ -88,6 +106,7 @@ export class SessionMemory {
   private _turns: SessionMemoryTurn[] = [];
   private _facts: SessionFacts = {};
   private _pendingIntent: PendingIntent | null = null;
+  private _lastIntent: LastIntent | null = null;
 
   get turns(): readonly SessionMemoryTurn[] {
     return this._turns;
@@ -115,6 +134,32 @@ export class SessionMemory {
     this._pendingIntent = null;
   }
 
+  setLastIntent(intent: LastIntent): void {
+    const cleanReq = redactText(String(intent.request || '')).trim();
+    if (!cleanReq) return;
+    this._lastIntent = {
+      request: cleanReq,
+      domains: Array.isArray(intent.domains) ? intent.domains.slice(0, 3) : [],
+      actionLabel: intent.actionLabel
+        ? sanitizeAndClamp(String(intent.actionLabel), 80)
+        : undefined,
+    };
+  }
+
+  getLastIntent(): LastIntent | null {
+    return this._lastIntent
+      ? {
+          request: this._lastIntent.request,
+          domains: [...this._lastIntent.domains],
+          actionLabel: this._lastIntent.actionLabel,
+        }
+      : null;
+  }
+
+  clearLastIntent(): void {
+    this._lastIntent = null;
+  }
+
   isEmpty(): boolean {
     return this._turns.length === 0 && Object.keys(this._facts).length === 0;
   }
@@ -123,6 +168,7 @@ export class SessionMemory {
     this._turns = [];
     this._facts = {};
     this._pendingIntent = null;
+    this._lastIntent = null;
   }
 
   estimatedTokens(): number {
