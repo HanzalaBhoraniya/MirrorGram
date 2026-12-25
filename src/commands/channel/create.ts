@@ -23,6 +23,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { MissingPrerequisiteError } from '../../core/prerequisites.ts';
 import { resolveChannelTarget } from '../../core/resolver.ts';
 
 interface ChannelCreateCmdOptions {
@@ -57,6 +58,14 @@ export function registerChannelCreateCommand(channelCmd: Command): void {
       let sourceInput = cmdOpts.source?.trim() || '';
       let baseTitle = cmdOpts.title?.trim() || '';
 
+      const accounts = db.listAccountsRaw().filter((a) => a.account_status !== 'logged_out' && !a.decryption_error);
+      if (accounts.length === 0 && !globalOpts.dryRun) {
+        throw new MissingPrerequisiteError('telegram_account', {
+          message: 'No active Telegram accounts available. Run `mirrorgram auth login` first.',
+          actionLabel: 'create a backup channel',
+        });
+      }
+
       if (!sourceInput && !baseTitle) {
         if (!interactive) {
           throw new CliExitError(
@@ -71,11 +80,6 @@ export function registerChannelCreateCommand(channelCmd: Command): void {
         });
         if (p.isCancel(inputTitle)) throw new CliCancelledError();
         baseTitle = String(inputTitle).trim();
-      }
-
-      const accounts = db.listAccountsRaw().filter((a) => a.account_status !== 'logged_out' && !a.decryption_error);
-      if (accounts.length === 0 && !globalOpts.dryRun) {
-        throw new CliExitError('No active Telegram accounts available. Run `mirrorgram auth login` first.');
       }
 
       const plannedNames: string[] = [];

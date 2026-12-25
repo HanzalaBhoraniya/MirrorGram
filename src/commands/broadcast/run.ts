@@ -25,6 +25,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { MissingPrerequisiteError } from '../../core/prerequisites.ts';
 import { createItemProgress, withSpinner } from '../../core/progress.ts';
 import { accountDisplayName, toBigIntArg } from '../../../server/telegramClient.ts';
 import type { AccountRecord } from '../../../server/db.ts';
@@ -80,7 +81,10 @@ async function resolveSendingAccount(
     .filter((a) => !a.decryption_error && Boolean(a.session_string && a.session_string.trim()));
 
   if (accounts.length === 0) {
-    throw new CliExitError('No active Telegram accounts found. Run `mirrorgram auth login` first.');
+    throw new MissingPrerequisiteError('telegram_account', {
+      message: 'No active Telegram accounts found. Run `mirrorgram auth login` first.',
+      actionLabel: 'run a broadcast campaign',
+    });
   }
 
   if (accountQuery && accountQuery.trim()) {

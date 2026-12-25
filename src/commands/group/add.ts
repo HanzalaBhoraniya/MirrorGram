@@ -19,6 +19,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { MissingPrerequisiteError } from '../../core/prerequisites.ts';
 import { withSpinner } from '../../core/progress.ts';
 import { accountDisplayName } from '../../../server/telegramClient.ts';
 import type { AccountRecord } from '../../../server/db.ts';
@@ -46,7 +47,10 @@ async function resolveAccountForGroupAdd(
     .filter((a) => !a.decryption_error && Boolean(a.session_string && a.session_string.trim()));
 
   if (accounts.length === 0) {
-    throw new CliExitError('No active Telegram accounts found. Run `mirrorgram auth login` first.');
+    throw new MissingPrerequisiteError('telegram_account', {
+      message: 'No active Telegram accounts found. Run `mirrorgram auth login` first.',
+      actionLabel: 'add contacts to a group',
+    });
   }
 
   if (accountQuery && accountQuery.trim()) {

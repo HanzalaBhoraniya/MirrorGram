@@ -10,6 +10,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { MissingPrerequisiteError } from '../../core/prerequisites.ts';
 
 interface GroupRemoveCmdOptions {
   users?: string;
@@ -31,7 +32,10 @@ export function registerGroupRemoveCommand(groupCmd: Command): void {
       if (!groupName) {
         const groups = db.listContactGroups();
         if (groups.length === 0) {
-          throw new CliExitError('No contact groups exist.');
+          throw new MissingPrerequisiteError('contact_group', {
+            message: 'No contact groups exist.',
+            actionLabel: 'remove members from a contact group',
+          });
         }
         if (!interactive) {
           throw new CliExitError('Group name is required. Usage: mirrorgram group remove <name> [--users ...]', 2);

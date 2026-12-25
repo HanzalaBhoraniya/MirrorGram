@@ -41,6 +41,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { MissingPrerequisiteError } from '../../core/prerequisites.ts';
 import { resolveOrPromptSavedChannel } from '../../core/resolver.ts';
 import { parseTopicId } from '../backup/run.ts';
 
@@ -285,9 +286,10 @@ export async function executeWatchAction(
     .filter((a) => a.account_status !== 'logged_out' && !a.decryption_error);
 
   if (activeAccounts.length === 0) {
-    throw new CliExitError(
-      'No active Telegram accounts found. Sign in first with `mirrorgram auth login`.'
-    );
+    throw new MissingPrerequisiteError('telegram_account', {
+      message: 'No active Telegram accounts found. Sign in first with `mirrorgram auth login`.',
+      actionLabel: 'watch a channel live',
+    });
   }
 
   const pool = new Map<string, TelegramClient>();

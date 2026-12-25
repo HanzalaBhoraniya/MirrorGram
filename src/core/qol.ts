@@ -15,6 +15,7 @@ import {
 } from './broadcaster.ts';
 import { db } from './db.ts';
 import { CliCancelledError, CliExitError } from './output.ts';
+import { MissingPrerequisiteError } from './prerequisites.ts';
 import { parseChannelInput, resolveChannelTarget } from './resolver.ts';
 
 export type DialogCategory = 'dm' | 'group' | 'channel' | 'bot';
@@ -95,7 +96,10 @@ export async function resolveCliActiveAccount(
     .filter((a) => !a.decryption_error && Boolean(a.session_string && a.session_string.trim()));
 
   if (accounts.length === 0) {
-    throw new CliExitError('No active Telegram accounts found. Run `mirrorgram auth login` first.');
+    throw new MissingPrerequisiteError('telegram_account', {
+      message: 'No active Telegram accounts found. Run `mirrorgram auth login` first.',
+      actionLabel: 'access Telegram',
+    });
   }
 
   if (accountQuery && accountQuery.trim()) {

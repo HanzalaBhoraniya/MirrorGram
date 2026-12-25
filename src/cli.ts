@@ -43,6 +43,11 @@ import {
   writeLog,
 } from './core/output.ts';
 import {
+  DEFAULT_REMEDIATION,
+  buildPrerequisitePrompt,
+  isMissingPrerequisiteError,
+} from './core/prerequisites.ts';
+import {
   CREATOR_NAME,
   CREDIT_UTF8,
   REPO_SHORT_URL,
@@ -685,16 +690,39 @@ async function runAiSubmenu(
   return ['ai', String(sub)];
 }
 
-async function runParsedSubArgs(subArgs: string[]): Promise<void> {
+async function runParsedSubArgs(subArgs: string[], depth = 0): Promise<void> {
   const program = createCliProgram(['node', 'mirrorgram', ...subArgs]);
   try {
     await program.parseAsync(['node', 'mirrorgram', ...subArgs]);
   } catch (err) {
     if (err instanceof CliCancelledError) {
       p.log.warn(err.message);
-    } else {
-      p.log.error(err instanceof Error ? err.message : String(err));
+      return;
     }
+    const prereq = depth < 2 ? isMissingPrerequisiteError(err, subArgs.join(' ')) : null;
+    if (prereq && process.stdin.isTTY && process.stdout.isTTY) {
+      const prompt = buildPrerequisitePrompt(prereq);
+      const choice = await p.select({
+        message: prompt.title,
+        options: [
+          { value: 'run', label: prompt.options[0] },
+          { value: 'cancel', label: prompt.options[2] },
+        ],
+      });
+      if (!p.isCancel(choice) && choice === 'run') {
+        await runParsedSubArgs(prompt.argv, depth + 1);
+        const spec = DEFAULT_REMEDIATION[prereq.key];
+        const retry = await p.confirm({
+          message: `${spec.connectedLabel}! Continue to \`mirrorgram ${subArgs.join(' ')}\` now?`,
+          initialValue: true,
+        });
+        if (!p.isCancel(retry) && retry) {
+          await runParsedSubArgs(subArgs, depth + 1);
+        }
+      }
+      return;
+    }
+    p.log.error(err instanceof Error ? err.message : String(err));
   }
 }
 

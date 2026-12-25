@@ -41,6 +41,7 @@ import {
   writeLog,
   type GlobalCliOptions,
 } from '../../core/output.ts';
+import { MissingPrerequisiteError } from '../../core/prerequisites.ts';
 import { createByteProgress, printScorecard, withSpinner } from '../../core/progress.ts';
 import {
   parseChannelInput,
@@ -428,9 +429,10 @@ export async function runDownloadWithOptions(
   }
 
   if (activeAccounts.length === 0) {
-    throw new CliExitError(
-      'No active Telegram accounts found. Sign in first with `mirrorgram auth login`.'
-    );
+    throw new MissingPrerequisiteError('telegram_account', {
+      message: 'No active Telegram accounts found. Sign in first with `mirrorgram auth login`.',
+      actionLabel: 'download from Telegram',
+    });
   }
 
   if (cmdOpts.accounts && swarmAccounts.length === 0) {

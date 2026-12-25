@@ -1,5 +1,12 @@
 import { redactText } from '../../server/paths.ts';
 import type { Stage2ConfirmPlanDecision } from './agent_router.ts';
+import type { PrerequisiteKey } from './prerequisites.ts';
+
+export interface PendingIntent {
+  request: string;
+  actionLabel: string;
+  missingKey: PrerequisiteKey;
+}
 
 export const MAX_SESSION_EXCHANGES = 6;
 export const MAX_SESSION_TOKENS = 450;
@@ -80,6 +87,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export class SessionMemory {
   private _turns: SessionMemoryTurn[] = [];
   private _facts: SessionFacts = {};
+  private _pendingIntent: PendingIntent | null = null;
 
   get turns(): readonly SessionMemoryTurn[] {
     return this._turns;
@@ -89,6 +97,24 @@ export class SessionMemory {
     return this._facts;
   }
 
+  setPendingIntent(intent: PendingIntent): void {
+    const cleanReq = redactText(String(intent.request || '')).trim();
+    if (!cleanReq) return;
+    this._pendingIntent = {
+      request: cleanReq,
+      actionLabel: sanitizeAndClamp(String(intent.actionLabel || 'continue'), 80),
+      missingKey: intent.missingKey,
+    };
+  }
+
+  getPendingIntent(): PendingIntent | null {
+    return this._pendingIntent ? { ...this._pendingIntent } : null;
+  }
+
+  clearPendingIntent(): void {
+    this._pendingIntent = null;
+  }
+
   isEmpty(): boolean {
     return this._turns.length === 0 && Object.keys(this._facts).length === 0;
   }
@@ -96,6 +122,7 @@ export class SessionMemory {
   clear(): void {
     this._turns = [];
     this._facts = {};
+    this._pendingIntent = null;
   }
 
   estimatedTokens(): number {

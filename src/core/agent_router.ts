@@ -3,6 +3,7 @@ import { redactText } from '../../server/paths.ts';
 import {
   DOMAIN_SUMMARIES,
   HANDOFF_TOPICS,
+  buildCompactFeatureInventory,
   getActionByName,
   getScopedActionsForDomains,
   parseStepReference,
@@ -140,7 +141,17 @@ function stripJsonFence(text: string): string {
     .trim();
 }
 
-export function buildStage1SystemPrompt(runtime?: AssistantRuntimeMeta): string {
+const EXPLORATORY_META_RE =
+  /\b(?:what(?:'s|\s+is|\s+are)?\s+(?:missing|not\s+there|lacking|still\s+needed)|missing\s+features?|what(?:\s+\w+){0,2}\s+(?:should|can|could|else\s+can)\s+(?:we|i|you)\s+add|what\s+features?\s+(?:exist|are\s+(?:there|installed|available|built))|compare\s+(?:with|to|against)\s+(?:the\s+)?manual|explore\s+(?:the\s+)?mirrorgram|want\s+.+\s+not\s+there|features?\s+gap|roadmap|already\s+(?:have|built|installed|implemented))\b/i;
+
+export function isExploratoryOrMetaQuestion(text: string): boolean {
+  return EXPLORATORY_META_RE.test(String(text || '').trim());
+}
+
+export function buildStage1SystemPrompt(
+  runtime?: AssistantRuntimeMeta,
+  options: { includeInventory?: boolean } = {}
+): string {
   const domainLines = DOMAIN_SUMMARIES.map((d) => `${d.domain}:${d.summary}`);
   const handoffKeys = Object.keys(HANDOFF_TOPICS).filter((k) => k !== 'credentials');
   const rtLine = formatRuntimeLine(runtime);
@@ -154,6 +165,12 @@ export function buildStage1SystemPrompt(runtime?: AssistantRuntimeMeta): string 
     'Domains:',
     ...domainLines,
   ];
+  if (options.includeInventory) {
+    lines.push(`[INSTALLED FEATURES] ${buildCompactFeatureInventory()}`);
+    lines.push(
+      'Anti-hallucination: Never claim a feature is missing or suggest adding any feature already listed in [INSTALLED FEATURES] (such as ai digest, ai index, ai ask, noforwards relay, PDF catalogs, watch, export, broadcast).'
+    );
+  }
   if (rtLine) lines.push(rtLine);
   return lines.join('\n');
 }
@@ -327,7 +344,13 @@ export function detectCliSelfIntentMismatch(
 }
 
 const LOCAL_CREATOR_RE =
-  /^(?:(?:hey|hi|ok(?:ay)?|so|tell\s+me|who\s+is)\s+)*(?:who\s+(?:made|built|created|developed|wrote|owns|authored)\s+(?:you|this|mirrorgram(?:\s+cli)?)|(?:your\s+|mirrorgram(?:'s|\s+)?)(?:creator|developer|author|maker|owner)|creator|developer)[!.?\s]*$/i;
+  /^(?:who(?:'s|\s+is)?\s+(?:the\s+)?(?:creator|developer|author|maker|owner)(?:\s+of\s+(?:you|this|mirrorgram(?:\s+cli)?))?|who\s+(?:has\s+|have\s+)?(?:made|built|created|developed|wrote|owns|authored)\s+(?:you|this|mirrorgram(?:\s+cli)?)|(?:your|mirrorgram(?:'s)?)\s+(?:creator|developer|author|maker|owner)|creator|developer|author|maker)$/i;
+
+const LOCAL_VERSION_RE =
+  /^(?:(?:what(?:'s|\s+is)?|which|tell\s+me|show(?:\s+me)?|check)\s+)?(?:the\s+)?(?:(?:exact|current|installed)\s+)?version(?:\s+(?:of\s+(?:mirrorgram(?:\s+cli)?|this(?:\s+(?:cli|app|tool))?|you)|number|am\s+i\s+(?:on|using|running)))?$|^v$/i;
+
+const VERSION_UPDATE_GUARD_RE =
+  /\b(?:new(?:er)?|latest|avail(?:able)?|update|upgrade|release|outdated|up\s+to\s+date|check\s+for)\b/i;
 
 const LOCAL_MODEL_IDENTITY_RE =
   /\b(?:who\s+are\s+you|what\s+(?:ai\s+)?model|which\s+(?:ai\s+)?model|in\s+which\s+model|what\s+model\s+are\s+you(?:\s+running|\s+using|\s+working)?|running\s+on\s+which\s+model|your\s+model)\b/i;
@@ -350,18 +373,30 @@ const REAL_MUTATION_GUARD_RE =
 const LOCAL_CAPABILITIES_PHRASE_RE =
   /\b(?:mind[\s-]?blowing\s+powers?|super\s*powers?|your\s+(?:powers?|features?|capabilities|tools|commands|skills)|list\s+(?:me\s+)?(?:some\s+|all\s+|your\s+)?(?:mind[\s-]?blowing\s+)?(?:powers?|features?|capabilities|tools)|all\s+(?:your\s+)?features?|what\s+(?:things\s+)?(?:can\s+you|you\s+can)\s+do|what\s+do\s+you\s+do|what\s+tools\s+(?:do\s+you|you)\s+have|what\s+are\s+your\s+(?:features|capabilities|powers|tools)|show\s+(?:me\s+)?(?:all\s+)?(?:your\s+)?(?:features|capabilities|powers)|how\s+can\s+you\s+help)\b/i;
 
+function normalizeLocalQuery(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[?.!,;:]+$/g, '')
+    .replace(
+      /^(?:(?:hey|hi|hello|yo|ok(?:ay)?|alright|so|well|now|and|please|pls|just|tell\s+me|can\s+you(?:\s+tell\s+me)?|could\s+you(?:\s+tell\s+me)?|do\s+you\s+know)[,\s]+)+/i,
+      ''
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function buildCapabilitiesSummaryText(): string {
   return [
     'Here are my core capabilities in MirrorGram (no choice menu needed — just ask naturally):',
     '  • Core Pipelines: backup/relay (including noforwards), watch live mirroring, parallel video/media download, export (JSON/NDJSON/MD/HTML), catalog PDFs & list channels, HTML caption rebrand',
     '  • Atomic Tools: chat.resolve, msg.search/read/send/forward/edit/pin/react/delete, member.list, unread flag, archive/folders, join & leave',
-    '  • Automation & AI: broadcast campaigns, inbox triage, clean hygiene, schedule/notes, away auto-responder, AI digest/ask/transcribe, update check/apply & doctor diagnostics',
+    '  • Automation & AI: broadcast campaigns, inbox triage, clean hygiene, schedule/notes, away auto-responder, AI digest/ask/transcribe/index, update check/apply & doctor diagnostics',
     'Try: "resolve Rahul and search his PDFs", "list my channels", or "download videos #10-#30 into ./videos".',
   ].join('\n');
 }
 
 /**
- * Zero-token local fast-path for creator/model identity, name origin, casual reactions,
+ * Zero-token local fast-path for creator/version/model identity, name origin, casual reactions,
  * greetings, help, and flexible capability questions.
  */
 export function detectLocalGreetingOrHelp(
@@ -374,26 +409,40 @@ export function detectLocalGreetingOrHelp(
   const version = getCliVersion(runtime?.version);
   const activeModel = runtime?.activeModel?.trim() || 'auto-selected Gemini model';
   const modeLabel = runtime?.modelMode === 'auto' ? 'Auto' : 'Manual';
+  const normalized = normalizeLocalQuery(text);
 
-  // 1. Creator / developer questions
-  if (LOCAL_CREATOR_RE.test(text) || /\bwho\s+(?:made|built|created|developed)\s+(?:you|mirrorgram)\b/i.test(text)) {
+  // 1. Creator / developer questions (handles "who has created you?", "who's the creator?", etc.)
+  if (
+    LOCAL_CREATOR_RE.test(normalized) ||
+    /\bwho\s+(?:has\s+|have\s+)?(?:made|built|created|developed|wrote|authored)\s+(?:you|this|mirrorgram(?:\s+cli)?)\b/i.test(
+      normalized
+    ) ||
+    /\bwho(?:'s|\s+is)\s+(?:the\s+)?(?:creator|developer|author|maker|owner)\b/i.test(normalized)
+  ) {
     return `MirrorGram CLI was created by ${CREATOR_NAME} (${REPO_URL}).`;
   }
 
-  // 2. Identity & live active model questions
+  // 2. Exact CLI version questions (guarded so "newer/latest version" routes to update.check)
+  if (
+    !VERSION_UPDATE_GUARD_RE.test(text) &&
+    !REAL_MUTATION_GUARD_RE.test(text) &&
+    (LOCAL_VERSION_RE.test(normalized) || /\b(?:exact|current|installed)\s+version\b/i.test(normalized))
+  ) {
+    return `MirrorGram CLI v${version}.`;
+  }
+
+  // 3. Identity & live active model questions
   if (LOCAL_MODEL_IDENTITY_RE.test(text) && !REAL_MUTATION_GUARD_RE.test(text)) {
     return `I'm MirrorGram AI Assistant (v${version}), created by ${CREATOR_NAME}. Currently running on ${activeModel} (${modeLabel} mode).`;
   }
 
-  // 3. Name origin
+  // 4. Name origin
   if (LOCAL_NAME_ORIGIN_RE.test(text)) {
     return 'It’s called MirrorGram because it specializes in mirroring, backing up, and syncing Telegram channels reliably.';
   }
 
-  // 4. Flexible capability / powers questions (guarded against real action requests)
-  const strippedFillers = text
-    .replace(/^(?:(?:okay|ok|alright|now|so|hey|hi|please|well|and|tell\s+me|can\s+you|could\s+you|just)[,\s]+)+/i, '')
-    .trim();
+  // 5. Flexible capability / powers questions (guarded against real action requests)
+  const strippedFillers = normalized;
   const isBareCapability = /^(?:features?|capabilities?|powers?|superpowers?)[!.?\s]*$/i.test(strippedFillers);
   if (
     (isBareCapability || LOCAL_CAPABILITIES_PHRASE_RE.test(strippedFillers)) &&
@@ -525,7 +574,12 @@ export async function runStage1DomainRouter(options: {
   };
 
   const messages: AiChatMessage[] = [
-    { role: 'system', content: buildStage1SystemPrompt(runtimeMeta) },
+    {
+      role: 'system',
+      content: buildStage1SystemPrompt(runtimeMeta, {
+        includeInventory: isExploratoryOrMetaQuestion(safeRequest),
+      }),
+    },
     { role: 'user', content: userContent },
   ];
 
@@ -558,7 +612,7 @@ function formatActionSchemaLine(action: AgentActionDef): string {
 
 export function buildStage2SystemPrompt(
   domains: readonly string[],
-  options: { runtime?: AssistantRuntimeMeta } = {}
+  options: { runtime?: AssistantRuntimeMeta; includeInventory?: boolean } = {}
 ): string {
   const scoped = getScopedActionsForDomains(domains);
 
@@ -583,6 +637,12 @@ export function buildStage2SystemPrompt(
     ...(planLines.length > 0 ? planLines : ['(none)']),
   ];
 
+  if (options.includeInventory) {
+    lines.push(`[INSTALLED FEATURES] ${buildCompactFeatureInventory()}`);
+    lines.push(
+      'Anti-hallucination: Never claim a feature is missing or suggest adding any feature already listed in [INSTALLED FEATURES] (such as ai digest, ai index, ai ask, noforwards relay, PDF catalogs, watch, export, broadcast).'
+    );
+  }
   if (rtLine) lines.push(rtLine);
 
   return lines.join('\n');

@@ -50,7 +50,15 @@ import {
   type Colorizer,
   type GlobalCliOptions,
 } from '../../core/output.ts';
+import {
+  DEFAULT_REMEDIATION,
+  MissingPrerequisiteError,
+  buildPrerequisitePrompt,
+  checkPrerequisitesForDomainOrAction,
+  isMissingPrerequisiteError,
+} from '../../core/prerequisites.ts';
 import { clearActiveProgress, withSpinner } from '../../core/progress.ts';
+import { redactText } from '../../../server/paths.ts';
 import { runChangeGeminiModel } from '../ai/model.ts';
 import { runGeminiStatusCheck } from '../ai/status.ts';
 import { runDownloadWithOptions } from '../download/run.ts';
@@ -87,8 +95,164 @@ export function buildAiFailureRecoveryOptions(): Array<{
 }
 
 export interface AgentRequestOutcome {
-  status: 'ok' | 'error' | 'handoff' | 'cancelled' | 'aborted' | 'direct_reply' | 'local_tool' | 'dry_run_plan' | 'max_turns';
+  status:
+    | 'ok'
+    | 'error'
+    | 'handoff'
+    | 'cancelled'
+    | 'aborted'
+    | 'direct_reply'
+    | 'local_tool'
+    | 'dry_run_plan'
+    | 'missing_prerequisite'
+    | 'max_turns';
   reason?: string;
+  missingPrerequisite?: MissingPrerequisiteError;
+}
+
+/**
+ * Interactive inline prerequisite remediation inside `chat_ui.ts`.
+ * Stays inside the chat session, lets the user run `auth login` / `ai setup` / `channel import`,
+ * re-checks prerequisites (chaining cleanly if another prerequisite is still missing), and offers
+ * to resume the saved `pendingIntent` once satisfied.
+ */
+export async function handleChatPrerequisiteRemediation(params: {
+  err: MissingPrerequisiteError;
+  sessionMemory: SessionMemory;
+  chatUi: Pick<ChatUI, 'askChoice' | 'copyText' | 'onStatus' | 'onError' | 'withSuspendedRawMode'>;
+  runSubcommand: (argv: string[]) => Promise<void>;
+  recheckPrerequisite?: (actionLabel: string, currentErr: MissingPrerequisiteError) => MissingPrerequisiteError | null;
+  onConfigChanged?: () => void;
+}): Promise<string | null> {
+  const { sessionMemory, chatUi, runSubcommand, onConfigChanged } = params;
+  const recheck =
+    params.recheckPrerequisite ??
+    ((actionLabel: string, currentErr: MissingPrerequisiteError) => {
+      if (currentErr.key === 'telegram_account') {
+        const res = checkPrerequisitesForDomainOrAction({
+          domains: ['chat'],
+          userRequest: actionLabel,
+        });
+        return res;
+      }
+      if (currentErr.key === 'gemini_key') {
+        return checkPrerequisitesForDomainOrAction({
+          tool: 'ai.digest',
+          userRequest: actionLabel,
+        });
+      }
+      if (currentErr.key === 'backup_cursor') {
+        return checkPrerequisitesForDomainOrAction({
+          tool: 'backup.sync',
+          userRequest: actionLabel,
+        });
+      }
+      if (currentErr.key === 'contact_group') {
+        return checkPrerequisitesForDomainOrAction({
+          tool: 'broadcast.run',
+          userRequest: actionLabel,
+        });
+      }
+      if (currentErr.key === 'saved_channel') {
+        return checkPrerequisitesForDomainOrAction({
+          tool: 'channel.repair',
+          userRequest: actionLabel,
+        });
+      }
+      if (currentErr.key === 'ai_index') {
+        return checkPrerequisitesForDomainOrAction({
+          tool: 'ai.ask',
+          userRequest: actionLabel,
+        });
+      }
+      return null;
+    });
+
+  let currentErr: MissingPrerequisiteError | null = params.err;
+  const seenKeys = new Set<string>();
+
+  while (currentErr) {
+    if (seenKeys.has(currentErr.key)) {
+      chatUi.onStatus(`Still missing prerequisite: ${currentErr.remediationCommand}`);
+      sessionMemory.clearPendingIntent();
+      return null;
+    }
+    seenKeys.add(currentErr.key);
+
+    const prompt = buildPrerequisitePrompt(currentErr);
+    const pending = sessionMemory.getPendingIntent();
+    const actionLabel = pending?.actionLabel || prompt.actionLabel;
+
+    const picked = await chatUi.askChoice({
+      title: prompt.title,
+      options: [...prompt.options],
+      allowCustom: false,
+      defaultIndex: 0,
+    });
+
+    if (picked.type !== 'selected' || picked.index === 2) {
+      sessionMemory.clearPendingIntent();
+      return null;
+    }
+
+    if (picked.index === 1) {
+      const cp = chatUi.copyText(prompt.remediationCommand);
+      chatUi.onStatus(
+        cp.ok
+          ? `Copied command: ${prompt.remediationCommand}`
+          : `Run locally: ${prompt.remediationCommand}`
+      );
+      return null;
+    }
+
+    try {
+      await chatUi.withSuspendedRawMode(() => runSubcommand(prompt.argv));
+      if (currentErr.key === 'gemini_key') {
+        onConfigChanged?.();
+      }
+    } catch (subErr) {
+      if (subErr instanceof CliCancelledError) {
+        chatUi.onStatus('Setup cancelled. Back to chat.');
+        sessionMemory.clearPendingIntent();
+        return null;
+      }
+      const nestedPrereq = isMissingPrerequisiteError(subErr, actionLabel);
+      if (nestedPrereq && !seenKeys.has(nestedPrereq.key)) {
+        currentErr = nestedPrereq;
+        continue;
+      }
+      chatUi.onError(redactText(subErr instanceof Error ? subErr.message : String(subErr)));
+      sessionMemory.clearPendingIntent();
+      return null;
+    }
+
+    const nextPrereq = recheck(actionLabel, currentErr);
+    if (nextPrereq) {
+      currentErr = nextPrereq;
+      continue;
+    }
+
+    const spec = DEFAULT_REMEDIATION[currentErr.key];
+    const saved = sessionMemory.getPendingIntent();
+    sessionMemory.clearPendingIntent();
+    if (!saved?.request) {
+      chatUi.onStatus(`${spec.connectedLabel}!`);
+      return null;
+    }
+
+    const resumeChoice = await chatUi.askChoice({
+      title: `${spec.connectedLabel}! Ready to continue to ${actionLabel}?`,
+      options: ['Yes, continue', 'No, cancel'],
+      allowCustom: false,
+      defaultIndex: 0,
+    });
+    if (resumeChoice.type === 'selected' && resumeChoice.index === 0) {
+      return saved.request;
+    }
+    return null;
+  }
+
+  return null;
 }
 
 export async function runAgentSessionWithRecovery(params: {
@@ -926,6 +1090,32 @@ async function runSingleAgentRequest(params: {
     return { status: 'direct_reply' };
   }
 
+  if (result.status === 'missing_prerequisite' && result.missingPrerequisite) {
+    const prereq = result.missingPrerequisite;
+    if (globalOpts.json) {
+      emitJson({
+        ok: false,
+        status: 'missing_prerequisite',
+        prerequisite: prereq.key,
+        remediation: prereq.remediationCommand,
+        error: prereq.message,
+      });
+      return {
+        status: 'missing_prerequisite',
+        reason: prereq.message,
+        missingPrerequisite: prereq,
+      };
+    }
+    if (chatUi) {
+      return {
+        status: 'missing_prerequisite',
+        reason: prereq.message,
+        missingPrerequisite: prereq,
+      };
+    }
+    throw prereq;
+  }
+
   if (result.status === 'local_tool') {
     if (globalOpts.json) {
       emitJson({
@@ -1423,28 +1613,100 @@ export async function executeAgentAction(
           }
         }
 
-        // Standard prompt submission (stay inside chat loop across retries & recovery)
+        // Standard prompt submission (hard error boundary keeps chat alive across ALL errors)
         chatUi.onUserMessage(input.text);
         let reqToRun = input.text;
         while (reqToRun) {
-          const outcome = await runSingleAgentRequest({
-            userRequest: reqToRun,
-            aiConfig: activeAiConfig,
-            sessionMemory,
-            globalOpts,
-            interactive: true,
-            maxTurns,
-            pool,
-            c,
-            chatUi,
-            onEquivalentCommand: (eqCmd) => {
-              lastEquivalentCommand = eqCmd;
-            },
-            onTurnUsage: ({ tokens, localFastPath }) => {
-              sessionTokens += tokens;
-              if (localFastPath) localSavedCount++;
-            },
-          });
+          let outcome: AgentRequestOutcome;
+          try {
+            outcome = await runSingleAgentRequest({
+              userRequest: reqToRun,
+              aiConfig: activeAiConfig,
+              sessionMemory,
+              globalOpts,
+              interactive: true,
+              maxTurns,
+              pool,
+              c,
+              chatUi,
+              onEquivalentCommand: (eqCmd) => {
+                lastEquivalentCommand = eqCmd;
+              },
+              onTurnUsage: ({ tokens, localFastPath }) => {
+                sessionTokens += tokens;
+                if (localFastPath) localSavedCount++;
+              },
+            });
+          } catch (err) {
+            if (err instanceof CliCancelledError) {
+              chatUi.onStatus('Cancelled.');
+              break;
+            }
+            const caughtPrereq = isMissingPrerequisiteError(err, 'continue');
+            if (caughtPrereq) {
+              if (!sessionMemory.getPendingIntent()) {
+                sessionMemory.setPendingIntent({
+                  request: reqToRun,
+                  actionLabel: caughtPrereq.actionLabel,
+                  missingKey: caughtPrereq.key,
+                });
+              }
+              const nextReq = await handleChatPrerequisiteRemediation({
+                err: caughtPrereq,
+                sessionMemory,
+                chatUi,
+                runSubcommand: async (argv) => {
+                  const { createCliProgram } = await import('../../cli.ts');
+                  const subProg = createCliProgram(['node', 'mirrorgram', ...argv]);
+                  await subProg.parseAsync(['node', 'mirrorgram', ...argv]);
+                },
+                onConfigChanged: () => {
+                  activeAiConfig = resolveAiConfig({
+                    configPath: globalOpts.configPath,
+                    ignoreConfig: globalOpts.ignoreConfig,
+                  });
+                },
+              });
+              if (nextReq) {
+                reqToRun = nextReq;
+                continue;
+              }
+              break;
+            }
+            const safeErr = redactText(err instanceof Error ? err.message : String(err));
+            outcome = { status: 'error', reason: safeErr };
+          }
+
+          if (outcome.status === 'missing_prerequisite' && outcome.missingPrerequisite) {
+            if (!sessionMemory.getPendingIntent()) {
+              sessionMemory.setPendingIntent({
+                request: reqToRun,
+                actionLabel: outcome.missingPrerequisite.actionLabel,
+                missingKey: outcome.missingPrerequisite.key,
+              });
+            }
+            const nextReq = await handleChatPrerequisiteRemediation({
+              err: outcome.missingPrerequisite,
+              sessionMemory,
+              chatUi,
+              runSubcommand: async (argv) => {
+                const { createCliProgram } = await import('../../cli.ts');
+                const subProg = createCliProgram(['node', 'mirrorgram', ...argv]);
+                await subProg.parseAsync(['node', 'mirrorgram', ...argv]);
+              },
+              onConfigChanged: () => {
+                activeAiConfig = resolveAiConfig({
+                  configPath: globalOpts.configPath,
+                  ignoreConfig: globalOpts.ignoreConfig,
+                });
+              },
+            });
+            if (nextReq) {
+              reqToRun = nextReq;
+              continue;
+            }
+            break;
+          }
 
           if (outcome.status !== 'error') break;
 

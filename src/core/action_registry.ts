@@ -2721,6 +2721,51 @@ export function getScopedActionsForDomains(
 }
 
 /**
+ * Extra implemented CLI subcommands wired directly in `src/commands/` (not separate
+ * ACTION_REGISTRY entries) so exploratory AI answers never falsely report them missing.
+ */
+const SUPPLEMENTAL_CLI_SUBCOMMANDS: Readonly<Partial<Record<ActionDomain, readonly string[]>>> = {
+  channel: ['import', 'create'],
+  ai: ['digest', 'transcribe', 'ask', 'index', 'setup', 'model', 'status'],
+};
+
+/**
+ * Builds a compact, token-light inventory of installed MirrorGram domains and tool names
+ * auto-generated straight from ACTION_REGISTRY (plus implemented CLI subcommands).
+ */
+export function buildCompactFeatureInventory(): string {
+  const byDomain = new Map<string, Set<string>>();
+
+  for (const domain of ACTION_DOMAINS) {
+    byDomain.set(domain, new Set<string>());
+  }
+
+  for (const action of ACTION_REGISTRY) {
+    const bucket = byDomain.get(action.domain) ?? new Set<string>();
+    const shortName = action.name.includes('.')
+      ? action.name.slice(action.name.indexOf('.') + 1)
+      : action.name;
+    bucket.add(shortName);
+    byDomain.set(action.domain, bucket);
+  }
+
+  for (const [domain, extras] of Object.entries(SUPPLEMENTAL_CLI_SUBCOMMANDS)) {
+    const bucket = byDomain.get(domain) ?? new Set<string>();
+    for (const item of extras ?? []) {
+      bucket.add(item);
+    }
+    byDomain.set(domain, bucket);
+  }
+
+  const parts: string[] = [];
+  for (const [domain, items] of byDomain.entries()) {
+    if (items.size === 0) continue;
+    parts.push(`${domain}: ${Array.from(items).join(',')}`);
+  }
+  return parts.join(' | ');
+}
+
+/**
  * Validates that a confirmed Gemini API key exists (used before invoking AI flows).
  */
 export function isGeminiReadyForAgent(): boolean {

@@ -10,6 +10,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { MissingPrerequisiteError } from '../../core/prerequisites.ts';
 import { withSpinner } from '../../core/progress.ts';
 import { normalizeRoleFilter, parseChannelInput } from '../../core/resolver.ts';
 import {
@@ -109,7 +110,10 @@ export function registerChannelImportCommand(channelCmd: Command): void {
       // Mode 2: Import dialogs from a connected Telegram account
       const accounts = db.listAccountsDTO();
       if (accounts.length === 0) {
-        throw new CliExitError('No Telegram accounts connected yet. Run `mirrorgram auth login` first.');
+        throw new MissingPrerequisiteError('telegram_account', {
+          message: 'No Telegram accounts connected yet. Run `mirrorgram auth login` first.',
+          actionLabel: 'import channels',
+        });
       }
 
       let selectedAccount: AccountDTO | null = null;

@@ -30,6 +30,7 @@ import {
   type Colorizer,
   type GlobalCliOptions,
 } from '../../core/output.ts';
+import { MissingPrerequisiteError } from '../../core/prerequisites.ts';
 import { withSpinner } from '../../core/progress.ts';
 import { printConnectedCard } from './status.ts';
 
@@ -107,7 +108,10 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
     const msg = "No Gemini API key is configured yet. Run 'mirrorgram ai setup' to connect Gemini.";
     if (globalOpts.json) {
       emitJson({ ok: false, configured: false, error: msg });
-      throw new CliExitError(msg, 1);
+      throw new MissingPrerequisiteError('gemini_key', {
+        message: msg,
+        actionLabel: 'configure Gemini model',
+      });
     }
     writeLog(globalOpts, 'warn', msg);
     return;

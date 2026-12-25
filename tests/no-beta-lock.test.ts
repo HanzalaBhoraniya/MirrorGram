@@ -111,6 +111,7 @@ test('Prompts, UI slash commands, and loop never emit beta refusal wording', asy
     const res = await runTwoStageAgentLoop({
       userRequest: `run a task in ${domain}`,
       config: makeFakeAiConfig(),
+      checkPrerequisites: () => null,
       callAiStage1: async () => ({
         text: JSON.stringify({ domains: [domain], handoff: null, direct_reply: null }),
         provider: 'gemini',

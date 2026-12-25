@@ -286,6 +286,7 @@ test('Stage 1 & 2 negative routing boundaries, unrelated exit ramp, and validati
   const selfHealRes = await runTwoStageAgentLoop({
     userRequest: 'repair one of my broken saved channels',
     config: makeFakeAiConfig(),
+    checkPrerequisites: () => null,
     callAiStage1: async () => ({
       text: JSON.stringify({ domains: ['channel'], handoff: null, direct_reply: null }),
       provider: 'gemini',

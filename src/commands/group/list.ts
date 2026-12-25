@@ -12,6 +12,7 @@ import {
   resolveGlobalOptions,
   writeLog,
 } from '../../core/output.ts';
+import { MissingPrerequisiteError } from '../../core/prerequisites.ts';
 
 export function registerGroupListCommand(groupCmd: Command): void {
   groupCmd
@@ -68,7 +69,10 @@ export function registerGroupListCommand(groupCmd: Command): void {
       if (!groupName) {
         const groups = db.listContactGroups();
         if (groups.length === 0) {
-          throw new CliExitError('No contact groups exist yet. Run `mirrorgram group create <name>` first.');
+          throw new MissingPrerequisiteError('contact_group', {
+            message: 'No contact groups exist yet. Run `mirrorgram group create <name>` first.',
+            actionLabel: 'inspect a contact group',
+          });
         }
         if (!interactive) {
           throw new CliExitError('Group name is required. Usage: mirrorgram group show <name>', 2);

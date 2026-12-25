@@ -14,6 +14,7 @@ import {
   detectDeterministicHandoff,
   detectLocalGreetingOrHelp,
   detectLocalReadOnlyOneLiner,
+  isExploratoryOrMetaQuestion,
   parseStage2DecisionText,
   resolveHandoffTarget,
   runStage1DomainRouter,
@@ -33,6 +34,12 @@ import {
   type ResolvedAiConfig,
 } from './ai_client.ts';
 import type { AgentChatUiAdapter } from './chat_ui.ts';
+import {
+  MissingPrerequisiteError,
+  checkPrerequisitesForDomainOrAction,
+  isMissingPrerequisiteError,
+  isQuestionAboutFeatureOrUsage,
+} from './prerequisites.ts';
 
 export const ALLOWED_READ_ONLY_TOOLS = [
   'list_channels',
@@ -768,6 +775,7 @@ export interface TwoStageLoopResult {
     | 'handoff'
     | 'direct_reply'
     | 'local_tool'
+    | 'missing_prerequisite'
     | 'aborted'
     | 'cancelled'
     | 'max_turns'
@@ -779,6 +787,7 @@ export interface TwoStageLoopResult {
   localToolName?: string;
   localToolResult?: unknown;
   localFastPath?: boolean;
+  missingPrerequisite?: MissingPrerequisiteError;
   reason?: string;
   turnsUsed: number;
   toolCallsMade: number;
@@ -871,8 +880,41 @@ export async function runTwoStageAgentLoop(options: {
   onThought?: (summary: string, tool: string) => void;
   onError?: (msg: string) => void;
   onFailover?: (event: AiFailoverEvent) => void;
+  checkPrerequisites?: (target: {
+    domains?: readonly ActionDomain[];
+    tool?: string;
+    userRequest?: string;
+  }) => MissingPrerequisiteError | null;
   ui?: AgentChatUiAdapter;
 }): Promise<TwoStageLoopResult> {
+  const prereqCheck = options.checkPrerequisites ?? checkPrerequisitesForDomainOrAction;
+  const buildMissingPrereqResult = (
+    err: MissingPrerequisiteError,
+    domains: ActionDomain[],
+    turnsUsed: number,
+    toolCallsMade: number,
+    history: TwoStageLoopResult['history'],
+    localFastPath = false
+  ): TwoStageLoopResult => {
+    options.sessionMemory?.setPendingIntent({
+      request: options.userRequest,
+      actionLabel: err.actionLabel,
+      missingKey: err.key,
+    });
+    return {
+      status: 'missing_prerequisite',
+      domains,
+      missingPrerequisite: err,
+      localFastPath,
+      reason: err.message,
+      turnsUsed,
+      toolCallsMade,
+      usage,
+      activeModel,
+      failoverFrom,
+      history,
+    };
+  };
   const handleFailover = (event: AiFailoverEvent) => {
     options.onFailover?.(event);
     options.ui?.onFailover?.(event);
@@ -961,6 +1003,13 @@ export async function runTwoStageAgentLoop(options: {
   // Zero-token fast path 3: Unambiguous read-only 1-liners
   const fastRead = detectLocalReadOnlyOneLiner(options.userRequest);
   if (fastRead) {
+    const fastPrereq = prereqCheck({
+      tool: fastRead.tool,
+      userRequest: options.userRequest,
+    });
+    if (fastPrereq) {
+      return buildMissingPrereqResult(fastPrereq, [], 0, 0, [], true);
+    }
     recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
     options.onThought?.(fastRead.summary, fastRead.tool);
     options.ui?.onToolStart?.(fastRead.tool, fastRead.args);
@@ -984,6 +1033,10 @@ export async function runTwoStageAgentLoop(options: {
         history: [],
       };
     } catch (err) {
+      const prereqErr = isMissingPrerequisiteError(err, `run ${fastRead.tool}`);
+      if (prereqErr) {
+        return buildMissingPrereqResult(prereqErr, [], 0, 1, [], true);
+      }
       const msg = redactText(err instanceof Error ? err.message : String(err));
       return {
         status: 'error',
@@ -1075,6 +1128,23 @@ export async function runTwoStageAgentLoop(options: {
     };
   }
 
+  // Check local prerequisites IMMEDIATELY after Stage 1 picks domains, BEFORE asking
+  // for channel title/@username/ID/folder/range or entering Stage 2.
+  // Skip live account gating during --dry-run previews (matches download/export/watch/create).
+  if (
+    (!options.dryRun || options.checkPrerequisites) &&
+    !isQuestionAboutFeatureOrUsage(options.userRequest) &&
+    !isExploratoryOrMetaQuestion(options.userRequest)
+  ) {
+    const domainPrereq = prereqCheck({
+      domains: route.domains,
+      userRequest: options.userRequest,
+    });
+    if (domainPrereq) {
+      return buildMissingPrereqResult(domainPrereq, route.domains, 0, 0, []);
+    }
+  }
+
   const scoped = getScopedActionsForDomains(route.domains);
 
   const invokeAi =
@@ -1098,7 +1168,10 @@ export async function runTwoStageAgentLoop(options: {
   const messages: AiChatMessage[] = [
     {
       role: 'system',
-      content: buildStage2SystemPrompt(route.domains, { runtime: runtimeMeta }),
+      content: buildStage2SystemPrompt(route.domains, {
+        runtime: runtimeMeta,
+        includeInventory: isExploratoryOrMetaQuestion(options.userRequest),
+      }),
     },
     { role: 'user', content: stage2InitialUser },
   ];
@@ -1290,6 +1363,17 @@ export async function runTwoStageAgentLoop(options: {
         };
       }
 
+      if (!options.dryRun || options.checkPrerequisites) {
+        const toolPrereq = prereqCheck({
+          domains: route.domains,
+          tool: decision.tool,
+          userRequest: options.userRequest,
+        });
+        if (toolPrereq) {
+          return buildMissingPrereqResult(toolPrereq, route.domains, turnsUsed, toolCallsMade, history);
+        }
+      }
+
       consecutiveReadTools++;
       toolCallsMade++;
       options.onThought?.(decision.thought_summary, decision.tool);
@@ -1299,6 +1383,16 @@ export async function runTwoStageAgentLoop(options: {
       try {
         toolOutput = await options.runReadTool(decision.tool, decision.args);
       } catch (err) {
+        const prereqErr = isMissingPrerequisiteError(err, `run ${decision.tool}`);
+        if (prereqErr) {
+          return buildMissingPrereqResult(
+            prereqErr,
+            route.domains,
+            turnsUsed,
+            toolCallsMade,
+            history
+          );
+        }
         const sanitized = sanitizeErrorForLlm(err);
         toolOutput = { error: true, code: sanitized.code, message: sanitized.message };
       }
