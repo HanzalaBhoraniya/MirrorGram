@@ -478,9 +478,11 @@ test('Watch filter/topic pipeline, Forum Topic backup, export dry-run, all 9 dom
   assert.match(workflow, /bun-linux-arm64/);
   assert.match(workflow, /SHA256SUMS\.txt/);
   assert.match(workflow, /MIN_BYTES=1048576/);
-  assert.match(workflow, /softprops\/action-gh-release@v2/);
-  assert.match(workflow, /make_latest:\s*true/);
-  assert.match(workflow, /overwrite_files:\s*true/);
+  assert.match(workflow, /timeout-minutes:\s*10/);
+  assert.match(workflow, /gh release create "\$NEXT_TAG"/);
+  assert.match(workflow, /--draft/);
+  assert.match(workflow, /gh release upload "\$NEXT_TAG" "\$asset" --clobber/);
+  assert.match(workflow, /gh release edit "\$NEXT_TAG" --draft=false --latest/);
 
   // CLI dry-run checks for watch, backup --topic, export, and export members
   const dataDir = createTempDir('mirrorgram-phase4-cli-');

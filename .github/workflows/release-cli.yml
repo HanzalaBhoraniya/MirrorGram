@@ -164,11 +164,58 @@ jobs:
           git push origin "$NEXT_TAG"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.NEXT_TAG }}
-          name: "MirrorGram CLI ${{ env.NEXT_TAG }}"
-          generate_release_notes: true
-          make_latest: true
-          overwrite_files: true
-          files: dist/*
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          # Create release as draft so partial uploads are never visible (and binpatch won't see it)
+          if gh release view "$NEXT_TAG" >/dev/null 2>&1; then
+            echo "Release ${NEXT_TAG} already exists; uploading assets with --clobber..."
+          else
+            echo "Creating draft release ${NEXT_TAG}..."
+            gh release create "$NEXT_TAG" \
+              --draft \
+              --title "MirrorGram CLI ${NEXT_TAG}" \
+              --generate-notes
+          fi
+
+          ASSETS=(dist/*)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "ERROR: No release assets found in dist/" >&2
+            exit 1
+          fi
+
+          # Upload each asset sequentially with --clobber, per-attempt timeout, and retries
+          for asset in "${ASSETS[@]}"; do
+            [ -f "$asset" ] || continue
+            name="$(basename "$asset")"
+            size="$(du -h "$asset" | cut -f1)"
+            uploaded=0
+
+            for attempt in 1 2 3; do
+              echo "Uploading ${name} (${size}) [attempt ${attempt}/3]..."
+              if timeout 180 gh release upload "$NEXT_TAG" "$asset" --clobber; then
+                echo "Uploaded ${name}"
+                uploaded=1
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                delay=$((attempt * 5))
+                echo "::warning::Upload failed for ${name} (attempt ${attempt}/3); retrying in ${delay}s..."
+                sleep "$delay"
+              fi
+            done
+
+            if [ "$uploaded" -ne 1 ]; then
+              echo "ERROR: Failed to upload ${name} after 3 attempts" >&2
+              exit 1
+            fi
+          done
+
+          # Publish atomically only after every asset succeeded
+          echo "Publishing release ${NEXT_TAG} as latest..."
+          gh release edit "$NEXT_TAG" --draft=false --latest
+          echo "Release ${NEXT_TAG} published successfully."
