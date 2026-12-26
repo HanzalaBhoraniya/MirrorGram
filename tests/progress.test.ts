@@ -161,24 +161,28 @@ test('createByteProgress throttles rapid updates, supports unknown total, and cl
     columns: 48,
     throttleMs: 100,
     now: () => clock,
+    env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
   });
+
+  const stripSyncStart = (chunk: string) => chunk.replace(/^\x1b\[\?2026h/, '');
 
   // 10 rapid updates within 10ms should only draw once
   for (let i = 1; i <= 10; i++) {
     clock += 1;
     bar.update(i * 50);
   }
-  const drawsAfterBurst = mock.chunks.filter((c) => c.startsWith('\r')).length;
+  const drawsAfterBurst = mock.chunks.filter((c) => stripSyncStart(c).startsWith('\r')).length;
   assert.equal(drawsAfterBurst, 1, 'should throttle redraws within 100ms window');
 
   clock += 150;
   bar.update(800);
-  const drawsAfterWait = mock.chunks.filter((c) => c.startsWith('\r')).length;
+  const drawsAfterWait = mock.chunks.filter((c) => stripSyncStart(c).startsWith('\r')).length;
   assert.equal(drawsAfterWait, 2, 'should redraw once throttle interval elapses');
 
   for (const chunk of mock.chunks) {
-    if (!chunk.startsWith('\r')) continue;
-    const line = stripAnsiText(chunk.replace(/^\r/, '').replace(/\n$/, ''));
+    const normalized = stripSyncStart(chunk);
+    if (!normalized.startsWith('\r')) continue;
+    const line = stripAnsiText(normalized.replace(/^\r/, '').replace(/\n$/, ''));
     assert.ok(
       visibleLength(line) <= 48,
       `rendered line exceeded 48 cols (${visibleLength(line)}): "${line}"`
@@ -400,6 +404,7 @@ test('branding constants and 2-line Spotlight Sweep illuminate progressively wit
     osc: false,
     columns: 80,
     spotlight: true,
+    env: { TERM: 'xterm-256color' },
     now: () => (aClock += 200),
   });
   asciiBar.update(500);

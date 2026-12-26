@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,20 +12,15 @@ import {
   parseChannelInput,
   resolveChannelTarget,
 } from '../src/core/resolver.ts';
+import { execTsxSync, spawnTsxSync } from './helpers/tsx.ts';
 
 const REPO_ROOT = process.cwd();
-const TSX_BIN = path.join(
-  REPO_ROOT,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
-);
 
 function runCliSubprocess(
   args: string[],
   options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}
 ): { status: number | null; stdout: string; stderr: string } {
-  const res = spawnSync(TSX_BIN, [path.join(REPO_ROOT, 'src', 'cli.ts'), ...args], {
+  const res = spawnTsxSync([path.join(REPO_ROOT, 'src', 'cli.ts'), ...args], {
     cwd: options.cwd ?? REPO_ROOT,
     env: {
       ...process.env,
@@ -98,12 +92,13 @@ function seedTempSqliteFixture(dataDir: string): void {
       db.flush();
     })().catch((e) => { console.error(e); process.exit(1); });
   `;
-  execFileSync(TSX_BIN, ['-e', script], {
+  execTsxSync(['-e', script], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
       TELEGRAM_STUDIO_DATA_DIR: dataDir,
     },
+    encoding: 'utf8',
     stdio: 'pipe',
     timeout: 20_000,
   });

@@ -106,11 +106,12 @@ export function redactText(input: string): string {
     .replace(/gsk_[A-Za-z0-9_-]{16,}/g, '<AI_KEY_REDACTED>')
     .replace(/sk-or-(?:v1-)?[A-Za-z0-9_-]{16,}/g, '<AI_KEY_REDACTED>')
     .replace(/sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}/g, '<AI_KEY_REDACTED>')
+    .replace(/tg:\/\/login\?token=[^\s"'&)]+/gi, 'tg://login?token=<REDACTED>')
     .replace(/1[A-Za-z0-9+/_-]{90,}={0,2}/g, '<SESSION_REDACTED>');
 
   for (const secret of ACTIVE_REDACTION_SECRETS) {
     if (secret && out.includes(secret)) {
-      out = out.split(secret).join('<AI_KEY_REDACTED>');
+      out = out.split(secret).join('<REDACTED>');
     }
   }
   return out;

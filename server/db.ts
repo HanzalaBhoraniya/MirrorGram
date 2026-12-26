@@ -64,6 +64,7 @@ export interface AccountRecord {
   premium: number;
   created_at: number;
   updated_at: number;
+  telegram_user_id?: string | null;
   decryption_error?: string | null;
 }
 
@@ -693,6 +694,7 @@ class TeleManagerDatabase {
     this.ensureColumn('accounts', 'premium', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('accounts', 'created_at', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('accounts', 'updated_at', 'REAL NOT NULL DEFAULT 0');
+    this.ensureColumn('accounts', 'telegram_user_id', 'TEXT');
 
     this.ensureColumn('channels', 'username', 'TEXT');
     this.ensureColumn('channels', 'active', 'INTEGER NOT NULL DEFAULT 1');
@@ -986,10 +988,35 @@ class TeleManagerDatabase {
     return row ? this.decryptAccountRow(row) : null;
   }
 
+  public getAccountByTelegramUserId(telegramUserId: string | number | bigint): AccountRecord | null {
+    const cleanId = String(telegramUserId ?? '').trim();
+    if (!cleanId) return null;
+    const row = this.db
+      .prepare('SELECT * FROM accounts WHERE telegram_user_id = ? LIMIT 1')
+      .get(cleanId) as AccountRecord | undefined;
+    return row ? this.decryptAccountRow(row) : null;
+  }
+
+  public listSavedTelegramUserIds(): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const acc of this.listAccountsRaw()) {
+      if (acc.decryption_error || acc.account_status === 'logged_out') continue;
+      if (!acc.session_string || !acc.session_string.trim()) continue;
+      const uid = String(acc.telegram_user_id || '').trim();
+      if (/^\d+$/.test(uid) && !seen.has(uid)) {
+        seen.add(uid);
+        out.push(uid);
+      }
+    }
+    return out;
+  }
+
   public listAccountsDTO(): AccountDTO[] {
     return this.listAccountsRaw().map((a) => ({
       phone: a.phone,
       masked_phone: maskPhone(a.phone),
+      telegram_user_id: a.telegram_user_id || null,
       api_id: a.api_id,
       username: a.username,
       first_name: a.first_name,
@@ -1011,6 +1038,7 @@ class TeleManagerDatabase {
     username?: string | null;
     first_name?: string | null;
     premium?: boolean;
+    telegram_user_id?: string | null;
   }): void {
     this.refreshDataKeyIfRestored();
     if (this.keyMissingForEncryptedDb) {
@@ -1018,30 +1046,62 @@ class TeleManagerDatabase {
         'Cannot save account while .mirrorgram-data-key is missing for existing encrypted accounts. Restore .mirrorgram-data-key or remove the unreadable accounts first.'
       );
     }
-    const normalizedPhone = normalizePhoneNumber(params.phone) || params.phone.trim();
+    const rawPhone = String(params.phone || '').trim();
+    const isSyntheticId = rawPhone.startsWith('tg:');
+    const normalizedPhone = isSyntheticId ? rawPhone : normalizePhoneNumber(rawPhone) || rawPhone;
+    const cleanUserId = params.telegram_user_id ? String(params.telegram_user_id).trim() || null : null;
     const now = Date.now() / 1000;
-    const encryptedApiHash = encryptSecret(params.api_hash, this.dataKey, 'api_hash');
-    const encryptedSession = encryptSecret(
-      params.session_string,
-      this.dataKey,
-      'session_string'
-    );
+    const vaultPass = getMasterKeyFromEnv();
+    const useVault = this.isVaultEnabledAnywhere() && Boolean(vaultPass);
+    const encryptedApiHash = useVault
+      ? encryptVaultValue(params.api_hash, vaultPass!, 'api_hash')
+      : encryptSecret(params.api_hash, this.dataKey, 'api_hash');
+    const encryptedSession = useVault
+      ? encryptVaultValue(params.session_string, vaultPass!, 'session_string')
+      : encryptSecret(params.session_string, this.dataKey, 'session_string');
+
+    registerActiveSecretForRedaction(params.api_hash);
+    registerActiveSecretForRedaction(params.session_string);
+
+    const displacedPhones = new Set<string>();
 
     this.runInTransaction(() => {
-      if (normalizedPhone !== params.phone.trim()) {
+      if (!isSyntheticId && normalizedPhone !== rawPhone) {
         // Migrate any duplicate unnormalized row for the same phone number
         this.db
           .prepare('UPDATE channel_access SET account_phone = ? WHERE account_phone = ?')
-          .run(normalizedPhone, params.phone.trim());
+          .run(normalizedPhone, rawPhone);
         this.db
           .prepare('DELETE FROM accounts WHERE phone = ?')
-          .run(params.phone.trim());
+          .run(rawPhone);
+        displacedPhones.add(rawPhone);
       }
+
+      if (cleanUserId) {
+        const existingByUid = this.db
+          .prepare('SELECT phone FROM accounts WHERE telegram_user_id = ?')
+          .all(cleanUserId) as Array<{ phone: string }>;
+        for (const row of existingByUid) {
+          if (row.phone && row.phone !== normalizedPhone) {
+            this.db
+              .prepare('UPDATE OR IGNORE channel_access SET account_phone = ? WHERE account_phone = ?')
+              .run(normalizedPhone, row.phone);
+            this.db
+              .prepare('DELETE FROM channel_access WHERE account_phone = ?')
+              .run(row.phone);
+            this.db
+              .prepare('DELETE FROM accounts WHERE phone = ?')
+              .run(row.phone);
+            displacedPhones.add(row.phone);
+          }
+        }
+      }
+
       this.db
         .prepare(
           `INSERT INTO accounts
-            (phone, api_id, api_hash, session_string, username, first_name, account_status, status_detail, last_checked_at, premium, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'active', '', ?, ?, ?, ?)
+            (phone, api_id, api_hash, session_string, username, first_name, account_status, status_detail, last_checked_at, premium, created_at, updated_at, telegram_user_id)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', '', ?, ?, ?, ?, ?)
            ON CONFLICT(phone) DO UPDATE SET
              api_id = excluded.api_id,
              api_hash = excluded.api_hash,
@@ -1052,7 +1112,8 @@ class TeleManagerDatabase {
              status_detail = '',
              last_checked_at = excluded.last_checked_at,
              premium = excluded.premium,
-             updated_at = excluded.updated_at`
+             updated_at = excluded.updated_at,
+             telegram_user_id = COALESCE(excluded.telegram_user_id, accounts.telegram_user_id)`
         )
         .run(
           normalizedPhone,
@@ -1064,10 +1125,14 @@ class TeleManagerDatabase {
           now,
           params.premium ? 1 : 0,
           now,
-          now
+          now,
+          cleanUserId
         );
     });
     this.decryptedRowCache.delete(normalizedPhone);
+    for (const oldPhone of displacedPhones) {
+      this.decryptedRowCache.delete(oldPhone);
+    }
   }
 
   public updateAccountHealth(
@@ -2114,9 +2179,9 @@ class TeleManagerDatabase {
         encrypted++;
       }
 
-      // Also upgrade stored AI secret keys (ai.api_key, ai.stt_key) to enc:v1:
+      // Also upgrade stored secret keys (ai.api_key, ai.stt_key, tg.api_hash) to enc:v1:
       const aiRows = this.db
-        .prepare("SELECT key, value FROM ai_settings WHERE key IN ('ai.api_key', 'ai.stt_key')")
+        .prepare("SELECT key, value FROM ai_settings WHERE key IN ('ai.api_key', 'ai.stt_key', 'tg.api_hash')")
         .all() as Array<{ key: string; value: string }>;
       const updateAi = this.db.prepare(
         'UPDATE ai_settings SET value = ?, updated_at = ? WHERE key = ?'
@@ -2162,7 +2227,7 @@ class TeleManagerDatabase {
     }
 
     const aiRows = this.db
-      .prepare("SELECT key, value FROM ai_settings WHERE key IN ('ai.api_key', 'ai.stt_key')")
+      .prepare("SELECT key, value FROM ai_settings WHERE key IN ('ai.api_key', 'ai.stt_key', 'tg.api_hash')")
       .all() as Array<{ key: string; value: string }>;
     const decodedAi: Array<{ key: string; value: string }> = [];
     for (const aiRow of aiRows) {
@@ -2873,7 +2938,7 @@ class TeleManagerDatabase {
   }
 
   private isAiSecretKey(key: string): boolean {
-    return key === 'ai.api_key' || key === 'ai.stt_key';
+    return key === 'ai.api_key' || key === 'ai.stt_key' || key === 'tg.api_hash';
   }
 
   private isVaultEnabledAnywhere(): boolean {
@@ -2975,7 +3040,7 @@ class TeleManagerDatabase {
   public getAllAiSettings(): Record<string, string> {
     this.ensureOpen();
     const rows = this.db
-      .prepare('SELECT key FROM ai_settings ORDER BY key ASC')
+      .prepare("SELECT key FROM ai_settings WHERE key NOT LIKE 'tg.%' ORDER BY key ASC")
       .all() as Array<{ key: string }>;
     const out: Record<string, string> = {};
     for (const row of rows) {
@@ -2992,10 +3057,46 @@ class TeleManagerDatabase {
 
   public clearAiSettings(): number {
     this.ensureOpen();
-    const res = this.db.prepare('DELETE FROM ai_settings').run();
+    const res = this.db.prepare("DELETE FROM ai_settings WHERE key NOT LIKE 'tg.%'").run();
     this.db.prepare('DELETE FROM ai_model_health').run();
     this.flush();
     return Number(res.changes || 0);
+  }
+
+  public saveTelegramApiCredentials(
+    apiId: number,
+    apiHash: string,
+    options?: { passphrase?: string }
+  ): void {
+    const numericId = Number(apiId);
+    const cleanHash = String(apiHash || '').trim();
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      throw new Error('Telegram API ID must be a positive integer.');
+    }
+    if (!cleanHash) {
+      throw new Error('Telegram API Hash cannot be empty.');
+    }
+    this.setAiSetting('tg.api_id', String(numericId), { secret: false });
+    this.setAiSetting('tg.api_hash', cleanHash, { secret: true, passphrase: options?.passphrase });
+  }
+
+  public getSavedTelegramApiCredentials(passphrase?: string): {
+    apiId: number;
+    apiHash: string;
+  } | null {
+    const rawId = this.getAiSetting('tg.api_id', passphrase);
+    if (!rawId) return null;
+    const apiId = Number(rawId.trim());
+    if (!Number.isInteger(apiId) || apiId <= 0) return null;
+    const rawHash = this.getAiSetting('tg.api_hash', passphrase);
+    if (!rawHash || !rawHash.trim()) return null;
+    return { apiId, apiHash: rawHash.trim() };
+  }
+
+  public clearSavedTelegramApiCredentials(): void {
+    this.ensureOpen();
+    this.db.prepare("DELETE FROM ai_settings WHERE key IN ('tg.api_id', 'tg.api_hash')").run();
+    this.flush();
   }
 
   public getAiModelHealth(modelId: string): {

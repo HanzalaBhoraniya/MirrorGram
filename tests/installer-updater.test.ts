@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { spawnTsxSync } from './helpers/tsx.ts';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -416,7 +417,7 @@ test('Production launch readiness: /i and /w rewrites, /releases fallback, bun:s
   assert.match(sqliteAdapterSrc, /typeof \(globalThis as \{ Bun\?: unknown \}\)\.Bun !== 'undefined'/);
 
   const cliSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli.ts'), 'utf8');
-  assert.ok(cliSrc.startsWith('#!/usr/bin/env bun\n'), 'src/cli.ts must start with #!/usr/bin/env bun');
+  assert.match(cliSrc, /^#!\/usr\/bin\/env bun\r?\n/, 'src/cli.ts must start with #!/usr/bin/env bun');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
     bin?: Record<string, string>;
@@ -427,15 +428,9 @@ test('Production launch readiness: /i and /w rewrites, /releases fallback, bun:s
   const coldDir = createTempDir('mirrorgram-cold-start-');
   const dataDir = path.join(coldDir, 'TelegramBackup');
   try {
-    const tsxBin = path.join(
-      REPO_ROOT,
-      'node_modules',
-      '.bin',
-      process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
-    );
     const cliEntry = path.join(REPO_ROOT, 'src', 'cli.ts');
 
-    const zeroArg = spawnSync(tsxBin, [cliEntry], {
+    const zeroArg = spawnTsxSync([cliEntry], {
       cwd: coldDir,
       env: { ...process.env, TELEGRAM_STUDIO_DATA_DIR: dataDir },
       encoding: 'utf8',
@@ -453,7 +448,7 @@ test('Production launch readiness: /i and /w rewrites, /releases fallback, bun:s
     assert.equal(fs.existsSync(path.join(dataDir, 'Exports')), true, 'Exports/ should auto-create');
 
     // Verify --version, --help, and audit db --json on cold start
-    const verRes = spawnSync(tsxBin, [cliEntry, '--version'], {
+    const verRes = spawnTsxSync([cliEntry, '--version'], {
       cwd: coldDir,
       env: { ...process.env, TELEGRAM_STUDIO_DATA_DIR: dataDir },
       encoding: 'utf8',
@@ -461,7 +456,7 @@ test('Production launch readiness: /i and /w rewrites, /releases fallback, bun:s
     assert.equal(verRes.status, 0, verRes.stderr);
     assert.match(verRes.stdout.trim(), /^\d+\.\d+\.\d+/);
 
-    const auditRes = spawnSync(tsxBin, [cliEntry, 'audit', 'db', '--json'], {
+    const auditRes = spawnTsxSync([cliEntry, 'audit', 'db', '--json'], {
       cwd: coldDir,
       env: { ...process.env, TELEGRAM_STUDIO_DATA_DIR: dataDir },
       encoding: 'utf8',

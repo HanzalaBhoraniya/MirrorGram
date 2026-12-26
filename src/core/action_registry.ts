@@ -173,7 +173,7 @@ export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
   { domain: 'backup', summary: 'Forward/relay backups, Forum Topics, protected relay, catch-up sync (NOT CLI update)', status: 'core' },
   { domain: 'download', summary: 'Search videos, preflight range/disk, download ranges or filtered media', status: 'core' },
   { domain: 'catalog', summary: 'Build A4 Photo Book / Visual Catalog PDFs and image list channels', status: 'core' },
-  { domain: 'rebrand', summary: 'Preview HTML caption rebranding rules and 1,024-char limits', status: 'core' },
+  { domain: 'rebrand', summary: 'Enable/disable rebrand engine, configure caption swaps/footer/cover mode, and preview HTML caption rules', status: 'core' },
   { domain: 'export', summary: 'Export channel history to JSON, NDJSON, Markdown, or HTML', status: 'core' },
   { domain: 'watch', summary: 'Start real-time live mirroring daemon', status: 'core' },
   { domain: 'audit', summary: 'Verify SQLite integrity and inspect redacted logs (NOT CLI update)', status: 'core' },
@@ -1910,6 +1910,126 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       pushFlag(argv, '--cooldown', params.cooldown);
       pushFlag(argv, '--until', params.until);
       if (params.contacts_only === true) argv.push('--contacts-only');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'rebrand.toggle',
+    domain: 'rebrand',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Enable or disable the rebrand engine and optionally set video cover mode (0=Off, 1=Hybrid, 2=Full).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean', description: 'true to enable rebrand engine, false to disable it' },
+        cover_mode: { type: 'number', description: 'Video cover mode: 0 (Off), 1 (Hybrid), 2 (Full Video Rebrand)', minimum: 0, maximum: 2 },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      enabled: { type: 'boolean' },
+      cover_mode: { type: 'int', min: 0, max: 2 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram rebrand toggle', [
+        p.enabled === true ? '--enable' : p.enabled === false ? '--disable' : null,
+        p.cover_mode !== undefined ? optFlag('--cover-mode', p.cover_mode) : null,
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['rebrand', 'toggle'];
+      if (params.enabled === true) argv.push('--enable');
+      else if (params.enabled === false) argv.push('--disable');
+      if (params.cover_mode !== undefined) {
+        argv.push('--cover-mode', String(params.cover_mode));
+      }
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'rebrand.config',
+    domain: 'rebrand',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Update rebrand rules (username/link swaps, remove swaps, custom footer, unlisted-link stripping, or cover mode).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        swap: { type: 'array', items: { type: 'string' }, description: 'Add/update replacement rule(s) as old=new' },
+        remove_swap: { type: 'array', items: { type: 'string' }, description: 'Remove existing replacement rule key(s)' },
+        footer: { type: 'string', description: 'Custom caption footer text' },
+        strip_unlisted: { type: 'boolean', description: 'Strip links not listed in replacements' },
+        cover_mode: { type: 'number', description: 'Video cover mode: 0 (Off), 1 (Hybrid), 2 (Full Video Rebrand)', minimum: 0, maximum: 2 },
+      },
+      additionalProperties: false,
+    },
+    validate: (raw) => {
+      const res = buildValidator({
+        swap: { type: 'string[]', allowShellMeta: true, maxItems: 20, maxLen: 300 },
+        remove_swap: { type: 'string[]', allowShellMeta: true, maxItems: 20, maxLen: 300 },
+        footer: { type: 'string', allowShellMeta: true, maxLen: 1000 },
+        strip_unlisted: { type: 'boolean' },
+        cover_mode: { type: 'int', min: 0, max: 2 },
+      })(raw);
+      if (!res.ok) return res;
+      const p = res.params;
+      const swaps = Array.isArray(p.swap) ? (p.swap as string[]) : [];
+      for (const s of swaps) {
+        const idx = s.indexOf('=');
+        if (idx <= 0) {
+          return {
+            ok: false,
+            error: `Invalid swap rule "${s}". Expected <old=new> (for example @old=@new).`,
+          };
+        }
+      }
+      const hasChange =
+        swaps.length > 0 ||
+        (Array.isArray(p.remove_swap) && p.remove_swap.length > 0) ||
+        p.footer !== undefined ||
+        p.strip_unlisted !== undefined ||
+        p.cover_mode !== undefined;
+      if (!hasChange) {
+        return {
+          ok: false,
+          error:
+            'Provide at least one rebrand config change (swap, remove_swap, footer, strip_unlisted, or cover_mode).',
+        };
+      }
+      return res;
+    },
+    buildCommand: (p) => {
+      const parts: Array<string | null> = [];
+      if (Array.isArray(p.swap)) {
+        for (const s of p.swap) parts.push(optFlag('--swap', s));
+      }
+      if (Array.isArray(p.remove_swap)) {
+        for (const r of p.remove_swap) parts.push(optFlag('--remove-swap', r));
+      }
+      parts.push(optFlag('--footer', p.footer));
+      if (p.strip_unlisted !== undefined) {
+        parts.push(optFlag('--strip-unlisted', p.strip_unlisted ? 'on' : 'off'));
+      }
+      if (p.cover_mode !== undefined) {
+        parts.push(optFlag('--cover-mode', p.cover_mode));
+      }
+      return formatFlagPairs('mirrorgram rebrand config', parts);
+    },
+    run: async (params, ctx) => {
+      const argv = ['rebrand', 'config'];
+      if (Array.isArray(params.swap)) {
+        for (const s of params.swap) pushFlag(argv, '--swap', s);
+      }
+      if (Array.isArray(params.remove_swap)) {
+        for (const r of params.remove_swap) pushFlag(argv, '--remove-swap', r);
+      }
+      pushFlag(argv, '--footer', params.footer);
+      if (params.strip_unlisted !== undefined) {
+        pushFlag(argv, '--strip-unlisted', params.strip_unlisted ? 'on' : 'off');
+      }
+      if (params.cover_mode !== undefined) {
+        pushFlag(argv, '--cover-mode', params.cover_mode);
+      }
       return runCliSubcommandInProcess(argv, ctx);
     },
   },

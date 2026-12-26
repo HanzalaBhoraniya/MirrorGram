@@ -1,6 +1,7 @@
 export interface AccountDTO {
   phone: string;
   masked_phone: string;
+  telegram_user_id?: string | null;
   api_id: number;
   username: string | null;
   first_name: string | null;

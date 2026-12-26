@@ -15,6 +15,7 @@ import {
 } from '../../core/ai_client.ts';
 import { db, initializeCoreStorage } from '../../core/db.ts';
 import {
+  CliExitError,
   createColorizer,
   emitJson,
   resolveGlobalOptions,
@@ -250,10 +251,10 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
         error: msg,
         archive: stats,
       });
-      return;
+      throw new CliExitError(msg, 1, { alreadyEmittedJson: true });
     }
     writeLog(globalOpts, 'warn', `${c.yellow('● Gemini Vault Locked')} — ${msg}`);
-    return;
+    throw new CliExitError(`Gemini Vault Locked — ${msg}`, 1);
   }
 
   if (!resolved.configured) {
@@ -339,6 +340,11 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
       usage_today: usage,
       archive: stats,
     });
+    if (!live.connected) {
+      throw new CliExitError(live.errorMessage || 'Unable to connect to Gemini API.', 1, {
+        alreadyEmittedJson: true,
+      });
+    }
     return;
   }
 

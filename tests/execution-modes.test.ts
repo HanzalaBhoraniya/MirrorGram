@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { execTsxSync } from './helpers/tsx.ts';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -76,12 +76,6 @@ describe('execution permission modes (ask | smart | turbo)', () => {
   it('defaults fresh DB to ask, persists /mode changes, and overrides per run via --mode / --turbo', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-exec-mode-'));
     const repoRoot = process.cwd();
-    const tsxBin = path.join(
-      repoRoot,
-      'node_modules',
-      '.bin',
-      process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
-    );
     try {
       const code = `
         import assert from 'node:assert/strict';
@@ -114,7 +108,7 @@ describe('execution permission modes (ask | smart | turbo)', () => {
         assert.throws(() => resolveInitialExecutionMode({ mode: 'yolo' }), /--mode must be one of/);
         console.log('EXEC_MODE_DB_OK');
       `;
-      const out = execFileSync(tsxBin, ['--input-type=module', '-e', code], {
+      const out = execTsxSync(['--input-type=module', '-e', code], {
         cwd: repoRoot,
         env: {
           ...process.env,

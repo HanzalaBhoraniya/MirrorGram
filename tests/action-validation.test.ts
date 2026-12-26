@@ -40,6 +40,9 @@ function makeFakeAiConfig(): ResolvedAiConfig {
 }
 
 function buildValidSampleArgs(action: AgentActionDef): Record<string, unknown> {
+  if (action.name === 'rebrand.config') {
+    return { swap: ['@old=@new'] };
+  }
   const out: Record<string, unknown> = {};
   const required = action.paramsSchema.required || [];
   for (const key of required) {

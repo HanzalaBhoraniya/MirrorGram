@@ -10,6 +10,8 @@ import {
   setActiveAutoModel,
   setAiModelMode,
   verifyGeminiConnection,
+  type FetchLike,
+  type GeminiConnectionStatus,
   type GeminiModelInfo,
 } from '../../core/ai_client.ts';
 import { db, initializeCoreStorage } from '../../core/db.ts';
@@ -104,7 +106,7 @@ async function runInteractiveNewKeyWizard(
     }
 
     // Cache filtered text models for 12h so Auto mode avoids repeated models.list calls
-    cacheTextModels(models);
+    cacheTextModels(models, new Date().toISOString(), apiKey);
 
     // Inner loop lets the user pick Auto or a pinned model without re-pasting the key
     while (true) {
@@ -265,6 +267,261 @@ async function runInteractiveNewKeyWizard(
   }
 }
 
+export interface RunScriptedAiSetupOptions {
+  apiKey?: string;
+  model?: string;
+  skipTest?: boolean;
+  globalOpts: GlobalCliOptions;
+  c: Colorizer;
+  fetchImpl?: FetchLike;
+}
+
+export async function runScriptedAiSetup(opts: RunScriptedAiSetupOptions): Promise<void> {
+  const { globalOpts, c } = opts;
+  const apiKeyFlag = opts.apiKey?.trim();
+  const modelFlag = opts.model?.trim().replace(/^models\//, '');
+
+  const preview = resolveAiConfig({
+    apiKey: apiKeyFlag,
+    model: modelFlag,
+    configPath: globalOpts.configPath,
+    ignoreConfig: globalOpts.ignoreConfig,
+  });
+
+  const effectiveKey = apiKeyFlag || preview.chat.apiKey;
+  const maskedKey = maskSecret(effectiveKey);
+
+  if (globalOpts.dryRun) {
+    const dryPayload = {
+      ok: true,
+      dry_run: true,
+      provider: 'gemini',
+      mode: modelFlag ? 'manual' : 'auto',
+      model: modelFlag || preview.chat.model,
+      api_key_masked: maskedKey,
+    };
+    if (globalOpts.json) emitJson(dryPayload);
+    else {
+      writeLog(
+        globalOpts,
+        'info',
+        `[dry-run] Would save Gemini config: mode=${modelFlag ? 'manual' : 'auto'}, model=${modelFlag || preview.chat.model}, key=${maskedKey}`
+      );
+    }
+    return;
+  }
+
+  let selectedMode: 'auto' | 'manual' = modelFlag ? 'manual' : 'auto';
+  let selectedModelId = modelFlag || preview.chat.model;
+  let selectedDisplayName: string | undefined;
+  let availableModelCount: number | null = null;
+  let verification: GeminiConnectionStatus | null = null;
+
+  if (!opts.skipTest && effectiveKey) {
+    if (!modelFlag) {
+      let models: GeminiModelInfo[];
+      try {
+        const meta = await withSpinner(
+          'Connecting to Gemini & fetching available text models...',
+          () =>
+            listGeminiModelsWithMeta(effectiveKey, {
+              fetchImpl: opts.fetchImpl,
+              baseUrl: preview.chat.baseUrl,
+            }),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
+        models = meta.models;
+        availableModelCount = models.length;
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        if (globalOpts.json) {
+          emitJson({
+            ok: false,
+            saved: false,
+            connected: false,
+            provider: 'gemini',
+            mode: 'auto',
+            api_key_masked: maskedKey,
+            error: reason,
+          });
+        }
+        throw new CliExitError(
+          `● Connection Failed — ${reason} (API key was not saved.)`,
+          1,
+          { alreadyEmittedJson: globalOpts.json }
+        );
+      }
+
+      if (models.length === 0) {
+        const reason =
+          'No general-purpose text Gemini models supporting generateContent were returned for this API key.';
+        if (globalOpts.json) {
+          emitJson({
+            ok: false,
+            saved: false,
+            connected: false,
+            provider: 'gemini',
+            mode: 'auto',
+            api_key_masked: maskedKey,
+            error: reason,
+          });
+        }
+        throw new CliExitError(
+          `● Connection Failed — ${reason} (API key was not saved.)`,
+          1,
+          { alreadyEmittedJson: globalOpts.json }
+        );
+      }
+
+      const ranked = rankModelsForAuto(models, 'routing');
+      const maxProbes = Math.min(ranked.length, 4);
+      let winner: GeminiModelInfo | null = null;
+      let lastFailure: GeminiConnectionStatus | null = null;
+
+      for (let i = 0; i < maxProbes; i++) {
+        const candidate = ranked[i];
+        const v = await withSpinner(
+          i === 0
+            ? `Testing fastest candidate ${candidate.id}...`
+            : `Auto: ${ranked[i - 1].id} unavailable → trying ${candidate.id}...`,
+          () =>
+            verifyGeminiConnection(effectiveKey, candidate.id, {
+              fetchImpl: opts.fetchImpl,
+              baseUrl: preview.chat.baseUrl,
+              displayName: candidate.displayName,
+              availableModelCount: models.length,
+              isAutoMode: true,
+            }),
+          { json: globalOpts.json, color: globalOpts.color }
+        );
+        if (v.connected) {
+          winner = candidate;
+          verification = v;
+          break;
+        }
+        lastFailure = v;
+      }
+
+      if (!winner || !verification) {
+        const reason =
+          lastFailure?.errorMessage ||
+          'None of the top Gemini Auto candidates responded to a live test.';
+        if (globalOpts.json) {
+          emitJson({
+            ok: false,
+            saved: false,
+            connected: false,
+            provider: 'gemini',
+            mode: 'auto',
+            api_key_masked: maskedKey,
+            error_code: lastFailure?.errorCode ?? null,
+            error: reason,
+          });
+        }
+        throw new CliExitError(
+          `● Connection Failed — ${reason} (API key was not saved.)`,
+          1,
+          { alreadyEmittedJson: globalOpts.json }
+        );
+      }
+
+      selectedMode = 'auto';
+      selectedModelId = winner.id;
+      selectedDisplayName = winner.displayName;
+      cacheTextModels(models, new Date().toISOString(), effectiveKey);
+    } else {
+      verification = await withSpinner(
+        `Testing live connection to ${modelFlag}...`,
+        () =>
+          verifyGeminiConnection(effectiveKey, modelFlag, {
+            fetchImpl: opts.fetchImpl,
+            baseUrl: preview.chat.baseUrl,
+          }),
+        { json: globalOpts.json, color: globalOpts.color }
+      );
+
+      if (!verification.connected) {
+        const reason = verification.errorMessage || 'Unable to verify Gemini API key and model.';
+        if (globalOpts.json) {
+          emitJson({
+            ok: false,
+            saved: false,
+            connected: false,
+            provider: 'gemini',
+            mode: 'manual',
+            model: modelFlag,
+            api_key_masked: maskedKey,
+            latency_ms: verification.latencyMs,
+            error_code: verification.errorCode ?? null,
+            error: reason,
+          });
+        }
+        throw new CliExitError(
+          `● Connection Failed — ${reason} (API key was not saved.)`,
+          1,
+          { alreadyEmittedJson: globalOpts.json }
+        );
+      }
+
+      selectedMode = 'manual';
+      selectedModelId = modelFlag;
+    }
+  }
+
+  db.setAiSetting('ai.provider', 'gemini');
+  if (apiKeyFlag) db.setAiSetting('ai.api_key', apiKeyFlag, { secret: true });
+  setAiModelMode(selectedMode);
+  if (selectedMode === 'auto' && verification?.connected) {
+    setActiveAutoModel(selectedModelId);
+  }
+  db.setAiSetting('ai.model', selectedModelId);
+  if (verification) {
+    saveGeminiVerificationStatus(verification, {
+      displayName: selectedDisplayName,
+      availableModelCount: availableModelCount ?? undefined,
+    });
+  }
+
+  if (globalOpts.json) {
+    emitJson({
+      ok: true,
+      saved: true,
+      connected: verification ? verification.connected : null,
+      provider: 'gemini',
+      mode: selectedMode,
+      model: selectedModelId,
+      display_name: selectedDisplayName ?? selectedModelId,
+      available_model_count: availableModelCount,
+      api_key_masked: maskedKey,
+      latency_ms: verification?.latencyMs ?? null,
+      checked_at: verification?.checkedAt ?? null,
+      error: verification?.errorMessage ?? null,
+      privacy_note: GEMINI_PRIVACY_NOTE,
+    });
+    return;
+  }
+
+  if (verification && verification.connected) {
+    printConnectedCard({
+      status: verification,
+      maskedKey,
+      displayName: selectedDisplayName,
+      availableModelCount,
+      mode: selectedMode,
+      c,
+      interactive: false,
+      showTip: true,
+    });
+  } else {
+    writeLog(
+      globalOpts,
+      'success',
+      `Saved Gemini config: ${c.bold(selectedModelId)} (${selectedMode}) | Key: ${maskedKey}`
+    );
+  }
+  writeLog(globalOpts, 'info', c.dim(GEMINI_PRIVACY_NOTE));
+}
+
 export function registerAiSetupCommand(aiCmd: Command): void {
   aiCmd
     .command('setup')
@@ -374,97 +631,12 @@ export function registerAiSetupCommand(aiCmd: Command): void {
       }
 
       // Scripted flag path (`--api-key` and/or `--model`)
-      const preview = resolveAiConfig({
+      await runScriptedAiSetup({
         apiKey: apiKeyFlag,
         model: modelFlag,
-        configPath: globalOpts.configPath,
-        ignoreConfig: globalOpts.ignoreConfig,
+        skipTest: cmdOpts.test === false,
+        globalOpts,
+        c,
       });
-
-      if (globalOpts.dryRun) {
-        const dryPayload = {
-          ok: true,
-          dry_run: true,
-          provider: 'gemini',
-          model: preview.chat.model,
-          api_key_masked: maskSecret(preview.chat.apiKey),
-        };
-        if (globalOpts.json) emitJson(dryPayload);
-        else {
-          writeLog(
-            globalOpts,
-            'info',
-            `[dry-run] Would save Gemini config: model=${preview.chat.model}, key=${maskSecret(preview.chat.apiKey)}`
-          );
-        }
-        return;
-      }
-
-      db.setAiSetting('ai.provider', 'gemini');
-      if (apiKeyFlag) db.setAiSetting('ai.api_key', apiKeyFlag, { secret: true });
-      if (modelFlag) {
-        setAiModelMode('manual');
-        db.setAiSetting('ai.model', modelFlag);
-      } else {
-        setAiModelMode('auto');
-      }
-
-      const saved = resolveAiConfig({
-        configPath: globalOpts.configPath,
-        ignoreConfig: globalOpts.ignoreConfig,
-      });
-      const maskedKey = maskSecret(saved.chat.apiKey);
-
-      let verification = null;
-      if (cmdOpts.test !== false && saved.configured) {
-        verification = await withSpinner(
-          `Testing live connection to ${saved.chat.model}...`,
-          () =>
-            verifyGeminiConnection(saved.chat.apiKey, saved.chat.model, {
-              baseUrl: saved.chat.baseUrl,
-            }),
-          { json: globalOpts.json, color: globalOpts.color }
-        );
-        saveGeminiVerificationStatus(verification);
-      }
-
-      if (globalOpts.json) {
-        emitJson({
-          ok: true,
-          saved: true,
-          connected: verification ? verification.connected : null,
-          provider: 'gemini',
-          model: saved.chat.model,
-          api_key_masked: maskedKey,
-          latency_ms: verification?.latencyMs ?? null,
-          checked_at: verification?.checkedAt ?? null,
-          error: verification?.errorMessage ?? null,
-          privacy_note: GEMINI_PRIVACY_NOTE,
-        });
-        return;
-      }
-
-      if (verification && verification.connected) {
-        printConnectedCard({
-          status: verification,
-          maskedKey,
-          c,
-          interactive: false,
-          showTip: true,
-        });
-      } else if (verification && !verification.connected) {
-        writeLog(
-          globalOpts,
-          'warn',
-          `Saved Gemini config (${saved.chat.model} | ${maskedKey}), but live test failed: ${verification.errorMessage}`
-        );
-      } else {
-        writeLog(
-          globalOpts,
-          'success',
-          `Saved Gemini config: ${c.bold(saved.chat.model)} | Key: ${maskedKey}`
-        );
-      }
-      writeLog(globalOpts, 'info', c.dim(GEMINI_PRIVACY_NOTE));
     });
 }

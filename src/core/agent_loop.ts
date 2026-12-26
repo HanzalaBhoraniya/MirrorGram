@@ -1155,21 +1155,23 @@ export async function runTwoStageAgentLoop(options: {
 
   if (route.handoff) {
     const target = resolveHandoffTarget(route.handoff);
-    options.sessionMemory?.recordTurn(
-      options.userRequest,
-      `Handed off to local command: ${target.command}`
-    );
-    return {
-      status: 'handoff',
-      domains: [],
-      handoff: target,
-      turnsUsed: 0,
-      toolCallsMade: 0,
-      usage,
-      activeModel,
-      failoverFrom,
-      history: [],
-    };
+    if (target) {
+      options.sessionMemory?.recordTurn(
+        options.userRequest,
+        `Handed off to local command: ${target.command}`
+      );
+      return {
+        status: 'handoff',
+        domains: [],
+        handoff: target,
+        turnsUsed: 0,
+        toolCallsMade: 0,
+        usage,
+        activeModel,
+        failoverFrom,
+        history: [],
+      };
+    }
   }
 
   if (route.domains.length === 0) {

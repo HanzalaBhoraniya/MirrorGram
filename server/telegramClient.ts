@@ -299,6 +299,7 @@ export async function verifyAccountAuth(params: {
       username: me.username || null,
       first_name: [me.firstName, me.lastName].filter(Boolean).join(' ').trim() || me.username || phone,
       premium: Boolean(me.premium),
+      telegram_user_id: me.id ? String(me.id) : null,
     });
 
     pendingAuths.delete(params.authId);

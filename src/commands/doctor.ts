@@ -2,7 +2,11 @@ import type { Command } from 'commander';
 import fs from 'fs';
 import os from 'os';
 import { DB_PATH, DOWNLOADS_DIR, redactText } from '../../server/paths.ts';
-import { getCachedGeminiStatus, readCachedTextModels } from '../core/ai_client.ts';
+import {
+  getCachedGeminiStatus,
+  getModelHealthSummary,
+  readCachedTextModels,
+} from '../core/ai_client.ts';
 import { db, initializeCoreStorage } from '../core/db.ts';
 import {
   createColorizer,
@@ -141,17 +145,40 @@ export async function runDoctorChecks(opts: {
       });
     } else {
       const healthRows = db.listAiModelHealth();
-      const nowIso = new Date().toISOString();
-      const cooling = healthRows.filter((r) => r.cooldown_until && r.cooldown_until > nowIso).length;
-      const cachedCount = readCachedTextModels().models.length;
+      const cachedModels = readCachedTextModels().models;
+      const modelUniverse =
+        cachedModels.length > 0
+          ? cachedModels
+          : healthRows.map((h) => ({ id: h.model_id }));
+      const health = getModelHealthSummary(modelUniverse, healthRows);
+      const cachedCount = cachedModels.length;
       const usage = db.getAiUsageSummary();
       const modeLabel = gemini.modelMode === 'auto' ? 'Auto' : 'Manual';
+      const isStateWarn = gemini.state === 'error' || gemini.state === 'locked';
+      const allModelsDown =
+        cachedCount > 0 && health.coolingDown + health.unavailable >= cachedCount;
+      const hasIssues = isStateWarn || allModelsDown || health.unavailable > 0;
+      const countsParts = [`${cachedCount} cached`];
+      if (health.coolingDown > 0 || (health.unavailable === 0 && !isStateWarn)) {
+        countsParts.push(`${health.coolingDown} cooling down`);
+      }
+      if (health.unavailable > 0) {
+        countsParts.push(`${health.unavailable} unavailable`);
+      }
+      const errorSuffix =
+        gemini.state === 'error' && gemini.lastError
+          ? ` · error: ${redactText(gemini.lastError).replace(/\s+/g, ' ').trim().slice(0, 120)}`
+          : gemini.state === 'locked'
+            ? ' · vault locked'
+            : '';
       checks.push({
         id: 'gemini',
         label: 'Gemini AI Pool',
-        status: cooling > 0 && cachedCount > 0 && cooling >= cachedCount ? 'warn' : 'ok',
-        detail: `${modeLabel} · ${gemini.modelId || 'unselected'} · ${cachedCount} cached, ${cooling} cooling down · ${usage.local_saved_requests} local-saved today`,
-        ...(cooling > 0 ? { fix: 'mirrorgram ai status' } : {}),
+        status: isStateWarn || allModelsDown ? 'warn' : 'ok',
+        detail: `${modeLabel} · ${gemini.modelId || 'unselected'} · ${countsParts.join(', ')} · ${usage.local_saved_requests} local-saved today${errorSuffix}`,
+        ...(hasIssues
+          ? { fix: gemini.state === 'locked' ? 'mirrorgram ai setup' : 'mirrorgram ai status' }
+          : {}),
       });
     }
   } catch (err) {

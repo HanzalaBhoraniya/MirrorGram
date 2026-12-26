@@ -1,17 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { execTsxSync, spawnTsxSync } from './helpers/tsx.ts';
 
 const REPO_ROOT = process.cwd();
-const TSX_BIN = path.join(
-  REPO_ROOT,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
-);
 
 function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -21,7 +15,7 @@ function runCliSubprocess(
   args: string[],
   options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}
 ): { status: number | null; stdout: string; stderr: string } {
-  const res = spawnSync(TSX_BIN, [path.join(REPO_ROOT, 'src', 'cli.ts'), ...args], {
+  const res = spawnTsxSync([path.join(REPO_ROOT, 'src', 'cli.ts'), ...args], {
     cwd: options.cwd ?? REPO_ROOT,
     env: {
       ...process.env,
@@ -38,7 +32,7 @@ function runCliSubprocess(
 }
 
 function runIsolatedScript(dataDir: string, code: string): string {
-  const res = execFileSync(TSX_BIN, ['--input-type=module', '-e', code], {
+  const res = execTsxSync(['--input-type=module', '-e', code], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,

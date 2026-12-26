@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { spawnTsxSync } from './helpers/tsx.ts';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -44,12 +44,6 @@ import { loadMirrorGramConfig } from '../src/core/config.ts';
 import { createColorizer, type GlobalCliOptions } from '../src/core/output.ts';
 
 const REPO_ROOT = process.cwd();
-const TSX_BIN = path.join(
-  REPO_ROOT,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
-);
 
 function makeFakeAiConfig(): ResolvedAiConfig {
   return {
@@ -434,8 +428,7 @@ test('Lowercase -u update alias works at root level without colliding with subco
 test('Graceful no-key fallback and secret redaction during sanitized error recovery', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-router-nokey-'));
   try {
-    const res = spawnSync(
-      TSX_BIN,
+    const res = spawnTsxSync(
       [path.join(REPO_ROOT, 'src', 'cli.ts'), 'do', 'list my channels', '--json', '--ignore-config'],
       {
         cwd: REPO_ROOT,

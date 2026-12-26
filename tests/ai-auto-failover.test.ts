@@ -1,17 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { execTsxSync } from './helpers/tsx.ts';
 
 const REPO_ROOT = process.cwd();
-const TSX_BIN = path.join(
-  REPO_ROOT,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
-);
 
 function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -23,7 +17,7 @@ function runIsolatedScript(tmpDir: string, code: string): string {
     await initializeCoreStorage();
     ${code}
   `;
-  return execFileSync(TSX_BIN, ['--input-type=module', '-e', script], {
+  return execTsxSync(['--input-type=module', '-e', script], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
@@ -127,7 +121,7 @@ test('Auto failover switches on timeout without double-retry, classifies errors/
         { id: 'gemini-3.1-flash-lite', displayName: 'Lite', supportedGenerationMethods: ['generateContent'] },
         { id: 'gemini-3.0-flash', displayName: 'Flash 3', supportedGenerationMethods: ['generateContent'] },
         { id: 'gemini-4-helium', displayName: 'Helium', supportedGenerationMethods: ['generateContent'] },
-      ]);
+      ], new Date().toISOString(), aqSecret);
       setAiModelMode('auto');
       setActiveAutoModel('gemini-3.1-flash-lite');
 
@@ -455,7 +449,7 @@ test('Manual mode stays pinned; ai model --auto switches to Auto; --reset-health
       cacheTextModels([
         { id: 'gemini-3.1-flash-lite', displayName: 'Lite', supportedGenerationMethods: ['generateContent'] },
         { id: 'gemini-3.0-flash', displayName: 'Flash 3', supportedGenerationMethods: ['generateContent'] },
-      ]);
+      ], new Date().toISOString(), 'AIzaSyManualPinnedKey1234567890');
 
       // Manual mode must NOT silently switch models on 503
       const seen = [];

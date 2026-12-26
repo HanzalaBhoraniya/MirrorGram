@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { db } from '../../server/db.ts';
@@ -515,7 +516,7 @@ export interface GeminiModelsMetaResult {
 }
 
 const NON_TEXT_MODEL_RE =
-  /\bimagen\b|-image\b|image-gen|image-preview|nano-banana|image generation|generate images|image editing|\bveo\b|\blyria\b|video generation|music generation|-tts\b|\btts\b|native-audio|\blive\b|\bbidi\b|text-to-speech|speech synthesis|audio output|live api|\bembedding\b|\bembeddings\b|\bembed\b|\baqa\b|attributed question answering|text embeddings|\bagent\b|deep-research|\bresearch\b|computer-use|browser-use|\brobotics\b|autonomous agent|computer use|deep research/i;
+  /\bimagen\b|-image\b|image-gen|image-preview|nano-banana|image generation|generate images|image editing|\bveo\b|\blyria\b|video generation|music generation|-tts\b|\btts\b|\btranscribe\b|native-audio|\blive\b|\bbidi\b|text-to-speech|speech synthesis|audio output|live api|\bembedding\b|\bembeddings\b|\bembed\b|\baqa\b|attributed question answering|text embeddings|\bagent\b|deep-research|\bresearch\b|computer-use|browser-use|\brobotics\b|autonomous agent|computer use|deep research/i;
 
 /**
  * Returns true only for general-purpose text/chat/reasoning Gemini models suitable
@@ -1107,18 +1108,31 @@ export function rankModelsForAuto(
   });
 }
 
-export function cacheTextModels(models: GeminiModelInfo[], nowIso = new Date().toISOString()): void {
+export function computeApiKeyFingerprint(apiKey: string): string {
+  const normalized = String(apiKey || '').trim();
+  if (!normalized) return '';
+  return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+}
+
+export function cacheTextModels(
+  models: GeminiModelInfo[],
+  nowIso = new Date().toISOString(),
+  apiKey?: string
+): void {
   try {
     db.setAiSetting('ai.cached_models_json', JSON.stringify(models));
     db.setAiSetting('ai.cached_models_at', nowIso);
     db.setAiSetting('ai.available_models_count', String(models.length));
+    if (apiKey !== undefined) {
+      db.setAiSetting('ai.cached_models_key_hash', computeApiKeyFingerprint(apiKey));
+    }
   } catch {
     // Ignore cache write errors in read-only environments
   }
 }
 
 export function readCachedTextModels(
-  options: { ttlMs?: number; nowMs?: number } = {}
+  options: { ttlMs?: number; nowMs?: number; apiKey?: string } = {}
 ): { models: GeminiModelInfo[]; cachedAt: string | null; expired: boolean } {
   const ttlMs = options.ttlMs ?? MODEL_CACHE_TTL_MS;
   const nowMs = options.nowMs ?? Date.now();
@@ -1126,6 +1140,13 @@ export function readCachedTextModels(
     const rawJson = db.getAiSetting('ai.cached_models_json');
     const cachedAt = db.getAiSetting('ai.cached_models_at');
     if (!rawJson) return { models: [], cachedAt: null, expired: true };
+    if (options.apiKey !== undefined) {
+      const expectedHash = computeApiKeyFingerprint(options.apiKey);
+      const cachedHash = db.getAiSetting('ai.cached_models_key_hash') || '';
+      if (!expectedHash || cachedHash !== expectedHash) {
+        return { models: [], cachedAt, expired: true };
+      }
+    }
     const parsed = JSON.parse(rawJson);
     if (!Array.isArray(parsed)) return { models: [], cachedAt: null, expired: true };
     const models = parsed.filter(
@@ -1150,7 +1171,7 @@ export async function getCachedOrFetchTextModels(
   } = {}
 ): Promise<GeminiModelInfo[]> {
   if (!options.forceRefresh) {
-    const cached = readCachedTextModels({ ttlMs: options.ttlMs });
+    const cached = readCachedTextModels({ ttlMs: options.ttlMs, apiKey });
     if (!cached.expired && cached.models.length > 0) {
       return cached.models;
     }
@@ -1159,7 +1180,7 @@ export async function getCachedOrFetchTextModels(
     fetchImpl: options.fetchImpl,
     baseUrl: options.baseUrl,
   });
-  cacheTextModels(meta.models);
+  cacheTextModels(meta.models, new Date().toISOString(), apiKey);
   return meta.models;
 }
 

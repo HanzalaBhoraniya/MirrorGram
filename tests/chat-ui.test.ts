@@ -352,6 +352,7 @@ test('ChatUI: Esc aborts active withThinking, withSuspendedRawMode restores raw/
     color: true,
     unicode: true,
     osc: true,
+    env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
     getStatusMeta: () => BASE_STATUS,
   });
 

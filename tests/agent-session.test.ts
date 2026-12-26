@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { execTsxSync } from './helpers/tsx.ts';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -24,12 +24,6 @@ import {
 import { runAgentSessionWithRecovery } from '../src/commands/agent/do.ts';
 
 const REPO_ROOT = process.cwd();
-const TSX_BIN = path.join(
-  REPO_ROOT,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
-);
 
 function makeFakeConfig(model = 'gemini-3.5-flash-lite', mode: 'auto' | 'manual' = 'auto'): ResolvedAiConfig {
   return {
@@ -244,7 +238,7 @@ test('SessionMemory facts carry over across Auto model failover (503 -> Tier 2 f
         { id: 'gemini-3.5-flash-lite', displayName: 'Flash Lite 3.5', supportedGenerationMethods: ['generateContent'] },
         { id: 'gemini-3.0-flash', displayName: 'Flash 3', supportedGenerationMethods: ['generateContent'] },
       ];
-      cacheTextModels(models);
+      cacheTextModels(models, new Date().toISOString(), 'AQ.TestAutoFailoverSessionKey_123456');
       setAiModelMode('auto');
 
       // Mark gemini-4-helium as previously successful (sticky in its OWN tier only)
@@ -346,7 +340,7 @@ test('SessionMemory facts carry over across Auto model failover (503 -> Tier 2 f
       assert.ok(seenUserPayloads[1].includes('lastFolder=./lectures'));
       console.log('SESSION_FAILOVER_OK');
     `;
-    const out = execFileSync(TSX_BIN, ['--input-type=module', '-e', script], {
+    const out = execTsxSync(['--input-type=module', '-e', script], {
       cwd: REPO_ROOT,
       env: {
         ...process.env,

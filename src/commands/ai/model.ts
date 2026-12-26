@@ -156,9 +156,9 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
       hiddenCount = meta.hiddenCount;
       textModelCount = meta.totalGenerateContent - meta.hiddenCount;
       if (!includeAll) {
-        cacheTextModels(models);
+        cacheTextModels(models, new Date().toISOString(), resolved.chat.apiKey);
       } else {
-        cacheTextModels(allModels.filter(isTextGenerationModel));
+        cacheTextModels(allModels.filter(isTextGenerationModel), new Date().toISOString(), resolved.chat.apiKey);
       }
     } else {
       models = await withSpinner(
@@ -184,7 +184,9 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
         error: reason,
       });
     }
-    throw new CliExitError(`● Connection Failed — ${reason}`, 1);
+    throw new CliExitError(`● Connection Failed — ${reason}`, 1, {
+      alreadyEmittedJson: globalOpts.json,
+    });
   }
 
   const effectivePool = opts.set ? allModels : models;
@@ -451,7 +453,8 @@ export async function runChangeGeminiModel(opts: RunChangeGeminiModelOptions): P
     }
     throw new CliExitError(
       `● Connection Failed — ${verification.errorMessage || 'Unable to verify selected Gemini model.'}`,
-      1
+      1,
+      { alreadyEmittedJson: globalOpts.json }
     );
   }
 

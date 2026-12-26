@@ -32,10 +32,12 @@ export interface Colorizer {
 
 export class CliExitError extends Error {
   public readonly exitCode: number;
-  constructor(message: string, exitCode = 1) {
+  public readonly alreadyEmittedJson: boolean;
+  constructor(message: string, exitCode = 1, options: { alreadyEmittedJson?: boolean } = {}) {
     super(message);
     this.name = 'CliExitError';
     this.exitCode = exitCode;
+    this.alreadyEmittedJson = Boolean(options.alreadyEmittedJson);
   }
 }
 

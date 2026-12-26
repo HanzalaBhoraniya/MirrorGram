@@ -18,12 +18,14 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",
+    "@types/qrcode-terminal": "^0.12.2",
     "binpatch": "^0.4.2",
     "commander": "^15.1.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "pdfkit": "^0.21.0",
     "picocolors": "^1.1.1",
+    "qrcode-terminal": "^0.12.0",
     "sql.js": "^1.17.0",
     "telegram": "2.26.22"
   },

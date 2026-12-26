@@ -1275,8 +1275,11 @@ if (isDirectExecution()) {
 
       const message = err instanceof Error ? err.message : String(err);
       const code = err instanceof CliExitError ? err.exitCode : 1;
+      const alreadyEmitted = err instanceof CliExitError && err.alreadyEmittedJson;
       if (wantsJson) {
-        emitJson({ ok: false, error: message, exit_code: code });
+        if (!alreadyEmitted) {
+          emitJson({ ok: false, error: message, exit_code: code });
+        }
       } else {
         process.stderr.write(`${c.red('Error:')} ${message}\n`);
       }

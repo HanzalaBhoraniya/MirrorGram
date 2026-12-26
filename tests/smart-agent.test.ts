@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { spawnTsxSync } from './helpers/tsx.ts';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -25,12 +25,6 @@ import {
 } from '../src/core/download_preflight.ts';
 
 const REPO_ROOT = process.cwd();
-const TSX_BIN = path.join(
-  REPO_ROOT,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
-);
 
 function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -399,8 +393,7 @@ test('mirrorgram do / agent gracefully falls back with setup guidance when no AI
       OPENAI_API_KEY: '',
     };
 
-    const res = spawnSync(
-      TSX_BIN,
+    const res = spawnTsxSync(
       [
         path.join(REPO_ROOT, 'src', 'cli.ts'),
         'do',
@@ -416,8 +409,7 @@ test('mirrorgram do / agent gracefully falls back with setup guidance when no AI
     assert.equal(parsed.fallback, 'download --pick');
     assert.match(parsed.message, /mirrorgram ai setup/i);
 
-    const helpRes = spawnSync(
-      TSX_BIN,
+    const helpRes = spawnTsxSync(
       [path.join(REPO_ROOT, 'src', 'cli.ts'), 'download', '--help', '--no-color'],
       { cwd: REPO_ROOT, env: cleanEnv, encoding: 'utf8', timeout: 25_000 }
     );

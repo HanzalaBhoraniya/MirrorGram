@@ -203,8 +203,8 @@ export function parseStage1RouteOutput(rawText: string): Stage1RouteResult {
 
   let handoff: string | null = null;
   if (typeof parsed.handoff === 'string' && parsed.handoff.trim()) {
-    const h = parsed.handoff.trim();
-    if (h.toLowerCase() !== 'null') {
+    const h = parsed.handoff.trim().toLowerCase();
+    if (h !== 'null' && Object.prototype.hasOwnProperty.call(HANDOFF_TOPICS, h)) {
       handoff = h;
     }
   }
@@ -220,21 +220,16 @@ export function parseStage1RouteOutput(rawText: string): Stage1RouteResult {
   return { domains, handoff, direct_reply: directReply };
 }
 
-export function resolveHandoffTarget(handoffKey: string): { command: string; reason: string } {
+export function resolveHandoffTarget(handoffKey: string): { command: string; reason: string } | null {
   const normalized = handoffKey.trim().toLowerCase();
-  if (HANDOFF_TOPICS[normalized]) {
-    return HANDOFF_TOPICS[normalized];
+  if (!Object.prototype.hasOwnProperty.call(HANDOFF_TOPICS, normalized)) {
+    return null;
   }
-  if (/ai\.setup|gemini|api[_ ]?key/i.test(normalized)) {
-    return HANDOFF_TOPICS['ai.setup'];
+  const target = HANDOFF_TOPICS[normalized];
+  if (!ALLOWED_HANDOFF_COMMANDS.has(target.command)) {
+    return null;
   }
-  if (/vault|master[_ ]?key|encrypt/i.test(normalized)) {
-    return HANDOFF_TOPICS['auth.vault'];
-  }
-  if (/logout|sign.?out/i.test(normalized)) {
-    return HANDOFF_TOPICS['auth.logout'];
-  }
-  return HANDOFF_TOPICS['auth.login'];
+  return target;
 }
 
 /**
@@ -750,16 +745,9 @@ export function buildStage2SystemPrompt(
   return lines.join('\n');
 }
 
-function sanitizeHandoffCommand(rawCmd: string): string {
+function sanitizeHandoffCommand(rawCmd: string): string | null {
   const clean = rawCmd.trim().replace(/\s+/g, ' ');
-  if (ALLOWED_HANDOFF_COMMANDS.has(clean)) {
-    return clean;
-  }
-  if (/ai\s+setup/i.test(clean)) return 'mirrorgram ai setup';
-  if (/ai\s+model/i.test(clean)) return 'mirrorgram ai model';
-  if (/vault/i.test(clean)) return 'mirrorgram auth vault --status';
-  if (/logout/i.test(clean)) return 'mirrorgram auth logout';
-  return 'mirrorgram auth login';
+  return ALLOWED_HANDOFF_COMMANDS.has(clean) ? clean : null;
 }
 
 export function validateStage2Decision(
@@ -923,13 +911,19 @@ export function validateStage2Decision(
 
   if (type === 'handoff') {
     const rawCommand = typeof raw.command === 'string' ? raw.command.trim() : '';
+    const allowedCommand = sanitizeHandoffCommand(rawCommand);
+    if (!allowedCommand) {
+      throw new Stage2ValidationError(
+        `Disallowed handoff command "${rawCommand}". Allowed commands: ${[...ALLOWED_HANDOFF_COMMANDS].join(', ')}.`
+      );
+    }
     const reason =
       typeof raw.reason === 'string' && raw.reason.trim()
         ? redactText(raw.reason.trim())
         : 'This action requires local masked terminal input.';
     return {
       type: 'handoff',
-      command: sanitizeHandoffCommand(rawCommand),
+      command: allowedCommand,
       reason,
     };
   }
