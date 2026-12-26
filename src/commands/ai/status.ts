@@ -1,12 +1,17 @@
 import * as p from '@clack/prompts';
 import type { Command } from 'commander';
 import {
+  DEFAULT_MAX_MODEL_SWITCHES,
   getCachedGeminiStatus,
+  getCachedOrFetchTextModels,
   getModelHealthSummary,
   maskSecret,
+  rankModelsForAuto,
   readCachedTextModels,
   resolveAiConfig,
+  resolveDisplayNameForModel,
   saveGeminiVerificationStatus,
+  setActiveAutoModel,
   verifyGeminiConnection,
   type AiModelMode,
   type CachedGeminiStatus,
@@ -296,21 +301,88 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
     ignoreConfig: globalOpts.ignoreConfig,
   });
 
-  const live = await withSpinner(
+  const isTransientStatusFailure = (status: GeminiConnectionStatus): boolean => {
+    if (status.connected) return false;
+    const code = status.errorCode;
+    if (code === 'MISSING_KEY' || code === 401 || code === 403) return false;
+    const msg = String(status.errorMessage || '').toLowerCase();
+    if (/invalid api key|api key not valid|unauthorized|permission denied/.test(msg)) return false;
+    return true;
+  };
+
+  let winnerDisplayName = resolveDisplayNameForModel(resolved.chat.model, {
+    apiKey: resolved.chat.apiKey,
+  });
+  let availableModelCount = cachedMeta.availableModelCount ?? undefined;
+  const failoverFrom: string[] = [];
+
+  let live = await withSpinner(
     `Testing live connection to ${resolved.chat.model}...`,
-    () =>
-      verifyGeminiConnection(resolved.chat.apiKey, resolved.chat.model, {
+    async () => {
+      const first = await verifyGeminiConnection(resolved.chat.apiKey, resolved.chat.model, {
         fetchImpl: opts.fetchImpl,
         baseUrl: resolved.chat.baseUrl,
-        displayName: cachedMeta.displayName || resolved.chat.model,
-        availableModelCount: cachedMeta.availableModelCount ?? undefined,
-      }),
+        displayName: winnerDisplayName,
+        availableModelCount,
+        isAutoMode: resolved.modelMode === 'auto',
+      });
+      if (first.connected || resolved.modelMode !== 'auto' || !isTransientStatusFailure(first)) {
+        return first;
+      }
+
+      failoverFrom.push(first.modelId);
+      let candidates: Array<{ id: string; displayName?: string }> = [];
+      try {
+        const models = await getCachedOrFetchTextModels(resolved.chat.apiKey, {
+          fetchImpl: opts.fetchImpl,
+          baseUrl: resolved.chat.baseUrl,
+        });
+        if (models.length > 0) {
+          availableModelCount = models.length;
+        }
+        candidates = rankModelsForAuto(models, 'routing')
+          .filter((m) => m.id !== first.modelId)
+          .slice(0, Math.max(1, DEFAULT_MAX_MODEL_SWITCHES - 1));
+      } catch {
+        candidates = [];
+      }
+
+      let bestFailure = first;
+      for (const candidate of candidates) {
+        const candDisplay = candidate.displayName?.trim() || candidate.id;
+        const attempt = await verifyGeminiConnection(resolved.chat.apiKey, candidate.id, {
+          fetchImpl: opts.fetchImpl,
+          baseUrl: resolved.chat.baseUrl,
+          displayName: candDisplay,
+          availableModelCount,
+          isAutoMode: true,
+        });
+        if (attempt.connected) {
+          winnerDisplayName = candDisplay;
+          return attempt;
+        }
+        failoverFrom.push(candidate.id);
+        bestFailure = attempt;
+        if (!isTransientStatusFailure(attempt)) break;
+      }
+      return bestFailure;
+    },
     { json: globalOpts.json, color: globalOpts.color }
   );
 
+  winnerDisplayName = live.displayName || resolveDisplayNameForModel(live.modelId, {
+    apiKey: resolved.chat.apiKey,
+  });
+
   if (!globalOpts.dryRun) {
     try {
-      saveGeminiVerificationStatus(live);
+      if (live.connected && resolved.modelMode === 'auto') {
+        setActiveAutoModel(live.modelId);
+      }
+      saveGeminiVerificationStatus(live, {
+        displayName: winnerDisplayName,
+        availableModelCount,
+      });
     } catch {
       // Never block status display if DB is read-only or vault-locked
     }
@@ -328,12 +400,13 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
       provider: 'gemini',
       mode: resolved.modelMode,
       model: live.modelId,
-      display_name: cachedMeta.displayName || live.modelId,
+      display_name: winnerDisplayName,
+      ...(failoverFrom.length > 0 ? { failover_from: failoverFrom } : {}),
       api_key_masked: maskedKey,
       api_key_source: resolved.sources.apiKey,
       latency_ms: live.latencyMs,
       checked_at: live.checkedAt,
-      available_model_count: cachedMeta.availableModelCount,
+      available_model_count: availableModelCount ?? null,
       error_code: live.errorCode ?? null,
       error: live.errorMessage ?? null,
       health,
@@ -351,8 +424,8 @@ export async function runGeminiStatusCheck(opts: RunGeminiStatusOptions): Promis
   const modeLabel = resolved.modelMode === 'auto' ? 'Auto' : 'Manual';
   if (live.connected) {
     const modelLabel =
-      cachedMeta.displayName && cachedMeta.displayName !== live.modelId
-        ? `${cachedMeta.displayName} (${live.modelId})`
+      winnerDisplayName && winnerDisplayName !== live.modelId
+        ? `${winnerDisplayName} (${live.modelId})`
         : live.modelId;
     process.stdout.write(
       [

@@ -69,7 +69,7 @@ export function registerMsgCommands(program: Command): void {
         )
       );
       if (globalOpts.json) {
-        emitJson(res);
+        emitJson({ ok: true, ...res });
         return;
       }
       const c = createColorizer(globalOpts.color);
@@ -102,7 +102,7 @@ export function registerMsgCommands(program: Command): void {
         )
       );
       if (globalOpts.json) {
-        emitJson(res);
+        emitJson({ ok: true, ...res });
         return;
       }
       const c = createColorizer(globalOpts.color);
@@ -316,6 +316,11 @@ export function registerMsgCommands(program: Command): void {
           if (p.isCancel(ok) || !ok) {
             return { ...preview, cancelled: true };
           }
+        } else if (!globalOpts.yes) {
+          throw new CliExitError(
+            `Deleting ${preview.ids.length} message(s) requires confirmation. Re-run with \`--yes\` or \`--dry-run\`.`,
+            2
+          );
         }
         return await deleteMessagesInPeer(
           { peer: opts.peer, ids: opts.ids, account: opts.account },

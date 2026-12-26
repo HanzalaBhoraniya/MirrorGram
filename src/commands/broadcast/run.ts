@@ -161,10 +161,14 @@ export async function executeBroadcastRunAction(
   await initializeCoreStorage();
 
   const minDelaySec = parsePositiveDelay(cmdOpts.minDelay, 35, '--min-delay');
-  const maxDelaySec = Math.max(
-    minDelaySec,
-    parsePositiveDelay(cmdOpts.maxDelay, 75, '--max-delay')
-  );
+  const rawMaxDelaySec = parsePositiveDelay(cmdOpts.maxDelay, 75, '--max-delay');
+  if (rawMaxDelaySec < minDelaySec) {
+    throw new CliExitError(
+      `Invalid delay range: --min-delay (${minDelaySec}s) cannot be greater than --max-delay (${rawMaxDelaySec}s).`,
+      2
+    );
+  }
+  const maxDelaySec = rawMaxDelaySec;
   const limit = parseLimitOpt(cmdOpts.limit);
 
   let mediaPath: string | null = null;

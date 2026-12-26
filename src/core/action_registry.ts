@@ -167,7 +167,7 @@ export interface DomainSummaryInfo {
 }
 
 export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
-  { domain: 'channel', summary: 'List, import (dialogs or manual ID/@username/link), create backup/list channels, permissions, repair ONE saved channel (does NOT update MirrorGram CLI)', status: 'core' },
+  { domain: 'channel', summary: 'List saved channels and connected Telegram accounts (account.list), import (dialogs or manual ID/@username/link), create backup/list channels, permissions, repair ONE saved channel (does NOT update MirrorGram CLI)', status: 'core' },
   { domain: 'chat', summary: 'Resolve DM/group/channel/"me", members, unread flag, archive/folders, join, leave', status: 'core' },
   { domain: 'msg', summary: 'Search, read, send, forward/copy, edit, pin, react, delete messages', status: 'core' },
   { domain: 'backup', summary: 'Forward/relay backups, Forum Topics, protected relay, catch-up sync (NOT CLI update)', status: 'core' },
@@ -742,14 +742,73 @@ async function runCliSubcommandInProcess(
   subArgv: string[],
   ctx: ActionRunContext,
   options: { forceDryRun?: boolean } = {}
-): Promise<{ ok: true; command: string; argv: string[]; stdout?: string }> {
+): Promise<Record<string, unknown>> {
   const fullArgv = appendGlobalArgv([...subArgv], ctx, options.forceDryRun);
   const { createCliProgram } = await import('../cli.ts');
   const program = createCliProgram(['node', 'mirrorgram', ...fullArgv]);
-  await program.parseAsync(['node', 'mirrorgram', ...fullArgv]);
+  const captureStdout = Boolean(ctx.globalOpts.json);
+  const origWrite = process.stdout.write.bind(process.stdout);
+  const capturedChunks: string[] = [];
+
+  if (captureStdout) {
+    process.stdout.write = ((chunk: unknown, ...rest: unknown[]) => {
+      const str =
+        typeof chunk === 'string'
+          ? chunk
+          : Buffer.isBuffer(chunk) || chunk instanceof Uint8Array
+            ? Buffer.from(chunk).toString('utf8')
+            : String(chunk ?? '');
+      capturedChunks.push(str);
+      const cb = rest.find((arg) => typeof arg === 'function') as
+        | ((err?: Error | null) => void)
+        | undefined;
+      if (cb) cb(null);
+      return true;
+    }) as typeof process.stdout.write;
+  }
+
+  try {
+    await program.parseAsync(['node', 'mirrorgram', ...fullArgv]);
+  } finally {
+    if (captureStdout) {
+      process.stdout.write = origWrite;
+    }
+  }
+
+  const command = `mirrorgram ${fullArgv.map(quoteCliArg).join(' ')}`;
+  if (captureStdout && capturedChunks.length > 0) {
+    const raw = capturedChunks.join('').trim();
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return {
+            ok: true,
+            command,
+            argv: fullArgv,
+            ...(parsed as Record<string, unknown>),
+          };
+        }
+        return {
+          ok: true,
+          command,
+          argv: fullArgv,
+          data: parsed,
+        };
+      } catch {
+        return {
+          ok: true,
+          command,
+          argv: fullArgv,
+          stdout: raw.slice(0, 4000),
+        };
+      }
+    }
+  }
+
   return {
     ok: true,
-    command: `mirrorgram ${fullArgv.map(quoteCliArg).join(' ')}`,
+    command,
     argv: fullArgv,
   };
 }

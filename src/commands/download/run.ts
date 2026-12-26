@@ -773,6 +773,7 @@ export async function runDownloadWithOptions(
       flood_reassignments: number;
     }> = [];
     const failedFiles: Array<{ id: number; error: string }> = [];
+    const usedAccountLabels = new Set<string>();
     let totalBytesDownloaded = 0;
     const downloadStartedAt = Date.now();
 
@@ -786,6 +787,7 @@ export async function runDownloadWithOptions(
           fs.mkdirSync(path.dirname(item.destPath), { recursive: true });
           const textBuf = Buffer.from(item.msg.message || '', 'utf8');
           fs.writeFileSync(item.destPath, textBuf);
+          usedAccountLabels.add(accountDisplayName(reader.account));
           archive.markCompleted({
             channelId,
             msgId: item.msg.id,
@@ -818,6 +820,7 @@ export async function runDownloadWithOptions(
           const partPath = `${item.destPath}.part`;
           await reader.client.downloadMedia(item.msg, { outputFile: partPath });
           fs.renameSync(partPath, item.destPath);
+          usedAccountLabels.add(accountDisplayName(reader.account));
           const actualSize = fs.statSync(item.destPath).size;
           archive.markCompleted({
             channelId,
@@ -905,6 +908,9 @@ export async function runDownloadWithOptions(
           mediaType: item.meta.type,
         });
 
+        for (const label of result.activeAccountsUsed) {
+          usedAccountLabels.add(label);
+        }
         totalBytesDownloaded += result.downloadedBytes;
         downloadedFiles.push({
           id: item.msg.id,
@@ -927,7 +933,7 @@ export async function runDownloadWithOptions(
       channel_id: String(channelId),
       channel: resolvedChannel.title,
       threads,
-      accounts_used: participatingAccounts.map((a) => accountDisplayName(a)),
+      accounts_used: Array.from(usedAccountLabels),
       downloaded_count: downloadedFiles.length,
       skipped_archive_count: skippedArchiveCount,
       failed_count: failedFiles.length,

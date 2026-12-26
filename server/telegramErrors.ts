@@ -91,6 +91,11 @@ export function isForwardsRestrictedError(err: unknown): boolean {
   );
 }
 
+export function isChannelInvalidError(err: unknown): boolean {
+  const msg = telegramErrorMessage(err).toUpperCase();
+  return msg.includes('CHANNEL_INVALID');
+}
+
 export function isTelegramPermissionError(err: unknown): boolean {
   const msg = telegramErrorMessage(err);
   return PERMISSION_PATTERNS.some((pattern) => msg.includes(pattern));

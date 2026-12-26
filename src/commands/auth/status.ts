@@ -68,7 +68,7 @@ export function registerAuthStatusCommand(authCmd: Command): void {
       }));
 
       if (globalOpts.json) {
-        emitJson(payload);
+        emitJson({ ok: true, accounts: payload });
         return;
       }
 

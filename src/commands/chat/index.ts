@@ -54,7 +54,7 @@ export function registerChatCommands(program: Command): void {
         type: r.type,
       };
       if (globalOpts.json) {
-        emitJson(payload);
+        emitJson({ ok: true, ...payload });
         return;
       }
       const c = createColorizer(globalOpts.color);
@@ -87,7 +87,7 @@ export function registerChatCommands(program: Command): void {
         )
       );
       if (globalOpts.json) {
-        emitJson(res);
+        emitJson({ ok: true, ...res });
         return;
       }
       const c = createColorizer(globalOpts.color);

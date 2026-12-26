@@ -612,25 +612,24 @@ export async function promoteOtherAccountsToCoAdmin(
         }
       }
 
-      const altPeer = await altClient.getInputEntity(channelEntity);
-      if (altPeer instanceof Api.InputPeerChannel) {
-        const inputChannel = new Api.InputChannel({
-          channelId: altPeer.channelId,
-          accessHash: altPeer.accessHash,
-        });
-        const fresh = await altClient.invoke(
-          new Api.channels.GetChannels({ id: [inputChannel] })
-        );
-        const freshEntity = fresh.chats.find(
-          (chat): chat is Api.Channel => chat instanceof Api.Channel
-        );
-        const altEntity = freshEntity || ((await altClient.getEntity(altPeer)) as Api.Channel);
-        const rights = inspectRightsFromEntity(altEntity);
+      const resolvedAlt = await resolveChannelForAccount(
+        altClient,
+        alt,
+        {
+          channel_id: markedId,
+          channel_type: 'destination',
+          title,
+          username: channelEntity.username || null,
+        },
+        { forceRefresh: true }
+      ).catch(() => null);
+      if (resolvedAlt) {
+        const rights = inspectRightsFromEntity(resolvedAlt.entity);
         db.saveChannelAccess({
           account_phone: alt.phone,
           channel_id: markedId,
           channel_type: 'destination',
-          access_hash: altPeer.accessHash.toString(),
+          access_hash: resolvedAlt.peer.accessHash.toString(),
           title,
           can_read: rights.can_read,
           can_post: rights.can_post,
@@ -872,14 +871,17 @@ export async function runPdfCatalogJob(params: {
     )) as unknown as typeof PDFKit | { default: typeof PDFKit };
     const PDFDocumentCtor = typeof pdfMod === 'function' ? pdfMod : pdfMod.default;
     const doc = new PDFDocumentCtor({ size: 'A4', margin, autoFirstPage: false });
+    let regularFont = 'Helvetica';
+    let boldFont = 'Helvetica-Bold';
     const unicodeFont = findUnicodeFontPath();
-    const regularFont = unicodeFont ? 'StudioUnicode' : 'Helvetica';
-    const boldFont = unicodeFont ? 'StudioUnicode' : 'Helvetica-Bold';
     if (unicodeFont) {
       try {
-        doc.registerFont('StudioUnicode', unicodeFont);
+        const fontBytes = fs.readFileSync(unicodeFont);
+        doc.registerFont('StudioUnicode', fontBytes);
+        regularFont = 'StudioUnicode';
+        boldFont = 'StudioUnicode';
       } catch {
-        // fallback to Helvetica
+        // fallback to Helvetica / Helvetica-Bold
       }
     }
 

@@ -161,7 +161,7 @@ export function buildStage1SystemPrompt(
     'MirrorGram Stage-1 Operator Router. Pick<=3 domains or handoff. JSON only, no fences.',
     'Schema:{"domains":["..."],"handoff":"topic|null","direct_reply":"text|null"}',
     `Handoff(empty domains):${handoffKeys.join(',')}`,
-    'Rules: Pick a domain whenever a registered domain handles the task (add/import/create/list/repair channel=>channel; login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff; update/upgrade/newer version/release of mirrorgram CLI=>update). For imperative action requests or follow-ups, NEVER deflect with vague terminal advice ("you can run the X command in your terminal", "channel configuration command", "interactive CLI setup")—ALWAYS route to the real domain. Reserve empty domains+direct_reply strictly for informational/overview/"how does X work"/"what can you do"/creator/model/unsupported questions. If NO domain fits, return domains: []—NEVER force-map onto the closest-sounding unrelated domain. Never claim live runtime states without a tool. "read/show/check messages I got"/"who messaged me"/"DMs"=>inbox (read-only inbox.unread, NEVER mark-read unless asked to clear badges).',
+    'Rules: Pick a domain whenever a registered domain handles the task (add/import/create/list/repair channel=>channel; list/show connected or saved Telegram accounts=>channel (account.list), NEVER auth.vault; login/OTP/2FA/api_hash/encrypt/decrypt/vault-password/master-key/session-export/logout/Gemini key=>handoff; update/upgrade/newer version/release of mirrorgram CLI=>update). For imperative action requests or follow-ups, NEVER deflect with vague terminal advice ("you can run the X command in your terminal", "channel configuration command", "interactive CLI setup")—ALWAYS route to the real domain. Reserve empty domains+direct_reply strictly for informational/overview/"how does X work"/"what can you do"/creator/model/unsupported questions. If NO domain fits, return domains: []—NEVER force-map onto the closest-sounding unrelated domain. Never claim live runtime states without a tool. "read/show/check messages I got"/"who messaged me"/"DMs"=>inbox (read-only inbox.unread, NEVER mark-read unless asked to clear badges).',
     'Domains:',
     ...domainLines,
   ];
@@ -245,7 +245,7 @@ export function detectDeterministicHandoff(
   // Avoid false positives on ordinary search/export/download queries that merely mention a keyword
   if (/\b(download|export|backup|mirror|catalog|pdf|search|find|list\s+messages|rebrand)\b/i.test(text)) {
     const explicitSetupIntent =
-      /\b(auth\s+login|auth\s+logout|auth\s+vault|ai\s+setup|change\s+(?:my\s+)?api\s*key|set\s+(?:my\s+)?gemini\s*(?:api\s*)?key)\b/i.test(
+      /\b(auth\s+login|auth\s+logout|auth\s+vault|ai\s+setup|export\s+(?:my\s+)?session|change\s+(?:my\s+)?api\s*key|set\s+(?:my\s+)?gemini\s*(?:api\s*)?key)\b/i.test(
         text
       );
     if (!explicitSetupIntent) return null;
@@ -260,9 +260,9 @@ export function detectDeterministicHandoff(
     return HANDOFF_TOPICS['ai.setup'];
   }
 
-  // Vault lock / unlock / password management
+  // Vault lock / unlock / encrypt / decrypt / key / session-export management
   if (
-    /\b(auth\s+vault|change\s+(?:my\s+)?vault\s+password|reset\s+(?:my\s+)?vault\s+password|lock\s+(?:the\s+)?vault|unlock\s+(?:the\s+)?vault|encrypt\s+(?:my\s+)?(?:session|accounts|vault)|master\s*key|vault\s+password)\b/i.test(
+    /\b(auth\s+vault|change\s+(?:my\s+)?vault\s+password|reset\s+(?:my\s+)?vault\s+password|lock\s+(?:the\s+)?vault|unlock\s+(?:the\s+)?vault|encrypt\s+(?:my\s+)?(?:session|accounts?|vault)|decrypt\s+(?:my\s+)?(?:session|accounts?|vault)|export\s+(?:my\s+)?session|master\s*key|vault\s+password)\b/i.test(
       text
     )
   ) {
@@ -291,7 +291,14 @@ export function detectDeterministicHandoff(
 }
 
 export interface LocalReadOnlyOneLinerMatch {
-  tool: 'channel.list' | 'inbox.unread' | 'ai.status' | 'audit.logs' | 'audit.db_verify' | 'update.check';
+  tool:
+    | 'channel.list'
+    | 'account.list'
+    | 'inbox.unread'
+    | 'ai.status'
+    | 'audit.logs'
+    | 'audit.db_verify'
+    | 'update.check';
   args: Record<string, unknown>;
   summary: string;
 }
@@ -486,6 +493,22 @@ export function detectLocalReadOnlyOneLiner(
 
   if (/^(?:(?:list|show)(?:\s+my)?|my)\s+channels?$/.test(text)) {
     return { tool: 'channel.list', args: {}, summary: 'Listing saved channels' };
+  }
+  if (
+    !/\b(?:vault|encrypt|decrypt|password|master\s*key|key|session|export|login|logout|remove|delete|add|connect\s+(?:a|new|another))\b/.test(
+      text
+    ) &&
+    (
+      /^(?:(?:can|could|would|will)\s+you\s+|please\s+)?(?:list|show|get|view|see|check)(?:\s+me)?\s+(?:all\s+|the\s+|my\s+)?(?:(?:connected|saved|active|linked|logged[\s-]?in)\s+)*(?:telegram\s+)?accounts?$/.test(
+        text
+      ) ||
+      /^(?:my|connected|saved|active|linked)\s+(?:telegram\s+)?accounts?$/.test(text) ||
+      /^which\s+(?:telegram\s+)?accounts?\s+(?:are\s+|do\s+i\s+have\s+)?(?:connected|saved|active|linked|logged[\s-]?in)$/.test(
+        text
+      )
+    )
+  ) {
+    return { tool: 'account.list', args: {}, summary: 'Listing connected Telegram accounts' };
   }
   if (!/\b(?:mark|clear|dismiss|reset|mute|unmute|send|delete|reply|export|backup|forward|download|search)\b/.test(text)) {
     if (

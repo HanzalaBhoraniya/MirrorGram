@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { createRequire } from 'module';
 import { Api, TelegramClient, helpers, password as tlPassword, utils as tlUtils } from 'telegram';
 import { Logger, LogLevel } from 'telegram/extensions/Logger.js';
 import { StringSession } from 'telegram/sessions/index.js';
@@ -23,11 +24,42 @@ import {
 export {
   classifyTelegramError,
   extractFloodSeconds,
+  isChannelInvalidError,
   isFatalTelegramError,
   isForwardsRestrictedError,
   isTelegramPermissionError,
   telegramErrorMessage,
 } from './telegramErrors.ts';
+
+// Guard against GramJS RequestIter's `lastLoad = 0` bug that passes `-Date.now()/1000`
+// into `Helpers.sleep` and triggers Node/Bun TimeoutNegativeWarning on every iterMessages/iterDialogs call.
+function installGramJsSleepClamp(): void {
+  const clampMs = (ms: number): number => (Number.isFinite(ms) && ms > 0 ? ms : 0);
+  const patchTarget = (mod: { sleep?: (ms: number, isUnref?: boolean) => Promise<void> } | null | undefined) => {
+    if (!mod || typeof mod.sleep !== 'function') return;
+    const current = mod.sleep as ((ms: number, isUnref?: boolean) => Promise<void>) & { __mgClamped?: boolean };
+    if (current.__mgClamped) return;
+    const wrapped = ((ms: number, isUnref?: boolean) => current(clampMs(ms), isUnref)) as typeof current;
+    wrapped.__mgClamped = true;
+    mod.sleep = wrapped;
+  };
+  try {
+    patchTarget(helpers as unknown as { sleep?: (ms: number, isUnref?: boolean) => Promise<void> });
+  } catch {
+    // ignore if frozen
+  }
+  try {
+    const req = createRequire(import.meta.url);
+    const cjsHelpers = req('telegram/Helpers.js') as {
+      sleep?: (ms: number, isUnref?: boolean) => Promise<void>;
+    };
+    patchTarget(cjsHelpers);
+  } catch {
+    // ignore in environments where CJS subpath is not mutable
+  }
+}
+
+installGramJsSleepClamp();
 
 export interface RightsSnapshot {
   can_read: boolean;
@@ -412,24 +444,36 @@ export async function checkAllAccountsHealth(onlyPhone?: string): Promise<void> 
 export async function resolveChannelForAccount(
   client: TelegramClient,
   acc: AccountRecord,
-  channel: Pick<RawChannelRecord, 'channel_id' | 'channel_type' | 'title' | 'username'>
+  channel: Pick<RawChannelRecord, 'channel_id' | 'channel_type' | 'title' | 'username'>,
+  options: { forceRefresh?: boolean } = {}
 ): Promise<{ peer: Api.InputPeerChannel; entity: Api.Channel }> {
   const markedId = Number(channel.channel_id);
   const rawId = rawChannelIdFromMarked(markedId);
   const ctype = channel.channel_type || 'destination';
 
-  // 1. Try cached access_hash
-  const cached = db.getChannelAccess(acc.phone, markedId, ctype);
-  if (cached && cached.access_hash_str && cached.access_hash_str !== '0') {
-    try {
-      const peer = new Api.InputPeerChannel({
-        channelId: toBigIntArg(rawId),
-        accessHash: toBigIntArg(cached.access_hash_str),
-      });
-      const entity = (await client.getEntity(peer)) as Api.Channel;
-      return { peer, entity };
-    } catch {
-      // Fall through to dialog sweep
+  // 1. Try cached access_hash, validating it live against Telegram (access_hash is strictly per-account)
+  if (!options.forceRefresh) {
+    const cached = db.getChannelAccess(acc.phone, markedId, ctype);
+    if (cached && cached.access_hash_str && cached.access_hash_str !== '0') {
+      try {
+        const inputChannel = new Api.InputChannel({
+          channelId: toBigIntArg(rawId),
+          accessHash: toBigIntArg(cached.access_hash_str),
+        });
+        const live = await client.invoke(new Api.channels.GetChannels({ id: [inputChannel] }));
+        const liveEntity = live.chats.find(
+          (chat): chat is Api.Channel => chat instanceof Api.Channel
+        );
+        if (liveEntity && markedChannelIdFromEntity(liveEntity) === markedId) {
+          const peer = new Api.InputPeerChannel({
+            channelId: liveEntity.id,
+            accessHash: liveEntity.accessHash || toBigIntArg(cached.access_hash_str),
+          });
+          return { peer, entity: liveEntity };
+        }
+      } catch {
+        // Stale or cross-account access_hash; fall through to fresh resolution
+      }
     }
   }
 

@@ -522,7 +522,11 @@ export function registerBackupRunCommand(backupCmd: Command): void {
         }
 
         if (finalState.status === 'paused_uncertain') {
-          throw new CliExitError(summary, 2);
+          throw new CliExitError(
+            summary,
+            2,
+            globalOpts.json ? { alreadyEmittedJson: true } : undefined
+          );
         }
       } catch (err) {
         if (globalOpts.dryRun && !(err instanceof CliExitError)) {

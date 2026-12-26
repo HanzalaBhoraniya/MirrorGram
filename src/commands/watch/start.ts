@@ -5,7 +5,7 @@ import path from 'path';
 import { Api, type TelegramClient } from 'telegram';
 import { NewMessage, type NewMessageEvent } from 'telegram/events/index.js';
 import { runBackupJob } from '../../../server/backupEngine.ts';
-import type { RawChannelRecord } from '../../../server/db.ts';
+import { rawChannelIdFromMarked, type RawChannelRecord } from '../../../server/db.ts';
 import {
   isJpegBuffer,
   isWithinThumbnailLimit,
@@ -466,64 +466,73 @@ export async function executeWatchAction(
     );
     readerClient = reader.client;
 
-    eventBuilder = new NewMessage({ chats: [reader.peer] });
+    const targetRawChannelId = String(rawChannelIdFromMarked(Number(sourceRecord.channel_id)));
+    eventBuilder = new NewMessage({});
     eventHandler = (event: NewMessageEvent) => {
-      if (abortController.signal.aborted) return;
-      const msg = event.message;
-      if (!(msg instanceof Api.Message)) return;
-      if (seenIds.has(msg.id)) return;
-      seenIds.add(msg.id);
+      try {
+        if (abortController.signal.aborted) return;
+        const msg = event.message;
+        if (!(msg instanceof Api.Message)) return;
+        if (!(msg.peerId instanceof Api.PeerChannel)) return;
+        if (String(msg.peerId.channelId) !== targetRawChannelId) return;
+        if (seenIds.has(msg.id)) return;
+        seenIds.add(msg.id);
 
-      const meta = extractFilterableFromTelegramMessage(msg);
-      const decision = evaluateWatchIncomingMessage(meta, filter, {
-        topicId,
-        relayOnly: effectiveRelayOnly,
-        rebrand: cmdOpts.rebrand,
-        syncList: cmdOpts.syncList,
-      });
+        const meta = extractFilterableFromTelegramMessage(msg);
+        const decision = evaluateWatchIncomingMessage(meta, filter, {
+          topicId,
+          relayOnly: effectiveRelayOnly,
+          rebrand: cmdOpts.rebrand,
+          syncList: cmdOpts.syncList,
+        });
 
-      if (!decision.accepted) {
-        filteredOutCount++;
-        writeLog(
-          globalOpts,
-          'info',
-          `Skipped incoming post #${msg.id} [${meta.type}] (did not match filter).`
-        );
-        return;
-      }
-
-      const groupedId = msg.groupedId ? String(msg.groupedId) : null;
-      if (groupedId) {
-        const existing = pendingAlbums.get(groupedId);
-        if (existing) {
-          clearTimeout(existing.timer);
-          existing.ids.push(msg.id);
-          if (meta.caption) existing.texts.push(meta.caption);
-          existing.timer = setTimeout(() => {
-            pendingAlbums.delete(groupedId);
-            const minId = Math.min(...existing.ids);
-            const maxId = Math.max(...existing.ids);
-            enqueueMirrorRange(
-              minId,
-              maxId,
-              sourceRecord,
-              existing.texts.join('\n'),
-              existing.mediaType
-            );
-          }, 500);
-        } else {
-          const ids = [msg.id];
-          const texts = meta.caption ? [meta.caption] : [];
-          const timer = setTimeout(() => {
-            pendingAlbums.delete(groupedId);
-            const minId = Math.min(...ids);
-            const maxId = Math.max(...ids);
-            enqueueMirrorRange(minId, maxId, sourceRecord, texts.join('\n'), meta.type);
-          }, 500);
-          pendingAlbums.set(groupedId, { ids, texts, mediaType: meta.type, timer });
+        if (!decision.accepted) {
+          filteredOutCount++;
+          writeLog(
+            globalOpts,
+            'info',
+            `Skipped incoming post #${msg.id} [${meta.type}] (did not match filter).`
+          );
+          return;
         }
-      } else {
-        enqueueMirrorRange(msg.id, msg.id, sourceRecord, meta.caption || '', meta.type);
+
+        const groupedId = msg.groupedId ? String(msg.groupedId) : null;
+        if (groupedId) {
+          const existing = pendingAlbums.get(groupedId);
+          if (existing) {
+            clearTimeout(existing.timer);
+            existing.ids.push(msg.id);
+            if (meta.caption) existing.texts.push(meta.caption);
+            existing.timer = setTimeout(() => {
+              pendingAlbums.delete(groupedId);
+              const minId = Math.min(...existing.ids);
+              const maxId = Math.max(...existing.ids);
+              enqueueMirrorRange(
+                minId,
+                maxId,
+                sourceRecord,
+                existing.texts.join('\n'),
+                existing.mediaType
+              );
+            }, 500);
+          } else {
+            const ids = [msg.id];
+            const texts = meta.caption ? [meta.caption] : [];
+            const timer = setTimeout(() => {
+              pendingAlbums.delete(groupedId);
+              const minId = Math.min(...ids);
+              const maxId = Math.max(...ids);
+              enqueueMirrorRange(minId, maxId, sourceRecord, texts.join('\n'), meta.type);
+            }, 500);
+            pendingAlbums.set(groupedId, { ids, texts, mediaType: meta.type, timer });
+          }
+        } else {
+          enqueueMirrorRange(msg.id, msg.id, sourceRecord, meta.caption || '', meta.type);
+        }
+      } catch (err) {
+        errorCount++;
+        const msgText = err instanceof Error ? err.message : String(err);
+        writeLog(globalOpts, 'error', `Watch event handler error: ${msgText}`);
       }
     };
 

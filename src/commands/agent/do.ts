@@ -115,6 +115,7 @@ export interface AgentRequestOutcome {
     | 'aborted'
     | 'direct_reply'
     | 'local_tool'
+    | 'needs_input'
     | 'dry_run_plan'
     | 'missing_prerequisite'
     | 'max_turns';
@@ -958,6 +959,7 @@ async function runSingleAgentRequest(params: {
     executionMode,
     dryRun: globalOpts.dryRun,
     maxTurns,
+    nonInteractive: Boolean(globalOpts.json || (!interactive && !chatUi)),
     ui: chatUi
       ? {
           onToolStart: (toolName, args) => chatUi.onToolStart(toolName, args),
@@ -1116,6 +1118,7 @@ async function runSingleAgentRequest(params: {
     if (globalOpts.json) {
       emitJson({
         ok: true,
+        ...(globalOpts.dryRun ? { dry_run: true } : {}),
         status: 'handoff',
         command: result.handoff.command,
         reason: result.handoff.reason,
@@ -1194,6 +1197,7 @@ async function runSingleAgentRequest(params: {
     if (globalOpts.json) {
       emitJson({
         ok: true,
+        ...(globalOpts.dryRun ? { dry_run: true } : {}),
         status: 'direct_reply',
         local_fast_path: Boolean(result.localFastPath),
         tokens: result.usage?.totalTokens ?? 0,
@@ -1221,16 +1225,20 @@ async function runSingleAgentRequest(params: {
     if (globalOpts.json) {
       emitJson({
         ok: false,
+        ...(globalOpts.dryRun ? { dry_run: true } : {}),
         status: 'missing_prerequisite',
         prerequisite: prereq.key,
         remediation: prereq.remediationCommand,
         error: prereq.message,
       });
-      return {
-        status: 'missing_prerequisite',
-        reason: prereq.message,
-        missingPrerequisite: prereq,
-      };
+      if (interactive || chatUi) {
+        return {
+          status: 'missing_prerequisite',
+          reason: prereq.message,
+          missingPrerequisite: prereq,
+        };
+      }
+      throw new CliExitError(prereq.message, 1, { alreadyEmittedJson: true });
     }
     if (chatUi) {
       return {
@@ -1246,6 +1254,7 @@ async function runSingleAgentRequest(params: {
     if (globalOpts.json) {
       emitJson({
         ok: true,
+        ...(globalOpts.dryRun ? { dry_run: true } : {}),
         status: 'local_tool',
         local_fast_path: true,
         tokens: 0,
@@ -1309,15 +1318,28 @@ async function runSingleAgentRequest(params: {
   if (result.status !== 'confirmed' || !result.plan) {
     const reason = result.reason || 'AI Assistant could not complete a plan.';
     if (globalOpts.json) {
+      const isNeedsInput = result.status === 'needs_input';
+      const isOk = result.status === 'cancelled' || result.status === 'aborted';
       emitJson({
-        ok: result.status === 'cancelled' || result.status === 'aborted',
+        ok: isOk,
+        ...(globalOpts.dryRun ? { dry_run: true } : {}),
         status: result.status,
         domains: result.domains,
         reason,
+        ...(result.needsInput
+          ? {
+              question: result.needsInput.question,
+              options: result.needsInput.options,
+              allow_custom: result.needsInput.allow_custom,
+            }
+          : {}),
         turns_used: result.turnsUsed,
         tool_calls_made: result.toolCallsMade,
         tokens: result.usage?.totalTokens ?? 0,
       });
+      if (!isOk && !interactive && !chatUi) {
+        throw new CliExitError(reason, isNeedsInput ? 2 : 1, { alreadyEmittedJson: true });
+      }
       return {
         status: result.status === 'confirmed' ? 'ok' : result.status,
         reason,
@@ -1362,7 +1384,15 @@ async function runSingleAgentRequest(params: {
 
   if (execOutcome.blocked) {
     if (globalOpts.json) {
-      emitJson({ ok: false, status: 'blocked', reason: execOutcome.blocked });
+      emitJson({
+        ok: false,
+        ...(globalOpts.dryRun ? { dry_run: true } : {}),
+        status: 'blocked',
+        reason: execOutcome.blocked,
+      });
+      if (!interactive && !chatUi) {
+        throw new CliExitError(execOutcome.blocked, 1, { alreadyEmittedJson: true });
+      }
     } else if (chatUi) {
       chatUi.onError(execOutcome.blocked);
     } else {
@@ -1371,6 +1401,7 @@ async function runSingleAgentRequest(params: {
   } else if (globalOpts.json) {
     emitJson({
       ok: execOutcome.ok,
+      ...(globalOpts.dryRun ? { dry_run: true } : {}),
       status: execOutcome.ok ? 'executed' : 'cancelled',
       executed: execOutcome.executed,
       skipped: execOutcome.skipped,
@@ -1411,6 +1442,27 @@ function formatCompactLocalToolOutput(toolName: string | undefined, value: unkno
         return `  • ${ch.title || ch.channel_id}${handle}${role} — ${ch.channel_id}`;
       })
       .join('\n') + (channels.length > 25 ? `\n  ...and ${channels.length - 25} more.` : '');
+  }
+  if (toolName === 'account.list' && value && typeof value === 'object') {
+    const accounts = Array.isArray((value as { accounts?: unknown[] }).accounts)
+      ? (value as {
+          accounts: Array<{
+            display_name?: string;
+            username?: string | null;
+            status?: string;
+            locked?: boolean;
+          }>;
+        }).accounts
+      : [];
+    if (accounts.length === 0) return 'No Telegram accounts connected yet.';
+    return accounts
+      .slice(0, 25)
+      .map((a) => {
+        const handle = a.username ? ` (${a.username})` : '';
+        const status = a.locked ? ' [locked]' : a.status ? ` [${a.status}]` : '';
+        return `  • ${a.display_name || 'Account'}${handle}${status}`;
+      })
+      .join('\n') + (accounts.length > 25 ? `\n  ...and ${accounts.length - 25} more.` : '');
   }
   if (toolName === 'update.check' && value && typeof value === 'object') {
     const info = value as {

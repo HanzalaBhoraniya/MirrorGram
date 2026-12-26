@@ -309,14 +309,18 @@ test('end-to-end CLI --json, --dry-run, and fuzzy resolution against temporary S
     seedTempSqliteFixture(dataDir);
     const env = { TELEGRAM_STUDIO_DATA_DIR: dataDir };
 
-    // 1. `auth status --offline --json` emits clean JSON array without leaking secrets
+    // 1. `auth status --offline --json` emits clean JSON envelope without leaking secrets
     const statusRes = runCliSubprocess(['auth', 'status', '--offline', '--json', '--ignore-config'], { env });
     assert.equal(statusRes.status, 0, statusRes.stderr);
-    const statusJson = JSON.parse(statusRes.stdout) as Array<Record<string, unknown>>;
-    assert.equal(statusJson.length, 1);
-    assert.equal(statusJson[0].username, '@alice_dev');
-    assert.equal(statusJson[0].status, 'active');
-    assert.equal(statusJson[0].premium, true);
+    const statusJson = JSON.parse(statusRes.stdout) as {
+      ok: boolean;
+      accounts: Array<Record<string, unknown>>;
+    };
+    assert.equal(statusJson.ok, true);
+    assert.equal(statusJson.accounts.length, 1);
+    assert.equal(statusJson.accounts[0].username, '@alice_dev');
+    assert.equal(statusJson.accounts[0].status, 'active');
+    assert.equal(statusJson.accounts[0].premium, true);
     assert.equal(statusRes.stdout.includes('0123456789abcdef'), false);
     assert.equal(statusRes.stdout.includes('1BVtsOHwBu'), false);
 

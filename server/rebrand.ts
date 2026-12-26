@@ -170,6 +170,8 @@ export function applyRebrandCaption(
     formatted = formatted.replace(pattern, () => replacement);
   }
 
+  const preRuleFormatted = formatted;
+
   const linkEntries = Object.entries(r.link_replacements || {}).sort(
     (a, b) => b[0].length - a[0].length
   );
@@ -191,6 +193,12 @@ export function applyRebrandCaption(
     formatted = formatted.replace(linkPattern, (match) =>
       allowedTargets.has(normalizeUrlForAllowlist(match)) ? match : ''
     );
+  }
+
+  const changedByRules =
+    formatted !== base || formatted !== preRuleFormatted;
+  if (changedByRules) {
+    formatted = formatted.replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+\n/g, '\n');
   }
 
   if (r.clean_orphan_labels) {

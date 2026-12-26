@@ -285,9 +285,9 @@ export async function executeAwayAction(
       repliesSent++;
 
       if (globalOpts.json) {
-        process.stderr.write(
+        process.stdout.write(
           `${JSON.stringify({
-            event: 'away_replied',
+            event: 'replied',
             user_id: recipient.user_id,
             display_name: formatRecipientDisplayName(recipient),
             timestamp: new Date().toISOString(),
@@ -302,13 +302,35 @@ export async function executeAwayAction(
       }
     } catch (err) {
       const floodSec = extractFloodSeconds(err);
-      if (floodSec !== null && !globalOpts.json) {
-        writeLog(
-          globalOpts,
-          'warn',
-          `Telegram FloodWait (${floodSec}s) while replying to ${formatRecipientDisplayName(recipient)}. Skipping retry.`
+      if (floodSec !== null) {
+        if (globalOpts.json) {
+          process.stdout.write(
+            `${JSON.stringify({
+              event: 'flood_wait',
+              user_id: recipient.user_id,
+              display_name: formatRecipientDisplayName(recipient),
+              seconds: floodSec,
+              timestamp: new Date().toISOString(),
+            })}\n`
+          );
+        } else {
+          writeLog(
+            globalOpts,
+            'warn',
+            `Telegram FloodWait (${floodSec}s) while replying to ${formatRecipientDisplayName(recipient)}. Skipping retry.`
+          );
+        }
+      } else if (globalOpts.json) {
+        process.stdout.write(
+          `${JSON.stringify({
+            event: 'error',
+            user_id: recipient.user_id,
+            display_name: formatRecipientDisplayName(recipient),
+            error: telegramErrorMessage(err),
+            timestamp: new Date().toISOString(),
+          })}\n`
         );
-      } else if (!globalOpts.json) {
+      } else {
         writeLog(
           globalOpts,
           'error',
@@ -327,7 +349,19 @@ export async function executeAwayAction(
     };
     client.addEventHandler(eventHandler, eventBuilder);
 
-    if (!globalOpts.json) {
+    if (globalOpts.json) {
+      process.stdout.write(
+        `${JSON.stringify({
+          event: 'ready',
+          ok: true,
+          daemon: 'away',
+          account: label,
+          cooldown_hours: cooldownHours,
+          until: untilDate ? untilDate.toISOString() : null,
+          timestamp: new Date().toISOString(),
+        })}\n`
+      );
+    } else {
       writeLog(
         globalOpts,
         'success',
@@ -366,7 +400,7 @@ export async function executeAwayAction(
   };
 
   if (globalOpts.json) {
-    emitJson(summary);
+    emitJson({ event: 'stopped', ...summary });
   } else {
     writeLog(
       globalOpts,

@@ -23,6 +23,7 @@ import {
   discoverRolesForPair,
   ensureConnected,
   extractFloodSeconds,
+  isChannelInvalidError,
   isFatalTelegramError,
   isTelegramPermissionError,
   resolveChannelForAccount,
@@ -457,15 +458,48 @@ export async function runBackupJob(params: {
       action: `Resuming from message #${resumeOffset.toLocaleString()}...`,
     }, true);
 
+    const refreshedRoutes = new Set<UploadRoute>();
+    const disabledRoutes = new Set<UploadRoute>();
+    const handleChannelInvalidRoute = async (failedRoute: UploadRoute, contextLabel: string): Promise<boolean> => {
+      if (!refreshedRoutes.has(failedRoute)) {
+        refreshedRoutes.add(failedRoute);
+        try {
+          const fresh = await resolveChannelForAccount(failedRoute.client, failedRoute.account, destChan, {
+            forceRefresh: true,
+          });
+          failedRoute.peer = fresh.peer;
+          jobManager.log('warn', `Refreshed destination channel access for ${failedRoute.label} after CHANNEL_INVALID (${contextLabel}). Retrying...`);
+          return true;
+        } catch {
+          // Fall through to standby failover
+        }
+      }
+      disabledRoutes.add(failedRoute);
+      failedRoute.cooldownUntil = Date.now() + 30 * 60 * 1000;
+      const hasBackup = uploadRoutes.some((r) => !disabledRoutes.has(r));
+      if (hasBackup) {
+        jobManager.log(
+          'warn',
+          `${failedRoute.label} hit CHANNEL_INVALID (${contextLabel}). Failing over to standby uploader.`
+        );
+        return true;
+      }
+      return false;
+    };
+
     const chooseUploadRoute = async (): Promise<UploadRoute> => {
       if (uploadRoutes.length === 0) {
         throw new Error('No upload-capable account available for relay.');
       }
       while (!signal.aborted) {
         const now = Date.now();
-        const ready = uploadRoutes.find((r) => r.cooldownUntil <= now);
+        const ready = uploadRoutes.find((r) => !disabledRoutes.has(r) && r.cooldownUntil <= now);
         if (ready) return ready;
-        const earliest = Math.min(...uploadRoutes.map((r) => r.cooldownUntil));
+        const active = uploadRoutes.filter((r) => !disabledRoutes.has(r));
+        if (active.length === 0) {
+          throw new Error('All upload accounts failed channel validation (CHANNEL_INVALID).');
+        }
+        const earliest = Math.min(...active.map((r) => r.cooldownUntil));
         const waitMs = Math.max(500, earliest - now);
         await jobManager.sleepWithAbort(waitMs, signal, 'All upload accounts cooling down');
       }
@@ -776,6 +810,10 @@ export async function runBackupJob(params: {
               await jobManager.sleepWithAbort((waitSec + FLOOD_PAD_SEC) * 1000, signal, `Send FloodWait (${waitSec}s)`);
               continue;
             }
+            if (isChannelInvalidError(txErr)) {
+              const recovered = await handleChannelInvalidRoute(route, `text relay Msg #${msg.id}`);
+              if (recovered) continue;
+            }
             textAttempts++;
             if (isFatalTelegramError(txErr) || isTelegramPermissionError(txErr) || textAttempts >= 5) {
               db.upsertTransferRecord({
@@ -789,7 +827,7 @@ export async function runBackupJob(params: {
                 source_fingerprint: messageFingerprint(msg),
               });
               jobManager.markPausedUncertain(
-                `Text relay of Msg #${msg.id} became uncertain. Review and resolve it in Channels & Tools.`
+                `Text relay of Msg #${msg.id} became uncertain. Review and resolve it with \`mirrorgram backup audit\`.`
               );
               return;
             }
@@ -1102,6 +1140,10 @@ export async function runBackupJob(params: {
               await jobManager.sleepWithAbort((waitSec + FLOOD_PAD_SEC) * 1000, signal, `Upload FloodWait (${waitSec}s)`);
               continue;
             }
+            if (isChannelInvalidError(ulErr)) {
+              const recovered = await handleChannelInvalidRoute(route, `upload Msg #${msg.id}`);
+              if (recovered) continue;
+            }
             ulAttempts++;
             if (isFatalTelegramError(ulErr) || isTelegramPermissionError(ulErr) || ulAttempts >= 5) {
               db.upsertTransferRecord({
@@ -1115,7 +1157,7 @@ export async function runBackupJob(params: {
                 source_fingerprint: messageFingerprint(msg),
               });
               jobManager.markPausedUncertain(
-                `Upload of Msg #${msg.id} became uncertain. Review and resolve it in Channels & Tools.`
+                `Upload of Msg #${msg.id} became uncertain. Review and resolve it with \`mirrorgram backup audit\`.`
               );
               return;
             }

@@ -6,6 +6,7 @@ import { toBigIntArg } from '../../server/telegramClient.ts';
 import { connectAccountClient } from './broadcaster.ts';
 import { db } from './db.ts';
 import { extractFilterableFromTelegramMessage } from './filters.ts';
+import { CliExitError } from './output.ts';
 import {
   formatEntityLabel,
   resolveCliActiveAccount,
@@ -157,6 +158,49 @@ function normalizeIdsParam(val: unknown): number[] {
   return out;
 }
 
+export function parseStrictMessageIds(val: unknown, maxCount = 25): number[] {
+  const rawList = Array.isArray(val)
+    ? val.map((item) => String(item ?? '').trim())
+    : String(val ?? '')
+        .split(',')
+        .map((item) => item.trim());
+
+  if (rawList.length === 0 || (rawList.length === 1 && rawList[0] === '')) {
+    throw new CliExitError('Invalid --ids value: provide one or more positive integer message IDs.', 2);
+  }
+
+  const out: number[] = [];
+  for (const token of rawList) {
+    if (!/^#?\d+$/.test(token)) {
+      throw new CliExitError(
+        `Invalid message ID "${token}" in --ids. Expected positive integer IDs (comma-separated, max ${maxCount}).`,
+        2
+      );
+    }
+    const n = Number(token.replace(/^#/, ''));
+    if (!Number.isSafeInteger(n) || n <= 0) {
+      throw new CliExitError(
+        `Invalid message ID "${token}" in --ids. Expected positive integer IDs (comma-separated, max ${maxCount}).`,
+        2
+      );
+    }
+    if (!out.includes(n)) {
+      out.push(n);
+    }
+  }
+
+  if (out.length === 0) {
+    throw new CliExitError('Invalid --ids value: provide one or more positive integer message IDs.', 2);
+  }
+  if (out.length > maxCount) {
+    throw new CliExitError(
+      `Too many message IDs in --ids (${out.length}). Maximum allowed is ${maxCount}.`,
+      2
+    );
+  }
+  return out;
+}
+
 function pickSearchFilter(types: string[]): Api.TypeMessagesFilter {
   if (types.length === 1) {
     const t = types[0];
@@ -302,7 +346,7 @@ export async function readMessagesInPeer(
   messages: CompactMessageSummary[];
 }> {
   const peerQuery = String(params.peer || 'me');
-  const ids = params.ids !== undefined ? normalizeIdsParam(params.ids) : [];
+  const ids = params.ids !== undefined ? parseStrictMessageIds(params.ids, 25) : [];
   const limit = Math.max(1, Math.min(25, Number(params.limit || 10)));
 
   const target = await resolvePeerRecord(peerQuery, pool, {

@@ -304,10 +304,39 @@ export function resolveAiConfig(options: ResolveAiConfigOptions = {}): ResolvedA
   };
 }
 
+export function resolveDisplayNameForModel(
+  modelId: string,
+  options: { skipDb?: boolean; explicitDisplayName?: string; apiKey?: string } = {}
+): string {
+  const cleanId = String(modelId || '').trim().replace(/^models\//, '');
+  if (!cleanId) return '';
+  if (options.explicitDisplayName && options.explicitDisplayName.trim()) {
+    return options.explicitDisplayName.trim();
+  }
+  if (!options.skipDb) {
+    try {
+      const cached = readCachedTextModels({ ttlMs: Number.MAX_SAFE_INTEGER, apiKey: options.apiKey });
+      const hit = cached.models.find((m) => m.id === cleanId);
+      if (hit?.displayName && hit.displayName.trim()) {
+        return hit.displayName.trim();
+      }
+      const savedName = db.getAiSetting('ai.model_display_name');
+      const savedFor = db.getAiSetting('ai.model_display_name_for');
+      if (savedName && savedName.trim() && savedFor && savedFor.replace(/^models\//, '') === cleanId) {
+        return savedName.trim();
+      }
+    } catch {
+      // Ignore DB read issues
+    }
+  }
+  return cleanId;
+}
+
 export function saveGeminiVerificationStatus(
   status: GeminiConnectionStatus,
   extra?: { displayName?: string; availableModelCount?: number }
 ): void {
+  const cleanModelId = String(status.modelId || '').trim().replace(/^models\//, '');
   db.setAiSetting('ai.provider', 'gemini');
   db.setAiSetting('ai.last_status', status.connected ? 'connected' : 'error');
   db.setAiSetting('ai.last_checked_at', status.checkedAt);
@@ -320,9 +349,15 @@ export function saveGeminiVerificationStatus(
   if (typeof status.latencyMs === 'number' && Number.isFinite(status.latencyMs)) {
     db.setAiSetting('ai.last_latency_ms', String(Math.max(0, Math.round(status.latencyMs))));
   }
-  const displayName = extra?.displayName ?? status.displayName;
+  const displayName =
+    extra?.displayName ??
+    status.displayName ??
+    (cleanModelId ? resolveDisplayNameForModel(cleanModelId) : undefined);
   if (displayName) {
     db.setAiSetting('ai.model_display_name', displayName);
+    if (cleanModelId) {
+      db.setAiSetting('ai.model_display_name_for', cleanModelId);
+    }
   }
   const modelCount = extra?.availableModelCount ?? status.availableModelCount;
   if (typeof modelCount === 'number' && Number.isFinite(modelCount) && modelCount >= 0) {
@@ -369,7 +404,10 @@ export function getCachedGeminiStatus(options: ResolveAiConfigOptions = {}): Cac
   const rawLatency = safeRead('ai.last_latency_ms');
   const lastLatencyMs = rawLatency && Number.isFinite(Number(rawLatency)) ? Number(rawLatency) : null;
   const lastError = safeRead('ai.last_error') || null;
-  const displayName = safeRead('ai.model_display_name') || resolved.chat.model;
+  const displayName = resolveDisplayNameForModel(resolved.chat.model, {
+    skipDb: options.skipDb,
+    apiKey: resolved.configured ? resolved.chat.apiKey : undefined,
+  });
   const rawCount = safeRead('ai.available_models_count');
   const availableModelCount =
     rawCount && Number.isFinite(Number(rawCount)) ? Number(rawCount) : null;
@@ -2053,6 +2091,26 @@ export async function generateWithAutoFailover(
           } catch {
             // Non-fatal
           }
+        }
+        try {
+          const nowIso = new Date().toISOString();
+          const resolvedDisplayName = resolveDisplayNameForModel(modelId, {
+            apiKey: cfg.chat.apiKey,
+          });
+          db.setAiSetting('ai.provider', 'gemini');
+          db.setAiSetting('ai.last_status', 'connected');
+          db.setAiSetting('ai.last_connected_at', nowIso);
+          db.setAiSetting('ai.last_checked_at', nowIso);
+          db.setAiSetting('ai.last_error', '');
+          if (typeof res.latencyMs === 'number' && Number.isFinite(res.latencyMs)) {
+            db.setAiSetting('ai.last_latency_ms', String(Math.max(0, Math.round(res.latencyMs))));
+          }
+          if (resolvedDisplayName) {
+            db.setAiSetting('ai.model_display_name', resolvedDisplayName);
+            db.setAiSetting('ai.model_display_name_for', modelId);
+          }
+        } catch {
+          // Non-fatal in read-only or skipped-DB environments
         }
         return {
           text: res.text,

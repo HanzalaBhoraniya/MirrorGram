@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import readline from 'readline';
 import { Api } from 'telegram';
+import packageJson from '../../../package.json' with { type: 'json' };
 import { ensureConnected, resolveChannelForAccount } from '../../../server/telegramClient.ts';
 import { callAiChat, resolveAiConfig } from '../../core/ai_client.ts';
 import { connectAccountClient } from '../../core/broadcaster.ts';
@@ -45,6 +46,7 @@ export interface McpToolDefinition {
 
 export interface McpServerOptions {
   allowSend?: boolean;
+  defaultAccount?: string;
   version?: string;
   configPath?: string;
   ignoreConfig?: boolean;
@@ -70,6 +72,7 @@ export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
         properties: {
           type: { type: 'string', enum: ['all', 'dm', 'group', 'channel', 'bot'] },
           limit: { type: 'number', description: 'Maximum dialogs to return (default 25)' },
+          account: { type: 'string', description: 'Optional Telegram account selector (phone, @username, or display name)' },
         },
       },
     },
@@ -95,6 +98,7 @@ export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
           channel: { type: 'string', description: 'Channel ID, @username, t.me link, or title' },
           limit: { type: 'number', description: 'Maximum messages to fetch (default 20)' },
           source: { type: 'string', enum: ['local', 'telegram'], description: 'Default: local' },
+          account: { type: 'string', description: 'Optional Telegram account selector (phone, @username, or display name) for source="telegram"' },
         },
         required: ['channel'],
       },
@@ -150,6 +154,7 @@ export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
           target: { type: 'string', description: 'Target ("me", @username, numeric ID, or saved channel)' },
           message: { type: 'string', description: 'Message text to send' },
           reply_to_msg_id: { type: 'number', description: 'Optional message ID to reply to' },
+          account: { type: 'string', description: 'Optional Telegram account selector (phone, @username, or display name)' },
         },
         required: ['target', 'message'],
       },
@@ -168,7 +173,17 @@ function asToolTextResult(data: unknown, isError = false) {
 
 export function createMcpServerHandler(options: McpServerOptions = {}) {
   const allowSend = Boolean(options.allowSend);
-  const version = options.version || '1.0.0';
+  const pkgVersion =
+    typeof packageJson?.version === 'string' && packageJson.version.trim()
+      ? packageJson.version.trim()
+      : '1.0.0';
+  const version = (options.version && options.version.trim()) || pkgVersion;
+  const defaultAccount =
+    typeof options.defaultAccount === 'string' && options.defaultAccount.trim()
+      ? options.defaultAccount.trim()
+      : undefined;
+  const resolveAccountSelector = (args: Record<string, unknown>): string | undefined =>
+    typeof args.account === 'string' && args.account.trim() ? args.account.trim() : defaultAccount;
   const tools = buildMcpToolsList(allowSend);
 
   const resolveChatIdFromInput = (input: string): string => {
@@ -228,7 +243,11 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         return asToolTextResult({ source: 'local', chat_id: chatId, count: rows.length, messages: rows });
       }
 
-      const account = await resolveCliActiveAccount(undefined, false, 'Select Telegram account:');
+      const account = await resolveCliActiveAccount(
+        resolveAccountSelector(args),
+        false,
+        'Select Telegram account:'
+      );
       const { client } = await connectAccountClient(account);
       try {
         await ensureConnected(client);
@@ -260,7 +279,11 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
     if (name === 'list_unread') {
       const typeFilter = (typeof args.type === 'string' ? args.type : 'all') as DialogCategory | 'all';
       const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(100, Math.floor(args.limit))) : 25;
-      const account = await resolveCliActiveAccount(undefined, false, 'Select Telegram account:');
+      const account = await resolveCliActiveAccount(
+        resolveAccountSelector(args),
+        false,
+        'Select Telegram account:'
+      );
       const { client } = await connectAccountClient(account);
       try {
         await ensureConnected(client);
@@ -376,7 +399,11 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         return asToolTextResult({ error: 'Require non-empty target and message.' }, true);
       }
 
-      const account = await resolveCliActiveAccount(undefined, false, 'Select Telegram account:');
+      const account = await resolveCliActiveAccount(
+        resolveAccountSelector(args),
+        false,
+        'Select Telegram account:'
+      );
       const { client } = await connectAccountClient(account);
       try {
         await ensureConnected(client);
@@ -488,15 +515,27 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
 }
 
 export async function executeMcpServe(
-  cmdOpts: { allowSend?: boolean },
+  cmdOpts: { allowSend?: boolean; account?: string },
   command: Command
 ): Promise<void> {
   const globalOpts = resolveGlobalOptions(command);
   await initializeCoreStorage();
 
+  const rawCliVersion =
+    command.parent?.parent?.version() || command.parent?.version() || command.version();
+  const normalizedVersion =
+    rawCliVersion && /^\d+\.\d+\.\d+/.test(rawCliVersion.trim())
+      ? rawCliVersion.trim().split(/\s+/)[0]
+      : undefined;
+
   const handler = createMcpServerHandler({
     allowSend: Boolean(cmdOpts.allowSend),
-    version: command.parent?.version() || command.version() || '1.0.0',
+    defaultAccount: cmdOpts.account,
+    version:
+      normalizedVersion ||
+      (typeof packageJson?.version === 'string' && packageJson.version.trim()
+        ? packageJson.version.trim()
+        : undefined),
     configPath: globalOpts.configPath,
     ignoreConfig: globalOpts.ignoreConfig,
   });
@@ -509,6 +548,7 @@ export async function executeMcpServe(
         dry_run: true,
         transport: 'stdio',
         allow_send: Boolean(cmdOpts.allowSend),
+        default_account: cmdOpts.account || null,
         tools: tools.map((t) => t.name),
       })}\n`
     );

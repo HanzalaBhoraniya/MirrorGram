@@ -785,6 +785,7 @@ export interface TwoStageLoopResult {
     | 'direct_reply'
     | 'local_tool'
     | 'missing_prerequisite'
+    | 'needs_input'
     | 'aborted'
     | 'cancelled'
     | 'max_turns'
@@ -793,6 +794,7 @@ export interface TwoStageLoopResult {
   plan?: Stage2ConfirmPlanDecision;
   handoff?: { command: string; reason: string };
   directReply?: string;
+  needsInput?: Stage2AskUserDecision;
   localToolName?: string;
   localToolResult?: unknown;
   localFastPath?: boolean;
@@ -838,6 +840,15 @@ function summarizeLocalToolForMemory(toolName: string, value: unknown): string {
       })
       .filter(Boolean);
     return `Listed ${list.length} channel(s)${names.length > 0 ? `: ${names.join(', ')}` : ''}.`;
+  }
+  if (toolName === 'account.list' && value && typeof value === 'object') {
+    const raw = (value as { accounts?: unknown[]; count?: number }).accounts;
+    const count = typeof (value as { count?: number }).count === 'number'
+      ? (value as { count: number }).count
+      : Array.isArray(raw)
+        ? raw.length
+        : 0;
+    return `Listed ${count} connected Telegram account(s).`;
   }
   return `Ran ${toolName} locally.`;
 }
@@ -896,6 +907,7 @@ export async function runTwoStageAgentLoop(options: {
     userRequest?: string;
   }) => MissingPrerequisiteError | null;
   ui?: AgentChatUiAdapter;
+  nonInteractive?: boolean;
 }): Promise<TwoStageLoopResult> {
   const prereqCheck = options.checkPrerequisites ?? checkPrerequisitesForDomainOrAction;
   const rawRequest = String(options.userRequest || '').trim();
@@ -1253,6 +1265,7 @@ export async function runTwoStageAgentLoop(options: {
   let schemaRetryUsed = false;
   let deflectionRetryUsed = false;
   let deflectionFallbackUsed = false;
+  const seenReadToolCalls = new Map<string, string>();
 
   while (turnsUsed < maxTurns) {
     if (llmCalls >= MAX_LLM_CALLS_PER_TURN) {
@@ -1389,6 +1402,21 @@ export async function runTwoStageAgentLoop(options: {
           options: [],
           allow_custom: true,
         };
+        if (options.nonInteractive) {
+          history.push({ step: history.length + 1, decision: missingAsk });
+          return {
+            status: 'needs_input',
+            domains: route.domains,
+            needsInput: missingAsk,
+            reason: missingAsk.question,
+            turnsUsed,
+            toolCallsMade,
+            usage,
+            activeModel,
+            failoverFrom,
+            history,
+          };
+        }
         const answer = await options.askUser(missingAsk);
         if (answer === null) {
           return {
@@ -1459,6 +1487,24 @@ export async function runTwoStageAgentLoop(options: {
         }
       }
 
+      const canonicalArgs = JSON.stringify(
+        Object.keys(decision.args || {})
+          .sort()
+          .reduce<Record<string, unknown>>((acc, key) => {
+            acc[key] = decision.args[key];
+            return acc;
+          }, {})
+      );
+      const readCallKey = `${decision.tool}:${canonicalArgs}`;
+      const priorSummary = seenReadToolCalls.get(readCallKey);
+      if (priorSummary !== undefined) {
+        messages.push({
+          role: 'user',
+          content: `TOOL_RESULT (${decision.tool}, ALREADY_RAN): You already executed this exact call in this turn. Previous result: ${priorSummary}. Do NOT call it again — respond now with direct_reply, confirm_plan, ask_user, or abort.`,
+        });
+        continue;
+      }
+
       consecutiveReadTools++;
       toolCallsMade++;
       options.onThought?.(decision.thought_summary, decision.tool);
@@ -1486,10 +1532,12 @@ export async function runTwoStageAgentLoop(options: {
       if (toolOutput && typeof toolOutput === 'object' && !(toolOutput as { error?: boolean }).error) {
         options.sessionMemory?.updateFactsFromToolResult(decision.tool, decision.args, toolOutput);
       }
+      const serializedToolResult = serializeToolResultForLlm(toolOutput);
+      seenReadToolCalls.set(readCallKey, serializedToolResult.slice(0, 600));
       history.push({ step: history.length + 1, decision, toolResult: toolOutput });
       messages.push({
         role: 'user',
-        content: `TOOL_RESULT (${decision.tool}): ${serializeToolResultForLlm(toolOutput)}`,
+        content: `TOOL_RESULT (${decision.tool}): ${serializedToolResult}`,
       });
       continue;
     }
@@ -1532,6 +1580,21 @@ export async function runTwoStageAgentLoop(options: {
         const picker = buildDomainActionPicker(route.domains);
         if (picker && !deflectionFallbackUsed) {
           deflectionFallbackUsed = true;
+          if (options.nonInteractive) {
+            history.push({ step: history.length + 1, decision: picker });
+            return {
+              status: 'needs_input',
+              domains: route.domains,
+              needsInput: picker,
+              reason: picker.question,
+              turnsUsed,
+              toolCallsMade,
+              usage,
+              activeModel,
+              failoverFrom,
+              history,
+            };
+          }
           const answer = await options.askUser(picker);
           if (answer === null) {
             history.push({ step: history.length + 1, decision: picker });
@@ -1596,6 +1659,21 @@ export async function runTwoStageAgentLoop(options: {
     }
 
     if (decision.type === 'ask_user') {
+      if (options.nonInteractive) {
+        history.push({ step: history.length + 1, decision });
+        return {
+          status: 'needs_input',
+          domains: route.domains,
+          needsInput: decision,
+          reason: decision.question,
+          turnsUsed,
+          toolCallsMade,
+          usage,
+          activeModel,
+          failoverFrom,
+          history,
+        };
+      }
       const answer = await options.askUser(decision);
       if (answer === null) {
         history.push({ step: history.length + 1, decision });

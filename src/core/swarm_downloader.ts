@@ -70,6 +70,7 @@ export interface SwarmDownloadResult {
   resumedBlocks: number;
   floodReassignments: number;
   accountBlockCounts: Record<string, number>;
+  activeAccountsUsed: string[];
   elapsedMs: number;
 }
 
@@ -384,6 +385,7 @@ export async function downloadFileSwarm(options: SwarmDownloadOptions): Promise<
       resumedBlocks: 0,
       floodReassignments: 0,
       accountBlockCounts: Object.fromEntries(sources.map((s) => [s.id, 0])),
+      activeAccountsUsed: [],
       elapsedMs: Date.now() - startedAt,
     };
   }
@@ -704,6 +706,9 @@ export async function downloadFileSwarm(options: SwarmDownloadOptions): Promise<
       accountBlockCounts: Object.fromEntries(
         accountStates.map((st) => [st.source.id, st.completedCount])
       ),
+      activeAccountsUsed: accountStates
+        .filter((st) => st.completedCount > 0)
+        .map((st) => st.source.label),
       elapsedMs: Date.now() - startedAt,
     };
   } finally {

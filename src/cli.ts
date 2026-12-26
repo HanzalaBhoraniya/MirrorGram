@@ -562,6 +562,26 @@ export function createCliProgram(argv: string[] = process.argv): Command {
       await handleSelfUpdateCommand(cmd, version, opts);
     });
 
+  if (argv.includes('--json')) {
+    const applyJsonErrorHandling = (cmd: Command): void => {
+      cmd.configureOutput({
+        writeErr: () => {},
+        outputError: () => {},
+      });
+      cmd.exitOverride((err) => {
+        if (err.exitCode === 0) {
+          return;
+        }
+        const rawMsg = String(err.message || 'Invalid command usage.').replace(/^error:\s*/i, '').trim();
+        throw new CliExitError(rawMsg, 2);
+      });
+      for (const sub of cmd.commands) {
+        applyJsonErrorHandling(sub);
+      }
+    };
+    applyJsonErrorHandling(program);
+  }
+
   return program;
 }
 
