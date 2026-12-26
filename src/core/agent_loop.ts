@@ -1,4 +1,5 @@
 import { redactText } from '../../server/paths.ts';
+import { loadRebrandRules } from '../../server/rebrand.ts';
 import {
   getActionByName,
   getScopedActionsForDomains,
@@ -38,6 +39,7 @@ import {
   type ResolvedAiConfig,
 } from './ai_client.ts';
 import type { AgentChatUiAdapter } from './chat_ui.ts';
+import { db } from './db.ts';
 import { shouldConfirmPlan, type ExecutionMode } from './execution_mode.ts';
 import {
   MissingPrerequisiteError,
@@ -48,7 +50,7 @@ import {
   matchLocalActionIntent,
 } from './prerequisites.ts';
 
-export const MAX_LLM_CALLS_PER_TURN = 4;
+export const MAX_LLM_CALLS_PER_TURN = 12;
 
 export const ALLOWED_READ_ONLY_TOOLS = [
   'list_channels',
@@ -438,10 +440,86 @@ function serializeToolResultForLlm(result: unknown): string {
   const compacted = compactToolResultForLlm(result);
   const raw = JSON.stringify(compacted);
   const redacted = redactText(raw || 'null');
-  if (redacted.length > 4000) {
-    return `${redacted.slice(0, 3950)}...[truncated]`;
+  if (redacted.length > 6000) {
+    return `${redacted.slice(0, 5950)}...[truncated]`;
   }
   return redacted;
+}
+
+export function buildConnectedContextSummary(): string {
+  const sections: string[] = [];
+  try {
+    const accounts = db.listAccountsDTO().slice(0, 12);
+    if (accounts.length > 0) {
+      const accLines = accounts.map((a) => {
+        const label = a.first_name?.trim() || 'Account';
+        const handle = a.username ? ` @${a.username.replace(/^@/, '')}` : '';
+        const status = a.has_session ? (a.account_status || 'active') : 'no-session';
+        return `${label}${handle} (${a.masked_phone}, ${status})`;
+      });
+      sections.push(`Accounts (${accounts.length}): ${accLines.join('; ')}`);
+    } else {
+      sections.push('Accounts (0): none connected');
+    }
+  } catch {
+    // DB not initialized in unit test or read-only context
+  }
+
+  try {
+    const channels = db.listChannelsDTO().slice(0, 20);
+    if (channels.length > 0) {
+      const chLines = channels.map((ch) => {
+        const role = ch.channel_type ? `, ${ch.channel_type}` : '';
+        return `${ch.title || ch.channel_id} (${ch.channel_id}${role})`;
+      });
+      sections.push(`Saved Channels (${channels.length}): ${chLines.join('; ')}`);
+    } else {
+      sections.push('Saved Channels (0): none saved');
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const rules = loadRebrandRules();
+    sections.push(`Rebrand: ${rules.enabled ? 'enabled' : 'disabled'}`);
+  } catch {
+    // ignore
+  }
+
+  try {
+    const stats = db.getAiArchiveStats();
+    sections.push(
+      `AI Index: ${stats.indexed_messages} messages across ${stats.chats} chat(s), ${stats.transcripts} transcript(s), FTS5=${stats.fts5_enabled ? 'on' : 'off'}`
+    );
+  } catch {
+    // ignore
+  }
+
+  return sections.join('\n');
+}
+
+function applyPinnedAccountToArgs(
+  toolName: string,
+  args: Record<string, unknown>,
+  pinnedAccount?: string
+): { args: Record<string, unknown>; changed: boolean } {
+  const cleanPin = pinnedAccount?.trim();
+  if (!cleanPin) return { args, changed: false };
+  const def = getActionByName(toolName);
+  if (!def) return { args, changed: false };
+  const props = (def.paramsSchema as { properties?: Record<string, unknown> } | undefined)?.properties;
+  if (!props || !Object.prototype.hasOwnProperty.call(props, 'account')) {
+    return { args, changed: false };
+  }
+  const existing = args.account;
+  if (typeof existing === 'string' && existing.trim().length > 0) {
+    return { args, changed: false };
+  }
+  if (existing !== undefined && existing !== null && typeof existing !== 'string') {
+    return { args, changed: false };
+  }
+  return { args: { ...args, account: cleanPin }, changed: true };
 }
 
 export async function runAgentLoop(options: {
@@ -786,6 +864,7 @@ export interface TwoStageLoopResult {
     | 'local_tool'
     | 'missing_prerequisite'
     | 'needs_input'
+    | 'needs_confirmation'
     | 'aborted'
     | 'cancelled'
     | 'max_turns'
@@ -908,6 +987,8 @@ export async function runTwoStageAgentLoop(options: {
   }) => MissingPrerequisiteError | null;
   ui?: AgentChatUiAdapter;
   nonInteractive?: boolean;
+  connectedContext?: string;
+  pinnedAccount?: string;
 }): Promise<TwoStageLoopResult> {
   const prereqCheck = options.checkPrerequisites ?? checkPrerequisitesForDomainOrAction;
   const rawRequest = String(options.userRequest || '').trim();
@@ -963,7 +1044,7 @@ export async function runTwoStageAgentLoop(options: {
   const maxTurns = Math.max(1, Math.min(20, options.maxTurns ?? DEFAULT_MAX_AGENT_TURNS_V2));
   const maxReadTools = Math.max(
     1,
-    Math.min(6, options.maxReadToolsPerTurn ?? DEFAULT_MAX_READ_TOOLS_PER_TURN)
+    Math.min(12, options.maxReadToolsPerTurn ?? DEFAULT_MAX_READ_TOOLS_PER_TURN)
   );
 
   const usage: AgentLoopUsageTotals = {
@@ -1237,7 +1318,7 @@ export async function runTwoStageAgentLoop(options: {
         taskType: 'stage2',
         jsonMode: true,
         temperature: 0.1,
-        maxTokens: 512,
+        maxTokens: 2048,
         onFailover: handleFailover,
       }));
 
@@ -1246,12 +1327,19 @@ export async function runTwoStageAgentLoop(options: {
     ? options.sessionMemory.buildUserPromptWithContext(safeStage2Request)
     : safeStage2Request;
 
+  const connectedContext =
+    options.connectedContext !== undefined
+      ? options.connectedContext
+      : buildConnectedContextSummary();
+
   const messages: AiChatMessage[] = [
     {
       role: 'system',
       content: buildStage2SystemPrompt(route.domains, {
         runtime: runtimeMeta,
         includeInventory: isExploratoryOrMetaQuestion(effectiveRequest),
+        connectedContext,
+        pinnedAccount: options.pinnedAccount,
       }),
     },
     { role: 'user', content: stage2InitialUser },
@@ -1487,11 +1575,17 @@ export async function runTwoStageAgentLoop(options: {
         }
       }
 
+      const pinnedRead = applyPinnedAccountToArgs(
+        decision.tool,
+        decision.args,
+        options.pinnedAccount
+      );
+      const effectiveArgs = pinnedRead.args;
       const canonicalArgs = JSON.stringify(
-        Object.keys(decision.args || {})
+        Object.keys(effectiveArgs || {})
           .sort()
           .reduce<Record<string, unknown>>((acc, key) => {
-            acc[key] = decision.args[key];
+            acc[key] = effectiveArgs[key];
             return acc;
           }, {})
       );
@@ -1508,11 +1602,11 @@ export async function runTwoStageAgentLoop(options: {
       consecutiveReadTools++;
       toolCallsMade++;
       options.onThought?.(decision.thought_summary, decision.tool);
-      options.ui?.onToolStart?.(decision.tool, decision.args);
+      options.ui?.onToolStart?.(decision.tool, effectiveArgs);
 
       let toolOutput: unknown;
       try {
-        toolOutput = await options.runReadTool(decision.tool, decision.args);
+        toolOutput = await options.runReadTool(decision.tool, effectiveArgs);
       } catch (err) {
         const prereqErr = isMissingPrerequisiteError(err, `run ${decision.tool}`);
         if (prereqErr) {
@@ -1530,11 +1624,11 @@ export async function runTwoStageAgentLoop(options: {
       options.ui?.onToolEnd?.(decision.tool, toolOutput);
 
       if (toolOutput && typeof toolOutput === 'object' && !(toolOutput as { error?: boolean }).error) {
-        options.sessionMemory?.updateFactsFromToolResult(decision.tool, decision.args, toolOutput);
+        options.sessionMemory?.updateFactsFromToolResult(decision.tool, effectiveArgs, toolOutput);
       }
       const serializedToolResult = serializeToolResultForLlm(toolOutput);
       seenReadToolCalls.set(readCallKey, serializedToolResult.slice(0, 600));
-      history.push({ step: history.length + 1, decision, toolResult: toolOutput });
+      history.push({ step: history.length + 1, decision: { ...decision, args: effectiveArgs }, toolResult: toolOutput });
       messages.push({
         role: 'user',
         content: `TOOL_RESULT (${decision.tool}): ${serializedToolResult}`,
@@ -1696,17 +1790,113 @@ export async function runTwoStageAgentLoop(options: {
     }
 
     if (decision.type === 'confirm_plan') {
-      options.sessionMemory?.updateFactsFromPlan(decision);
+      const normalizedSteps = decision.steps.map((step) => {
+        const pinned = applyPinnedAccountToArgs(step.tool, step.params, options.pinnedAccount);
+        if (!pinned.changed) return step;
+        const actionDef = getActionByName(step.tool);
+        const eqCmd = actionDef ? actionDef.buildCommand(pinned.args) : step.equivalent_command;
+        return {
+          ...step,
+          params: pinned.args,
+          equivalent_command: eqCmd,
+        };
+      });
+      const planDecision: Stage2ConfirmPlanDecision = {
+        ...decision,
+        steps: normalizedSteps,
+      };
+
+      options.sessionMemory?.updateFactsFromPlan(planDecision);
       if (options.dryRun) {
         options.sessionMemory?.recordTurn(
           options.userRequest,
-          `Prepared dry-run plan: ${decision.summary}`
+          `Prepared dry-run plan: ${planDecision.summary}`
         );
-        history.push({ step: history.length + 1, decision, confirmed: false });
+        history.push({ step: history.length + 1, decision: planDecision, confirmed: false });
         return {
           status: 'dry_run_plan',
           domains: route.domains,
-          plan: decision,
+          plan: planDecision,
+          turnsUsed,
+          toolCallsMade,
+          usage,
+          activeModel,
+          failoverFrom,
+          history,
+        };
+      }
+
+      // If Stage 2 placed ONLY read-only tools inside confirm_plan (e.g. a multi-part status report),
+      // auto-execute them inside the loop, feed TOOL_RESULTs back, and let Stage 2 synthesize a direct_reply.
+      const allReadOnlySteps =
+        planDecision.steps.length > 0 &&
+        planDecision.steps.every((s) => s.riskTier === 'read');
+      if (allReadOnlySteps) {
+        const synthesizedSummaries: string[] = [];
+        for (const step of planDecision.steps) {
+          if (!options.dryRun || options.checkPrerequisites) {
+            const stepPrereq = prereqCheck({
+              domains: route.domains,
+              tool: step.tool,
+              userRequest: options.userRequest,
+            });
+            if (stepPrereq) {
+              return buildMissingPrereqResult(
+                stepPrereq,
+                route.domains,
+                turnsUsed,
+                toolCallsMade,
+                history
+              );
+            }
+          }
+          toolCallsMade++;
+          options.onThought?.(`Running ${step.tool}`, step.tool);
+          options.ui?.onToolStart?.(step.tool, step.params);
+          let toolOutput: unknown;
+          try {
+            toolOutput = await options.runReadTool(step.tool, step.params);
+          } catch (err) {
+            const prereqErr = isMissingPrerequisiteError(err, `run ${step.tool}`);
+            if (prereqErr) {
+              return buildMissingPrereqResult(
+                prereqErr,
+                route.domains,
+                turnsUsed,
+                toolCallsMade,
+                history
+              );
+            }
+            const sanitized = sanitizeErrorForLlm(err);
+            toolOutput = { error: true, code: sanitized.code, message: sanitized.message };
+          }
+          options.ui?.onToolEnd?.(step.tool, toolOutput);
+          if (toolOutput && typeof toolOutput === 'object' && !(toolOutput as { error?: boolean }).error) {
+            options.sessionMemory?.updateFactsFromToolResult(step.tool, step.params, toolOutput);
+          }
+          const serializedToolResult = serializeToolResultForLlm(toolOutput);
+          synthesizedSummaries.push(`- ${step.tool}: ${serializedToolResult.slice(0, 600)}`);
+          history.push({ step: history.length + 1, decision: planDecision, toolResult: toolOutput });
+          messages.push({
+            role: 'user',
+            content: `TOOL_RESULT (${step.tool}): ${serializedToolResult}`,
+          });
+        }
+        turnsUsed = Math.max(0, turnsUsed - 1);
+        messages.push({
+          role: 'user',
+          content:
+            'Those read-only tools have finished. Synthesize their TOOL_RESULTs into one clear direct_reply (do NOT emit confirm_plan for read-only checks again).',
+        });
+        if (llmCalls < MAX_LLM_CALLS_PER_TURN) {
+          continue;
+        }
+        const fallbackReply = `${planDecision.summary}\n${synthesizedSummaries.join('\n')}`;
+        options.sessionMemory?.recordTurn(options.userRequest, fallbackReply);
+        return {
+          status: 'direct_reply',
+          domains: route.domains,
+          directReply: redactText(fallbackReply).slice(0, 4000),
           turnsUsed,
           toolCallsMade,
           usage,
@@ -1717,16 +1907,16 @@ export async function runTwoStageAgentLoop(options: {
       }
 
       const mode: ExecutionMode = options.executionMode ?? 'ask';
-      if (!shouldConfirmPlan(decision, mode)) {
-        history.push({ step: history.length + 1, decision, confirmed: true });
+      if (!shouldConfirmPlan(planDecision, mode)) {
+        history.push({ step: history.length + 1, decision: planDecision, confirmed: true });
         options.sessionMemory?.recordTurn(
           options.userRequest,
-          `Executed plan (${mode}): ${decision.summary}`
+          `Executed plan (${mode}): ${planDecision.summary}`
         );
         return {
           status: 'confirmed',
           domains: route.domains,
-          plan: decision,
+          plan: planDecision,
           turnsUsed,
           toolCallsMade,
           usage,
@@ -1736,17 +1926,33 @@ export async function runTwoStageAgentLoop(options: {
         };
       }
 
-      const confirmResult = await options.confirmPlan(decision);
+      if (options.nonInteractive) {
+        history.push({ step: history.length + 1, decision: planDecision, confirmed: false });
+        return {
+          status: 'needs_confirmation',
+          domains: route.domains,
+          plan: planDecision,
+          reason: planDecision.summary,
+          turnsUsed,
+          toolCallsMade,
+          usage,
+          activeModel,
+          failoverFrom,
+          history,
+        };
+      }
+
+      const confirmResult = await options.confirmPlan(planDecision);
       if (confirmResult === 'dry_run') {
         options.sessionMemory?.recordTurn(
           options.userRequest,
-          `Prepared dry-run plan: ${decision.summary}`
+          `Prepared dry-run plan: ${planDecision.summary}`
         );
-        history.push({ step: history.length + 1, decision, confirmed: false });
+        history.push({ step: history.length + 1, decision: planDecision, confirmed: false });
         return {
           status: 'dry_run_plan',
           domains: route.domains,
-          plan: decision,
+          plan: planDecision,
           turnsUsed,
           toolCallsMade,
           usage,
@@ -1756,16 +1962,16 @@ export async function runTwoStageAgentLoop(options: {
         };
       }
       const confirmed = confirmResult === true || confirmResult === 'run';
-      history.push({ step: history.length + 1, decision, confirmed });
+      history.push({ step: history.length + 1, decision: planDecision, confirmed });
       if (!confirmed) {
         options.sessionMemory?.recordTurn(
           options.userRequest,
-          `Declined plan: ${decision.summary}`
+          `Declined plan: ${planDecision.summary}`
         );
         return {
           status: 'cancelled',
           domains: route.domains,
-          plan: decision,
+          plan: planDecision,
           reason: 'Plan declined by user.',
           turnsUsed,
           toolCallsMade,
@@ -1777,12 +1983,12 @@ export async function runTwoStageAgentLoop(options: {
       }
       options.sessionMemory?.recordTurn(
         options.userRequest,
-        `Confirmed plan: ${decision.summary}`
+        `Confirmed plan: ${planDecision.summary}`
       );
       return {
         status: 'confirmed',
         domains: route.domains,
-        plan: decision,
+        plan: planDecision,
         turnsUsed,
         toolCallsMade,
         usage,

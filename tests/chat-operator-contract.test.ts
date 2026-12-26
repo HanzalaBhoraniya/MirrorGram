@@ -309,7 +309,7 @@ describe('chat operator contract', () => {
   });
 
   it('enforces MAX_LLM_CALLS_PER_TURN and surfaces failover activeModel', async () => {
-    assert.equal(MAX_LLM_CALLS_PER_TURN, 4);
+    assert.equal(MAX_LLM_CALLS_PER_TURN, 12);
     let stage2Calls = 0;
 
     const res = await runTwoStageAgentLoop({

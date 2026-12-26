@@ -170,23 +170,23 @@ export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
   { domain: 'channel', summary: 'List saved channels and connected Telegram accounts (account.list), import (dialogs or manual ID/@username/link), create backup/list channels, permissions, repair ONE saved channel (does NOT update MirrorGram CLI)', status: 'core' },
   { domain: 'chat', summary: 'Resolve DM/group/channel/"me", members, unread flag, archive/folders, join, leave', status: 'core' },
   { domain: 'msg', summary: 'Search, read, send, forward/copy, edit, pin, react, delete messages', status: 'core' },
-  { domain: 'backup', summary: 'Forward/relay backups, Forum Topics, protected relay, catch-up sync (NOT CLI update)', status: 'core' },
+  { domain: 'backup', summary: 'Forward/relay backups (--relay-only for noforwards), Forum Topics, catch-up sync (backup.sync), audit cursors/uncertain transfers (backup.audit)', status: 'core' },
   { domain: 'download', summary: 'Search videos, preflight range/disk, download ranges or filtered media', status: 'core' },
   { domain: 'catalog', summary: 'Build A4 Photo Book / Visual Catalog PDFs and image list channels', status: 'core' },
   { domain: 'rebrand', summary: 'Enable/disable rebrand engine, configure caption swaps/footer/cover mode, and preview HTML caption rules', status: 'core' },
   { domain: 'export', summary: 'Export channel history to JSON, NDJSON, Markdown, or HTML', status: 'core' },
   { domain: 'watch', summary: 'Start real-time live mirroring daemon', status: 'core' },
-  { domain: 'audit', summary: 'Verify SQLite integrity and inspect redacted logs (NOT CLI update)', status: 'core' },
+  { domain: 'audit', summary: 'Verify SQLite integrity (audit.db_verify), inspect redacted logs (audit.logs), and run full system diagnostics (audit.doctor)', status: 'core' },
   { domain: 'update', summary: 'Check GitHub Releases and apply MirrorGram CLI self-update', status: 'core' },
   { domain: 'inbox', summary: 'Read/list unread DMs/chats (inbox.unread), bulk mark-read (inbox.mark_read), mute/unmute', status: 'core' },
   { domain: 'launch', summary: 'Preflight-check group rules, slowmode, permissions, mod bots', status: 'core' },
-  { domain: 'ai', summary: 'Check Gemini status and archive stats (digest/transcribe/index/ask exist as CLI subcommands)', status: 'core' },
+  { domain: 'ai', summary: 'Gemini status (ai.status), index channel archive (ai.index), Q&A over indexed messages (ai.ask), unread/channel digest (ai.digest), and audio transcription (ai.transcribe)', status: 'core' },
   { domain: 'clean', summary: 'Bulk delete own messages, service notices, or dead-account DMs (dry-run preview mandatory)', status: 'core' },
   { domain: 'broadcast', summary: 'Paced DM campaigns to contact groups (dry-run preview mandatory)', status: 'core' },
   { domain: 'away', summary: 'Cooldown-protected DM auto-responder', status: 'core' },
-  { domain: 'schedule', summary: 'List, add, or remove scheduled messages', status: 'core' },
-  { domain: 'note', summary: 'Save a quick note or file to Saved Messages (me)', status: 'core' },
-  { domain: 'group', summary: 'List saved contact groups for broadcast campaigns', status: 'core' },
+  { domain: 'schedule', summary: 'List (schedule.list), add (schedule.add), or remove/cancel (schedule.remove) scheduled messages', status: 'core' },
+  { domain: 'note', summary: 'Save a quick note or file to Saved Messages (me), optionally specifying account', status: 'core' },
+  { domain: 'group', summary: 'Create, list, show, add members to, or remove members from saved contact groups for broadcasts', status: 'core' },
 ];
 
 const SHELL_META_RE = /[;&|`$<>]|\$\(|[\r\n\0]/;
@@ -210,7 +210,10 @@ export function quoteCliArg(value: string): string {
   if (/^[A-Za-z0-9_./:@=+-]+$/.test(clean)) {
     return clean;
   }
-  return `"${clean.replace(/(["\\`$])/g, '\\$1')}"`;
+  // Keep Windows path backslashes (e.g. C:\Users\...) intact in display strings;
+  // only escape embedded quotes/expansion characters and a trailing backslash before ".
+  const escaped = clean.replace(/(["`$])/g, '\\$1').replace(/\\$/, '\\\\');
+  return `"${escaped}"`;
 }
 
 const ANGLE_PLACEHOLDER_RE = /^<[^<>]+>$/;
@@ -720,17 +723,31 @@ function wrapActionBuildCommand(def: AgentActionDef): AgentActionDef['buildComma
     if (!hasValidRequiredParams(def, safeParams)) {
       return `${helpBase} --help`;
     }
-    const built = rawBuilder(safeParams).trim();
+    let built = rawBuilder(safeParams).trim();
     if (!built || EMPTY_QUOTED_ARG_RE.test(built) || TRAILING_VALUE_FLAG_RE.test(built)) {
       return `${helpBase} --help`;
+    }
+    if (
+      typeof safeParams.account === 'string' &&
+      safeParams.account.trim() &&
+      !/(?:^|\s)--account(?:\s|=|$)/.test(built)
+    ) {
+      built = `${built} --account ${quoteCliArg(safeParams.account.trim())}`;
     }
     return built;
   };
 }
 
-function appendGlobalArgv(argv: string[], ctx: ActionRunContext, forceDryRun?: boolean): string[] {
+function appendGlobalArgv(
+  argv: string[],
+  ctx: ActionRunContext,
+  forceDryRun?: boolean,
+  forceJson?: boolean
+): string[] {
   if (forceDryRun ?? ctx.dryRun) argv.push('--dry-run');
-  if (ctx.globalOpts.json) argv.push('--json');
+  if (forceJson ?? ctx.globalOpts.json) {
+    if (!argv.includes('--json')) argv.push('--json');
+  }
   if (ctx.globalOpts.yes && !forceDryRun) argv.push('--yes');
   if (!ctx.globalOpts.color) argv.push('--no-color');
   if (ctx.globalOpts.configPath) argv.push('--config', ctx.globalOpts.configPath);
@@ -741,52 +758,51 @@ function appendGlobalArgv(argv: string[], ctx: ActionRunContext, forceDryRun?: b
 async function runCliSubcommandInProcess(
   subArgv: string[],
   ctx: ActionRunContext,
-  options: { forceDryRun?: boolean } = {}
+  options: { forceDryRun?: boolean; captureJson?: boolean } = {}
 ): Promise<Record<string, unknown>> {
-  const fullArgv = appendGlobalArgv([...subArgv], ctx, options.forceDryRun);
+  const captureJson = options.captureJson !== false;
+  const fullArgv = appendGlobalArgv([...subArgv], ctx, options.forceDryRun, captureJson);
   const { createCliProgram } = await import('../cli.ts');
   const program = createCliProgram(['node', 'mirrorgram', ...fullArgv]);
-  const captureStdout = Boolean(ctx.globalOpts.json);
   const origWrite = process.stdout.write.bind(process.stdout);
   const capturedChunks: string[] = [];
 
-  if (captureStdout) {
-    process.stdout.write = ((chunk: unknown, ...rest: unknown[]) => {
-      const str =
-        typeof chunk === 'string'
-          ? chunk
-          : Buffer.isBuffer(chunk) || chunk instanceof Uint8Array
-            ? Buffer.from(chunk).toString('utf8')
-            : String(chunk ?? '');
-      capturedChunks.push(str);
-      const cb = rest.find((arg) => typeof arg === 'function') as
-        | ((err?: Error | null) => void)
-        | undefined;
-      if (cb) cb(null);
-      return true;
-    }) as typeof process.stdout.write;
-  }
+  // Always buffer stdout during in-process agent tool execution so raw tool output
+  // never leaks ahead of the agent envelope and is always returned back to the model.
+  process.stdout.write = ((chunk: unknown, ...rest: unknown[]) => {
+    const str =
+      typeof chunk === 'string'
+        ? chunk
+        : Buffer.isBuffer(chunk) || chunk instanceof Uint8Array
+          ? Buffer.from(chunk).toString('utf8')
+          : String(chunk ?? '');
+    capturedChunks.push(str);
+    const cb = rest.find((arg) => typeof arg === 'function') as
+      | ((err?: Error | null) => void)
+      | undefined;
+    if (cb) cb(null);
+    return true;
+  }) as typeof process.stdout.write;
 
   try {
     await program.parseAsync(['node', 'mirrorgram', ...fullArgv]);
   } finally {
-    if (captureStdout) {
-      process.stdout.write = origWrite;
-    }
+    process.stdout.write = origWrite;
   }
 
   const command = `mirrorgram ${fullArgv.map(quoteCliArg).join(' ')}`;
-  if (captureStdout && capturedChunks.length > 0) {
+  if (capturedChunks.length > 0) {
     const raw = capturedChunks.join('').trim();
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as unknown;
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const rec = parsed as Record<string, unknown>;
           return {
-            ok: true,
+            ok: typeof rec.ok === 'boolean' ? rec.ok : true,
             command,
             argv: fullArgv,
-            ...(parsed as Record<string, unknown>),
+            ...rec,
           };
         }
         return {
@@ -800,7 +816,7 @@ async function runCliSubcommandInProcess(
           ok: true,
           command,
           argv: fullArgv,
-          stdout: raw.slice(0, 4000),
+          stdout: raw.slice(0, 6000),
         };
       }
     }
@@ -1315,6 +1331,29 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     },
   },
   {
+    name: 'audit.doctor',
+    domain: 'audit',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Run full MirrorGram system diagnostics (Node/Bun runtime, SQLite, vault, accounts, AI config, optional GitHub Releases check).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        online: { type: 'boolean', description: 'Also check GitHub Releases reachability', default: false },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      online: { type: 'boolean' },
+    }),
+    buildCommand: (p) => formatFlagPairs('mirrorgram doctor', [boolFlag('--online', p.online)]),
+    run: async (params, ctx) => {
+      const argv = ['doctor'];
+      if (params.online === true) argv.push('--online');
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
     name: 'rebrand.preview',
     domain: 'rebrand',
     riskTier: 'read',
@@ -1566,6 +1605,29 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     },
   },
   {
+    name: 'backup.audit',
+    domain: 'backup',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Audit backup cursors, completed/uncertain transfers, and channel pairs in SQLite (read-only unless retry/skip flags are explicitly requested).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        dest: { type: 'string', description: 'Optional destination channel filter' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      dest: { type: 'string', maxLen: 200 },
+    }),
+    buildCommand: (p) => formatFlagPairs('mirrorgram backup audit', [optFlag('-d', p.dest)]),
+    run: async (params, ctx) => {
+      const argv = ['backup', 'audit'];
+      pushFlag(argv, '-d', params.dest);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
     name: 'catalog.pdf',
     domain: 'catalog',
     riskTier: 'confirm',
@@ -1792,6 +1854,331 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     validate: buildValidator({}),
     buildCommand: () => 'mirrorgram group list',
     run: async (_params, ctx) => runCliSubcommandInProcess(['group', 'list'], ctx),
+  },
+  {
+    name: 'group.show',
+    domain: 'group',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Show members and details of a saved contact group from SQLite. Read-only.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Contact group name' },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      name: { type: 'string', required: true, maxLen: 120 },
+    }),
+    buildCommand: (p) => formatFlagPairs('mirrorgram group show', [p.name ? quoteCliArg(String(p.name)) : null]),
+    run: async (params, ctx) => runCliSubcommandInProcess(['group', 'show', String(params.name)], ctx),
+  },
+  {
+    name: 'group.create',
+    domain: 'group',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Create a new saved contact group in SQLite for broadcast campaigns.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'New group name' },
+        description: { type: 'string', description: 'Optional group description' },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      name: { type: 'string', required: true, maxLen: 120 },
+      description: { type: 'string', maxLen: 300 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram group create', [
+        p.name ? quoteCliArg(String(p.name)) : null,
+        optFlag('-d', p.description),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['group', 'create', String(params.name)];
+      pushFlag(argv, '-d', params.description);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'group.add',
+    domain: 'group',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Add contacts (@usernames, phone numbers, numeric IDs, or recent DM dialogs) to a contact group.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Existing contact group name' },
+        users: { type: 'string', description: 'Comma-separated @usernames, phone numbers, or user IDs' },
+        from_dialogs: { type: 'boolean', description: 'Pick contacts from recent private Telegram DMs' },
+        mutual: { type: 'boolean', description: 'Restrict dialog contacts to mutual contacts only' },
+        account: { type: 'string', description: 'Optional account selector to resolve contacts from' },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      name: { type: 'string', required: true, maxLen: 120 },
+      users: { type: 'string', maxLen: 1000 },
+      from_dialogs: { type: 'boolean' },
+      mutual: { type: 'boolean' },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram group add', [
+        p.name ? quoteCliArg(String(p.name)) : null,
+        optFlag('--users', p.users),
+        boolFlag('--from-dialogs', p.from_dialogs),
+        boolFlag('--mutual', p.mutual),
+        optFlag('--account', p.account),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['group', 'add', String(params.name)];
+      pushFlag(argv, '--users', params.users);
+      if (params.from_dialogs === true) argv.push('--from-dialogs');
+      if (params.mutual === true) argv.push('--mutual');
+      pushFlag(argv, '--account', params.account);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'group.remove',
+    domain: 'group',
+    riskTier: 'destructive',
+    status: 'core',
+    summary: 'Remove specific members from a saved contact group (dry-run preview recommended).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Contact group name' },
+        users: { type: 'string', description: 'Comma-separated @usernames, phone numbers, or user IDs to remove' },
+      },
+      required: ['name', 'users'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      name: { type: 'string', required: true, maxLen: 120 },
+      users: { type: 'string', required: true, maxLen: 1000 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram group remove', [
+        p.name ? quoteCliArg(String(p.name)) : null,
+        optFlag('--users', p.users),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['group', 'remove', String(params.name)];
+      pushFlag(argv, '--users', params.users);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'schedule.remove',
+    domain: 'schedule',
+    riskTier: 'destructive',
+    status: 'core',
+    summary: 'Cancel/delete pending server-side scheduled message IDs for a target chat or Saved Messages ("me").',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'Target chat (@username, title, ID, or "me")', default: 'me' },
+        id: { type: 'string', description: 'Comma-separated scheduled message IDs to cancel' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      target: { type: 'string', maxLen: 200 },
+      id: { type: 'string', required: true, maxLen: 200 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram schedule remove', [
+        optFlag('-t', p.target || 'me'),
+        optFlag('--id', p.id),
+        optFlag('--account', p.account),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['schedule', 'remove', '-t', String(params.target || 'me')];
+      pushFlag(argv, '--id', params.id);
+      pushFlag(argv, '--account', params.account);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'ai.index',
+    domain: 'ai',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Fetch and index messages from a channel or chat into the local SQLite FTS archive for `ai.ask`.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Source channel/chat (ID, @username, t.me link, or title)' },
+        range: { type: 'string', description: 'Optional message ID range (e.g. 1-500)' },
+        limit: { type: 'number', description: 'Max messages to index (default 500)', minimum: 1, maximum: 5000 },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['source'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      source: { type: 'string', required: true, maxLen: 200 },
+      range: { type: 'string', maxLen: 40 },
+      limit: { type: 'int', min: 1, max: 5000 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram ai index', [
+        optFlag('-s', p.source),
+        optFlag('--range', p.range),
+        optFlag('--limit', p.limit),
+        optFlag('--account', p.account),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['ai', 'index'];
+      pushFlag(argv, '-s', params.source);
+      pushFlag(argv, '--range', params.range);
+      pushFlag(argv, '--limit', params.limit);
+      pushFlag(argv, '--account', params.account);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'ai.ask',
+    domain: 'ai',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Ask a grounded question over locally indexed Telegram messages stored in SQLite FTS. Read-only.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'Question to answer from indexed messages' },
+        source: { type: 'string', description: 'Optional source channel/chat filter' },
+        top_k: { type: 'number', description: 'Max retrieved excerpts (default 12)', minimum: 1, maximum: 50 },
+      },
+      required: ['question'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      question: { type: 'string', required: true, allowShellMeta: true, maxLen: 600 },
+      source: { type: 'string', maxLen: 200 },
+      top_k: { type: 'int', min: 1, max: 50 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram ai ask', [
+        p.question ? quoteCliArg(String(p.question)) : null,
+        optFlag('-s', p.source),
+        optFlag('--top-k', p.top_k),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['ai', 'ask', String(params.question)];
+      pushFlag(argv, '-s', params.source);
+      pushFlag(argv, '--top-k', params.top_k);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'ai.digest',
+    domain: 'ai',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Generate a concise AI digest of unread dialogs or a specific channel/chat (read-only; does not send to Saved Messages).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Optional specific channel/chat to digest' },
+        type: { type: 'string', description: 'Unread dialog filter when source omitted', enum: ['all', 'dm', 'group', 'channel', 'bot'] },
+        since: { type: 'string', description: 'Lookback window (e.g. 24h, 7d, 30m, YYYY-MM-DD)' },
+        limit: { type: 'number', description: 'Max messages to include (default 150)', minimum: 1, maximum: 500 },
+        lang: { type: 'string', description: 'Optional output language' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      source: { type: 'string', maxLen: 200 },
+      type: { type: 'string', enumValues: ['all', 'dm', 'group', 'channel', 'bot'] },
+      since: { type: 'string', maxLen: 40 },
+      limit: { type: 'int', min: 1, max: 500 },
+      lang: { type: 'string', maxLen: 60 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram ai digest', [
+        optFlag('-s', p.source),
+        optFlag('--type', p.type),
+        optFlag('--since', p.since),
+        optFlag('--limit', p.limit),
+        optFlag('--lang', p.lang),
+        optFlag('--account', p.account),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['ai', 'digest'];
+      pushFlag(argv, '-s', params.source);
+      pushFlag(argv, '--type', params.type);
+      pushFlag(argv, '--since', params.since);
+      pushFlag(argv, '--limit', params.limit);
+      pushFlag(argv, '--lang', params.lang);
+      pushFlag(argv, '--account', params.account);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'ai.transcribe',
+    domain: 'ai',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Transcribe a voice/audio message from Telegram or a local file using Gemini.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Source channel/chat for Telegram audio' },
+        id: { type: 'number', description: 'Specific message ID to transcribe', minimum: 1 },
+        range: { type: 'string', description: 'Optional message range to scan' },
+        file: { type: 'string', description: 'Local audio/video file path' },
+        language: { type: 'string', description: 'Optional ISO language hint (e.g. en, hi)' },
+        format: { type: 'string', description: 'Output format', enum: ['text', 'srt', 'json'] },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      source: { type: 'string', maxLen: 200 },
+      id: { type: 'int', min: 1 },
+      range: { type: 'string', maxLen: 40 },
+      file: { type: 'string', maxLen: 260 },
+      language: { type: 'string', maxLen: 20 },
+      format: { type: 'string', enumValues: ['text', 'srt', 'json'] },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram ai transcribe', [
+        optFlag('-s', p.source),
+        optFlag('--id', p.id),
+        optFlag('--range', p.range),
+        optFlag('-f', p.file),
+        optFlag('--language', p.language),
+        optFlag('--format', p.format),
+        optFlag('--account', p.account),
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['ai', 'transcribe'];
+      pushFlag(argv, '-s', params.source);
+      pushFlag(argv, '--id', params.id);
+      pushFlag(argv, '--range', params.range);
+      pushFlag(argv, '-f', params.file);
+      pushFlag(argv, '--language', params.language);
+      pushFlag(argv, '--format', params.format);
+      pushFlag(argv, '--account', params.account);
+      return runCliSubcommandInProcess(argv, ctx);
+    },
   },
   {
     name: 'clean.my_messages',
@@ -2104,6 +2491,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         target: { type: 'string', description: 'Target chat (@username, title, ID, or "me")' },
         at: { type: 'string', description: 'Delivery time (e.g. +30m, +2h, 2026-12-30 09:00)' },
         message: { type: 'string', description: 'Message text to schedule' },
+        account: { type: 'string', description: 'Optional account selector (name, @username, or phone)' },
       },
       required: ['target', 'at', 'message'],
       additionalProperties: false,
@@ -2112,12 +2500,14 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       target: { type: 'string', required: true, maxLen: 200 },
       at: { type: 'string', required: true, maxLen: 40 },
       message: { type: 'string', required: true, allowShellMeta: true, maxLen: 2000 },
+      account: { type: 'string', maxLen: 100 },
     }),
     buildCommand: (p) =>
       formatFlagPairs('mirrorgram schedule add', [
         optFlag('-t', p.target),
         optFlag('--at', p.at),
         optFlag('-m', p.message),
+        optFlag('--account', p.account),
         '--dry-run',
       ]),
     run: async (params, ctx) => {
@@ -2125,6 +2515,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       pushFlag(argv, '-t', params.target);
       pushFlag(argv, '--at', params.at);
       pushFlag(argv, '-m', params.message);
+      pushFlag(argv, '--account', params.account);
       return runCliSubcommandInProcess(argv, ctx);
     },
   },
@@ -2139,23 +2530,27 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       properties: {
         text: { type: 'string', description: 'Note text to save' },
         file: { type: 'string', description: 'Optional local file path to attach' },
+        account: { type: 'string', description: 'Optional account selector (name, @username, or phone)' },
       },
       additionalProperties: false,
     },
     validate: buildValidator({
       text: { type: 'string', allowShellMeta: true, maxLen: 2000 },
       file: { type: 'string', maxLen: 260 },
+      account: { type: 'string', maxLen: 100 },
     }),
     buildCommand: (p) =>
       formatFlagPairs('mirrorgram note', [
         p.text ? quoteCliArg(String(p.text)) : null,
         optFlag('--file', p.file),
+        optFlag('--account', p.account),
         '--dry-run',
       ]),
     run: async (params, ctx) => {
       const argv = ['note'];
       if (typeof params.text === 'string' && params.text.trim()) argv.push(params.text.trim());
       pushFlag(argv, '--file', params.file);
+      pushFlag(argv, '--account', params.account);
       return runCliSubcommandInProcess(argv, ctx);
     },
   },
@@ -2993,7 +3388,7 @@ export function getScopedActionsForDomains(
  */
 const SUPPLEMENTAL_CLI_SUBCOMMANDS: Readonly<Partial<Record<ActionDomain, readonly string[]>>> = {
   channel: ['import', 'create'],
-  ai: ['digest', 'transcribe', 'ask', 'index', 'setup', 'model', 'status'],
+  ai: ['setup', 'model', 'status'],
 };
 
 /**

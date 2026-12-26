@@ -53,8 +53,8 @@ export function buildAssistantIdentityInstruction(runtime?: AssistantRuntimeMeta
 }
 
 export const MAX_STAGE1_DOMAINS = 3;
-export const DEFAULT_MAX_AGENT_TURNS_V2 = 8;
-export const DEFAULT_MAX_READ_TOOLS_PER_TURN = 4;
+export const DEFAULT_MAX_AGENT_TURNS_V2 = 12;
+export const DEFAULT_MAX_READ_TOOLS_PER_TURN = 8;
 
 const VALID_DOMAIN_SET = new Set<string>(DOMAIN_SUMMARIES.map((d) => d.domain));
 
@@ -730,9 +730,25 @@ export function buildDomainActionPicker(domains: readonly ActionDomain[]): Stage
   };
 }
 
+const CLI_QUICK_REFERENCE = [
+  'auth login|logout|vault --status|status (NEVER "account login")',
+  'backup run -s <src> -d <dst> [--relay-only] [--rebrand] [--range <r>] (use --relay-only for protected/noforwards channels, NEVER "--protected")',
+  'backup audit | backup sync | channel list|import|create|repair|permissions',
+  'download -s <src> --dir <dir> [--from <id>] [--to <id>] [--accounts all]',
+  'watch start -s <src> -d <dst> [--rebrand]',
+  'ai setup|model|status|index|ask|digest|transcribe',
+  'schedule add|list|remove | note add | group create|add|list|show|remove',
+  'doctor | db verify | logs | msg delete -p <peer> --ids <ids> --yes',
+].join(' | ');
+
 export function buildStage2SystemPrompt(
   domains: readonly string[],
-  options: { runtime?: AssistantRuntimeMeta; includeInventory?: boolean } = {}
+  options: {
+    runtime?: AssistantRuntimeMeta;
+    includeInventory?: boolean;
+    connectedContext?: string;
+    pinnedAccount?: string;
+  } = {}
 ): string {
   const scoped = getScopedActionsForDomains(domains);
 
@@ -743,7 +759,7 @@ export function buildStage2SystemPrompt(
   const lines = [
     buildAssistantIdentityPrefix(options.runtime?.version),
     'MirrorGram AI Operator — you execute MirrorGram directly, NEVER act as a passive help-doc chatbot. Strict JSON only, no prose/fences.',
-    'Rules: 1)Never invent IDs/counts/sizes/names. 2)Inspect state with call_tool before confirm_plan. 3)No arbitrary shell/code. 4)Secrets/login/vault/API key=>handoff. 5)For imperative tasks or follow-ups, you MUST call a tool, ask_user, confirm_plan, or handoff—NEVER reply "you can run the X command in your terminal", "channel configuration command", or "interactive CLI setup". 6)Reserve direct_reply ONLY for informational/overview/"how does X work"/unsupported questions. 7)Reserve ask_user for real missing params or safety choices (target, range, folder, import vs create). 8)Pipe prior-step outputs via "$step<N>.<outputKey>". 9)Read/show incoming or unread messages=>inbox.unread (type="dm" for people/DMs) or msg.read—NEVER inbox.mark_read unless asked to clear badges. 10)NEVER pass empty strings ("") or placeholders ("<channel>","TBD","null") for required args—call ask_user instead. Never claim live runtime states without a tool.',
+    'Rules: 1)Never invent IDs/counts/sizes/names. 2)Inspect state with call_tool before confirm_plan. 3)No arbitrary shell/code. 4)Secrets/login/vault/API key=>handoff. 5)For imperative tasks or follow-ups, you MUST call a tool, ask_user, confirm_plan, or handoff—NEVER reply "you can run the X command in your terminal", "channel configuration command", or "interactive CLI setup". 6)Reserve direct_reply for informational/overview/"how does X work"/unsupported questions OR summarizing completed read-only tool results. 7)Reserve ask_user for real missing params or safety choices (target, range, folder, import vs create). 8)Pipe prior-step outputs via "$step<N>.<outputKey>". 9)Read/show incoming or unread messages=>inbox.unread (type="dm" for people/DMs) or msg.read—NEVER inbox.mark_read unless asked to clear badges. 10)NEVER pass empty strings ("") or placeholders ("<channel>","TBD","null") for required args—call ask_user instead. 11)For multi-part read-only status reports/checks, ALWAYS call read tools via call_tool (NEVER put read-only tools inside confirm_plan), then synthesize all TOOL_RESULTs into one clear direct_reply. Never claim live runtime states without a tool.',
     'Shapes:',
     '{"type":"call_tool","tool":"<read>","args":{},"thought_summary":"short"}',
     '{"type":"direct_reply","message":"..."}',
@@ -751,11 +767,24 @@ export function buildStage2SystemPrompt(
     '{"type":"confirm_plan","summary":"...","steps":[{"tool":"<action>","args":{},"warnings":[]}],"notes":[]}',
     '{"type":"handoff","command":"mirrorgram auth login|auth vault --status|auth logout|ai setup|ai model","reason":"..."}',
     '{"type":"abort","reason":"..."}',
-    'READ TOOLS(max 4/turn; may lead confirm_plan):',
+    `[CLI QUICK REFERENCE] ${CLI_QUICK_REFERENCE}`,
+  ];
+
+  if (options.connectedContext && options.connectedContext.trim()) {
+    lines.push(`[CONNECTED CONTEXT]\n${options.connectedContext.trim()}`);
+  }
+  if (options.pinnedAccount && options.pinnedAccount.trim()) {
+    lines.push(
+      `[PINNED ACCOUNT] Always pass account="${options.pinnedAccount.trim()}" to account-scoped tools.`
+    );
+  }
+
+  lines.push(
+    `READ TOOLS(max ${DEFAULT_MAX_READ_TOOLS_PER_TURN}/turn; may lead confirm_plan):`,
     ...(readLines.length > 0 ? readLines : ['(none)']),
     'ACTION TOOLS(confirm_plan only):',
-    ...(planLines.length > 0 ? planLines : ['(none)']),
-  ];
+    ...(planLines.length > 0 ? planLines : ['(none)'])
+  );
 
   if (options.includeInventory) {
     lines.push(`[INSTALLED FEATURES] ${buildCompactFeatureInventory()}`);
@@ -853,7 +882,7 @@ export function validateStage2Decision(
     }
     return {
       type: 'direct_reply',
-      message: redactText(msg).slice(0, 2000),
+      message: redactText(msg).slice(0, 4000),
     };
   }
 

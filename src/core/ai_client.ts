@@ -554,7 +554,7 @@ export interface GeminiModelsMetaResult {
 }
 
 const NON_TEXT_MODEL_RE =
-  /\bimagen\b|-image\b|image-gen|image-preview|nano-banana|image generation|generate images|image editing|\bveo\b|\blyria\b|video generation|music generation|-tts\b|\btts\b|\btranscribe\b|native-audio|\blive\b|\bbidi\b|text-to-speech|speech synthesis|audio output|live api|\bembedding\b|\bembeddings\b|\bembed\b|\baqa\b|attributed question answering|text embeddings|\bagent\b|deep-research|\bresearch\b|computer-use|browser-use|\brobotics\b|autonomous agent|computer use|deep research/i;
+  /\bimagen\b|-image\b|image-gen|image-preview|nano-banana|image generation|generate images|image editing|\bveo\b|\blyria\b|\bomni\b|-omni\b|video generation|music generation|video model|audio model|-tts\b|\btts\b|\btranscribe\b|native-audio|-audio\b|audio-only|speech-to-text|\blive\b|\bbidi\b|text-to-speech|speech synthesis|audio output|live api|\bembedding\b|\bembeddings\b|\bembed\b|\baqa\b|attributed question answering|text embeddings|\bagent\b|deep-research|\bresearch\b|computer-use|browser-use|\brobotics\b|autonomous agent|computer use|deep research/i;
 
 /**
  * Returns true only for general-purpose text/chat/reasoning Gemini models suitable
@@ -844,7 +844,7 @@ const TIMEOUT_BY_TASK_AUTO: Record<AiTaskType, number> = {
   routing: 12_000,
   ping: 12_000,
   watch_filter: 12_000,
-  stage2: 20_000,
+  stage2: 15_000,
   ask: 20_000,
   translate: 20_000,
   filename: 20_000,
@@ -1113,8 +1113,14 @@ export function rankModelsForAuto(
   const byId = new Map(list.map((h) => [h.model_id, h]));
 
   const textOnly = models.filter((m) => isTextGenerationModel(m));
+  const nonBlocked = textOnly.filter((m) => {
+    const h = byId.get(m.id);
+    if (!h || !isModelHealthOnCooldown(h, nowMs)) return true;
+    return h.status !== 'paid_only' && h.status !== 'unavailable';
+  });
+  const pool = nonBlocked.length > 0 ? nonBlocked : textOnly;
 
-  return [...textOnly].sort((a, b) => {
+  return [...pool].sort((a, b) => {
     const ha = byId.get(a.id);
     const hb = byId.get(b.id);
     const coolA = isModelHealthOnCooldown(ha, nowMs) ? 1 : 0;

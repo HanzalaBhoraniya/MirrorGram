@@ -116,6 +116,7 @@ export interface AgentRequestOutcome {
     | 'direct_reply'
     | 'local_tool'
     | 'needs_input'
+    | 'needs_confirmation'
     | 'dry_run_plan'
     | 'missing_prerequisite'
     | 'max_turns';
@@ -360,6 +361,7 @@ export interface AgentCmdOptions {
   turbo?: boolean;
   maxTurns?: string;
   model?: string;
+  account?: string;
   history?: boolean;
 }
 
@@ -850,6 +852,7 @@ async function runSingleAgentRequest(params: {
   pool: Map<string, TelegramClient>;
   c: Colorizer;
   chatUi?: ChatUI;
+  pinnedAccount?: string;
   onTurnUsage?: (info: { tokens: number; localFastPath: boolean }) => void;
   onEquivalentCommand?: (cmd: string) => void;
   onActiveModelChange?: (modelId: string) => void;
@@ -864,6 +867,7 @@ async function runSingleAgentRequest(params: {
     pool,
     c,
     chatUi,
+    pinnedAccount,
     onTurnUsage,
     onEquivalentCommand,
     onActiveModelChange,
@@ -959,6 +963,7 @@ async function runSingleAgentRequest(params: {
     executionMode,
     dryRun: globalOpts.dryRun,
     maxTurns,
+    pinnedAccount,
     nonInteractive: Boolean(globalOpts.json || (!interactive && !chatUi)),
     ui: chatUi
       ? {
@@ -995,7 +1000,7 @@ async function runSingleAgentRequest(params: {
             taskType: 'stage2',
             jsonMode: true,
             temperature: 0.1,
-            maxTokens: 512,
+            maxTokens: 2048,
             signal,
             onFailover,
           })
@@ -1209,7 +1214,7 @@ async function runSingleAgentRequest(params: {
         totalTokens: result.usage?.totalTokens,
       });
     } else {
-      writeLog(globalOpts, 'info', result.directReply || 'No matching MirrorGram action found.');
+      process.stdout.write(`${result.directReply || 'No matching MirrorGram action found.'}\n`);
       emitTurnFooter({
         localFastPath: result.localFastPath,
         totalTokens: result.usage?.totalTokens,
@@ -1319,6 +1324,8 @@ async function runSingleAgentRequest(params: {
     const reason = result.reason || 'AI Assistant could not complete a plan.';
     if (globalOpts.json) {
       const isNeedsInput = result.status === 'needs_input';
+      const isNeedsConfirmation = result.status === 'needs_confirmation';
+      const isErrorOrLimit = result.status === 'error' || result.status === 'max_turns';
       const isOk = result.status === 'cancelled' || result.status === 'aborted';
       emitJson({
         ok: isOk,
@@ -1326,10 +1333,20 @@ async function runSingleAgentRequest(params: {
         status: result.status,
         domains: result.domains,
         reason,
+        ...(isNeedsConfirmation && result.plan
+          ? {
+              question: 'Confirm execution of this plan?',
+              summary: result.plan.summary,
+              equivalent_command: result.plan.steps[0]?.equivalent_command,
+              choices: ['run', 'dry_run', 'cancel'],
+              plan: result.plan,
+            }
+          : {}),
         ...(result.needsInput
           ? {
               question: result.needsInput.question,
               options: result.needsInput.options,
+              choices: result.needsInput.options,
               allow_custom: result.needsInput.allow_custom,
             }
           : {}),
@@ -1337,13 +1354,24 @@ async function runSingleAgentRequest(params: {
         tool_calls_made: result.toolCallsMade,
         tokens: result.usage?.totalTokens ?? 0,
       });
+      if (isErrorOrLimit) {
+        throw new CliExitError(reason, 1, { alreadyEmittedJson: true });
+      }
+      if ((isNeedsInput || isNeedsConfirmation) && !chatUi) {
+        throw new CliExitError(reason, 2, { alreadyEmittedJson: true });
+      }
       if (!isOk && !interactive && !chatUi) {
-        throw new CliExitError(reason, isNeedsInput ? 2 : 1, { alreadyEmittedJson: true });
+        throw new CliExitError(reason, 1, { alreadyEmittedJson: true });
       }
       return {
         status: result.status === 'confirmed' ? 'ok' : result.status,
         reason,
       };
+    }
+    if (result.status === 'needs_confirmation' && result.plan) {
+      process.stdout.write(`\n${renderPlanCard(result.plan, lastPreflight, c)}\n\n`);
+      writeLog(globalOpts, 'warn', 'Confirmation required. Re-run interactively or with --yes / --mode smart / --turbo.');
+      return { status: 'needs_confirmation', reason };
     }
     if (result.status === 'cancelled' || result.status === 'aborted') {
       if (chatUi) {
@@ -1417,6 +1445,11 @@ async function runSingleAgentRequest(params: {
       chatUi.onStatus('Plan cancelled.');
     }
   } else {
+    if (execOutcome.ok) {
+      process.stdout.write(`Completed: ${result.plan.summary}\n`);
+    } else {
+      process.stdout.write('Plan cancelled.\n');
+    }
     emitTurnFooter({
       totalTokens: result.usage?.totalTokens,
       activeModel: result.activeModel,
@@ -1547,6 +1580,7 @@ export async function executeAgentAction(
   const sessionMemory = createSessionMemory();
   const initialMode = resolveInitialExecutionMode(cmdOpts);
   let executionMode: ExecutionMode = initialMode.mode;
+  const pinnedAccount = cmdOpts.account?.trim() || undefined;
   let activeAiConfig = aiConfig;
   let sessionTokens = 0;
   let localSavedCount = 0;
@@ -1861,6 +1895,7 @@ export async function executeAgentAction(
               pool,
               c,
               chatUi,
+              pinnedAccount,
               onEquivalentCommand: (eqCmd) => {
                 lastEquivalentCommand = eqCmd;
               },
@@ -2055,6 +2090,7 @@ export async function executeAgentAction(
           maxTurns,
           pool,
           c,
+          pinnedAccount,
         }),
       onErrorDisplay: (reason) => {
         clearActiveProgress();
