@@ -1770,6 +1770,18 @@ export async function runTwoStageAgentLoop(options: {
     route.domains = [...route.domains, 'ai'];
   }
 
+  // Ensure cleaning/deleting specific text, phrases, typos, or keywords in a chat also exposes `msg`
+  // so Stage 2 can verify existence via msg.search/msg.read before claiming "not found".
+  if (
+    route.domains.includes('clean') &&
+    !route.domains.includes('msg') &&
+    /\b(?:typo|typos|phrase|phrases|keyword|keywords|text|word|words|containing|matching|says?|written|if\s+there\s+(?:are|is)\s+none|embarrassing|qa_)\b/i.test(
+      effectiveRequest
+    )
+  ) {
+    route.domains = [...route.domains, 'msg'];
+  }
+
   const scoped = getScopedActionsForDomains(route.domains);
 
   const invokeAi =
@@ -1904,11 +1916,16 @@ export async function runTwoStageAgentLoop(options: {
         };
       }
       const msg = redactText(err instanceof Error ? err.message : String(err));
+      const hasToolResults = history.some(
+        (h) => h.decision.type === 'call_tool' && h.toolResult !== undefined
+      );
+      const partialSummary = hasToolResults ? buildPartialFindingsSummary(history) : undefined;
       options.onError?.(msg);
       return {
         status: 'error',
         domains: route.domains,
         reason: msg,
+        ...(partialSummary ? { partialSummary } : {}),
         turnsUsed,
         toolCallsMade,
         usage,

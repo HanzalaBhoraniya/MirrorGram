@@ -42,6 +42,7 @@ export interface ResolvedPeerResult {
 export interface CompactMessageSummary {
   id: number;
   date: string;
+  timestamp?: string;
   type: string;
   sizeMB?: number;
   filename?: string;
@@ -240,16 +241,21 @@ export function summarizeMessage(msg: Api.Message | Record<string, unknown>): Co
     media?: { className?: string; photo?: unknown; document?: { size?: unknown; mimeType?: string; attributes?: unknown[] } | null } | null;
   };
   const id = Number(raw.id || 0);
-  const dateIso =
+  const fullTimestamp =
     typeof raw.date === 'number' && raw.date > 0
-      ? new Date(raw.date * 1000).toISOString().slice(0, 10)
+      ? new Date(raw.date * 1000).toISOString()
       : '';
+  const dateIso = fullTimestamp ? fullTimestamp.slice(0, 10) : '';
 
   if (msg instanceof Api.MessageEmpty || raw.className === 'MessageEmpty') {
-    return { id, date: dateIso, type: 'empty', preview: '[empty]' };
+    return fullTimestamp
+      ? { id, date: dateIso, timestamp: fullTimestamp, type: 'empty', preview: '[empty]' }
+      : { id, date: dateIso, type: 'empty', preview: '[empty]' };
   }
   if (msg instanceof Api.MessageService || raw.className === 'MessageService' || raw.action) {
-    return { id, date: dateIso, type: 'service', preview: '[service]' };
+    return fullTimestamp
+      ? { id, date: dateIso, timestamp: fullTimestamp, type: 'service', preview: '[service]' }
+      : { id, date: dateIso, type: 'service', preview: '[service]' };
   }
 
   const sticker = extractStickerMeta(msg);
@@ -265,6 +271,7 @@ export function summarizeMessage(msg: Api.Message | Record<string, unknown>): Co
       type: 'sticker',
       preview: compactTextPreview(label, 60),
     };
+    if (fullTimestamp) out.timestamp = fullTimestamp;
     if (sticker.alt) out.stickerAlt = sticker.alt;
     if (sticker.pack) out.stickerPack = sticker.pack;
     return out;
@@ -309,6 +316,7 @@ export function summarizeMessage(msg: Api.Message | Record<string, unknown>): Co
     type,
     preview: compactTextPreview(caption || realFilename || '', 60),
   };
+  if (fullTimestamp) out.timestamp = fullTimestamp;
   if (sizeMB !== undefined) out.sizeMB = sizeMB;
   if (realFilename) out.filename = realFilename;
   if (raw.groupedId !== undefined && raw.groupedId !== null) {
@@ -534,6 +542,7 @@ export async function readMessagesInPeer(
   title: string;
   count: number;
   ids: number[];
+  nowUtc: string;
   messages: CompactMessageSummary[];
 }> {
   const peerQuery = String(params.peer || 'me');
@@ -572,6 +581,7 @@ export async function readMessagesInPeer(
     title: target.title,
     count: messages.length,
     ids: messages.map((m) => m.id),
+    nowUtc: new Date().toISOString(),
     messages,
   };
 }

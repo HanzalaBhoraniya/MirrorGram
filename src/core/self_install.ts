@@ -54,7 +54,7 @@ export function cleanupOldWindowsBinaries(execPath: string = process.execPath): 
   try {
     const entries = fs.readdirSync(dir);
     for (const entry of entries) {
-      if (!entry.toLowerCase().endsWith('.exe.old')) continue;
+      if (!/\.exe\.old(?:\.\d+)?$/i.test(entry)) continue;
       const fullPath = path.join(dir, entry);
       try {
         const stat = fs.statSync(fullPath);

@@ -1561,7 +1561,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'backup',
     riskTier: 'confirm',
     status: 'core',
-    summary: 'Mirror/backup a source channel into a destination channel (adaptive forward or protected relay). Does NOT catch-up sync existing destinations (use backup.sync).',
+    summary: 'Mirror/backup a source channel into a destination channel (adaptive forward or protected relay) using your connected user account (not a bot). Does NOT catch-up sync existing destinations (use backup.sync).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -2168,9 +2168,9 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
   {
     name: 'ai.transcribe',
     domain: 'ai',
-    riskTier: 'confirm',
+    riskTier: 'read',
     status: 'core',
-    summary: 'Transcribe a voice/audio message from Telegram or a local file using Gemini.',
+    summary: 'Read-only. Transcribe a voice/audio message from Telegram or a local file using Gemini.',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -2220,7 +2220,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'clean',
     riskTier: 'destructive',
     status: 'core',
-    summary: 'Bulk delete your own messages in a chat before a date or matching a regex (dry-run preview mandatory; ignores -y). Does NOT delete specific single IDs (use msg.delete).',
+    summary: 'Bulk delete your own messages in a chat before a date or matching a regex (dry-run preview mandatory; ignores -y in AI mode; standalone CLI --yes executes). Does NOT delete specific single IDs (use msg.delete).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -2264,7 +2264,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'clean',
     riskTier: 'destructive',
     status: 'core',
-    summary: 'Bulk remove join/leave/pin service notices in a group or channel (dry-run preview mandatory; ignores -y).',
+    summary: 'Bulk remove join/leave/pin service notices in a group or channel (dry-run preview mandatory; ignores -y in AI mode; standalone CLI --yes executes).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -2300,7 +2300,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'clean',
     riskTier: 'destructive',
     status: 'core',
-    summary: 'Purge dead DMs with deleted Telegram accounts (dry-run preview mandatory; ignores -y).',
+    summary: 'Purge dead DMs with deleted Telegram accounts (dry-run preview mandatory; ignores -y in AI mode; standalone CLI --yes executes).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -2331,7 +2331,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'broadcast',
     riskTier: 'destructive',
     status: 'core',
-    summary: 'Send paced, spintax-personalized DM campaign to saved contact groups OR ad-hoc --to recipients (NEVER set group when using ad-hoc --to; dry-run preview mandatory; ignores -y). Does NOT send a single DM (use msg.send).',
+    summary: 'Send paced, spintax-personalized DM campaign to saved contact groups OR ad-hoc --to recipients (NEVER set group when using ad-hoc --to; dry-run preview mandatory; ignores -y in AI mode; standalone CLI --yes executes). Does NOT send a single DM (use msg.send).',
     paramsSchema: {
       type: 'object',
       properties: {

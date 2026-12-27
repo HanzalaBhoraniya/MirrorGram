@@ -1443,6 +1443,7 @@ async function runSingleAgentRequest(params: {
               allow_custom: result.needsInput.allow_custom,
             }
           : {}),
+        ...(result.partialSummary ? { partial_summary: result.partialSummary } : {}),
         turns_used: result.turnsUsed,
         tool_calls_made: result.toolCallsMade,
         tokens: result.usage?.totalTokens ?? 0,
@@ -1526,18 +1527,23 @@ async function runSingleAgentRequest(params: {
       writeLog(globalOpts, 'warn', execOutcome.blocked);
     }
   } else if (globalOpts.json) {
+    const hasStepOutputs = Boolean(
+      execOutcome.stepOutputs && Object.keys(execOutcome.stepOutputs).length > 0
+    );
     emitJson({
       ok: execOutcome.ok,
       ...(globalOpts.dryRun ? { dry_run: true } : {}),
       status: execOutcome.ok ? 'executed' : 'cancelled',
       executed: execOutcome.executed,
       skipped: execOutcome.skipped,
+      ...(hasStepOutputs ? { results: execOutcome.stepOutputs } : {}),
       tokens: result.usage?.totalTokens ?? 0,
       plan: result.plan,
     });
   } else if (chatUi) {
     if (execOutcome.ok) {
-      chatUi.onAssistantMessage(`Completed: ${result.plan.summary}`, {
+      const rendered = formatExecutedPlanOutputs(result.plan, execOutcome.stepOutputs);
+      chatUi.onAssistantMessage(rendered || `Completed: ${result.plan.summary}`, {
         totalTokens: result.usage?.totalTokens,
       });
     } else {
@@ -1545,7 +1551,8 @@ async function runSingleAgentRequest(params: {
     }
   } else {
     if (execOutcome.ok) {
-      process.stdout.write(`Completed: ${result.plan.summary}\n`);
+      const rendered = formatExecutedPlanOutputs(result.plan, execOutcome.stepOutputs);
+      process.stdout.write(`${rendered || `Completed: ${result.plan.summary}`}\n`);
     } else {
       process.stdout.write('Plan cancelled.\n');
     }
@@ -1673,7 +1680,42 @@ function formatCompactLocalToolOutput(toolName: string | undefined, value: unkno
     }
     return lines.join('\n');
   }
+  if (toolName === 'ai.transcribe' && value && typeof value === 'object') {
+    const obj = value as {
+      transcripts?: Array<{ id?: number; file?: string; text?: string; transcript?: string }>;
+      text?: string;
+      transcript?: string;
+    };
+    if (Array.isArray(obj.transcripts) && obj.transcripts.length > 0) {
+      return obj.transcripts
+        .map((t) => {
+          const label = t.id ? `#${t.id}` : t.file || 'audio';
+          return `${label}: ${t.text || t.transcript || ''}`.trim();
+        })
+        .join('\n');
+    }
+    if (typeof obj.text === 'string' && obj.text.trim()) return obj.text.trim();
+    if (typeof obj.transcript === 'string' && obj.transcript.trim()) return obj.transcript.trim();
+  }
   return JSON.stringify(value, null, 2);
+}
+
+function formatExecutedPlanOutputs(
+  plan: { summary: string; steps: Array<{ tool: string }> },
+  stepOutputs?: Record<number, Record<string, unknown>>
+): string | null {
+  if (!stepOutputs) return null;
+  const sections: string[] = [];
+  for (let i = 0; i < plan.steps.length; i++) {
+    const out = stepOutputs[i + 1];
+    if (!out) continue;
+    const tool = plan.steps[i].tool;
+    if (tool === 'ai.transcribe' || tool === 'ai.ask' || tool === 'ai.digest') {
+      sections.push(formatCompactLocalToolOutput(tool, out));
+    }
+  }
+  if (sections.length === 0) return null;
+  return `Completed: ${plan.summary}\n${sections.join('\n')}`;
 }
 
 export async function executeAgentAction(

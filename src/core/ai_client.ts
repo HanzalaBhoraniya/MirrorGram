@@ -1383,7 +1383,21 @@ export function classifyGeminiFailure(
   }
 
   if (status === 429) {
-    if (/limit\s*[:=]\s*0\b|free tier|billing|paid/i.test(detail)) {
+    const hasZeroQuota =
+      /\blimit\s*[:=]\s*0\b/i.test(detail) ||
+      /"?quota_?(?:value|limit(?:_?value)?)"?\s*[:=]\s*"?0"?(?=$|[\s,}\]])/i.test(detail);
+    const hasPositiveQuota =
+      /\blimit\s*[:=]\s*[1-9]\d*\b/i.test(detail) ||
+      /"?quota_?(?:value|limit(?:_?value)?)"?\s*[:=]\s*"?[1-9]\d*"?(?=$|[\s,}\]])/i.test(detail);
+    const hasExplicitNoFreeTier =
+      /\b(?:not\s+(?:available|offered|supported)\s+on\s+(?:the\s+)?free\s+tier|free\s+tier\s+is\s+not\s+(?:available|supported)|requires?\s+(?:a\s+)?paid\s+(?:tier|plan)|no\s+free\s+tier)\b/i.test(
+        detail
+      ) ||
+      (/\b(?:enable\s+billing|billing\s+(?:is\s+)?required|paid\s+(?:tier|plan)\s+only)\b/i.test(
+        detail
+      ) &&
+        !hasPositiveQuota);
+    if (hasZeroQuota || (hasExplicitNoFreeTier && !hasPositiveQuota)) {
       return {
         kind: 'rate_limit_paid',
         abortAll: false,
@@ -1393,7 +1407,7 @@ export function classifyGeminiFailure(
         reason: 'not on free tier (limit: 0)',
       };
     }
-    if (/per\s*day|perday|daily|\brpd\b/i.test(detail)) {
+    if (/per[\s_-]*day|perday|daily|\brpd\b/i.test(detail)) {
       return {
         kind: 'rate_limit_daily',
         abortAll: false,

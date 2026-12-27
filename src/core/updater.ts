@@ -211,11 +211,46 @@ export function installPreparedBinaryAtomically(
   try {
     if (platform === 'win32') {
       const backupOld = `${target}.old`;
+      let backupTarget = backupOld;
       if (fs.existsSync(backupOld)) {
-        fs.rmSync(backupOld, { force: true });
+        try {
+          fs.rmSync(backupOld, { force: true });
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code === 'ENOENT') {
+            backupTarget = backupOld;
+          } else if (
+            code === 'EFAULT' ||
+            code === 'EBUSY' ||
+            code === 'EPERM' ||
+            code === 'EACCES'
+          ) {
+            // Stale/locked .old file on Windows — keep updating using a unique fallback backup name
+            backupTarget = `${target}.old.${Date.now()}`;
+          } else {
+            throw err;
+          }
+        }
       }
       if (fs.existsSync(target)) {
-        fs.renameSync(target, backupOld);
+        try {
+          fs.renameSync(target, backupTarget);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (
+            backupTarget === backupOld &&
+            (code === 'EEXIST' ||
+              code === 'EPERM' ||
+              code === 'EBUSY' ||
+              code === 'EFAULT' ||
+              code === 'EACCES')
+          ) {
+            backupTarget = `${target}.old.${Date.now()}`;
+            fs.renameSync(target, backupTarget);
+          } else {
+            throw err;
+          }
+        }
       }
       fs.renameSync(src, target);
     } else {
