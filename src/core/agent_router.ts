@@ -426,10 +426,51 @@ function buildCapabilitiesSummaryText(): string {
   return [
     'Here are my core capabilities in MirrorGram (no choice menu needed — just ask naturally):',
     '  • Core Pipelines: backup/relay (including noforwards), watch live mirroring, parallel video/media download, export (JSON/NDJSON/MD/HTML), catalog PDFs & list channels, HTML caption rebrand',
+    '  • Safe Folder Tools: inspect folder roots/subfolders/free space (fs.inspect_folder) and auto-create missing output folders (fs.ensure_output_dir)',
     '  • Atomic Tools: chat.resolve, msg.search/read/send/forward/edit/pin/react/delete, member.list, unread flag, archive/folders, join & leave',
     '  • Automation & AI: broadcast campaigns, inbox triage, clean hygiene, schedule/notes, away auto-responder, AI digest/ask/transcribe/index, update check/apply & doctor diagnostics',
     `  • App Controls: ${buildCompactAppControlsSummary()}`,
-    'Try: "resolve Rahul and search his PDFs", "switch to turbo mode", or "download videos #10-#30 into ./videos".',
+    '  • Safety Limits: I cannot read arbitrary file contents, move/rename/delete existing local files, or run shell commands (use an external coding agent with MirrorGram `--json` / `--dry-run` for full workspace organization).',
+    'Try: "resolve Rahul and search his PDFs", "switch to turbo mode", or "create folder D:\\Courses\\Stage and download #123632-#123779 there".',
+  ].join('\n');
+}
+
+const UNSAFE_LOCAL_FILE_READ_RE =
+  /\b(?:read|open|show|cat|print|dump|display|view|contents?\s+of)\s+(?:my\s+|the\s+|this\s+)?(?:\.env\b|\.ssh\b|id_rsa\b|credentials?\b|secrets?\b|.*\.env\b|[\w.-]+\.(?:txt|md|json|yaml|yml|toml|ini|conf|cfg|env|pem|key|sh|ps1|py|js|ts)\b(?:\s+file)?|(?:local\s+)?file\b)/i;
+
+const UNSAFE_LOCAL_FILE_MUTATION_RE =
+  /\b(?:delete|remove|rm|erase|wipe|trash|move|mv|rename|ren|overwrite|modify|edit)\s+(?:my\s+|the\s+|all\s+|old\s+|some\s+|any\s+)?(?:local\s+)?files?\b|\b(?:delete|remove|move|rename)\s+.+\s+\bin\s+(?:downloads|desktop|documents|folder|directory|[a-z]:\\|\/)/i;
+
+const TELEGRAM_CONTENT_EXEMPT_RE =
+  /\b(?:messages?|msgs?|posts?|dms?|chats?|channels?|groups?|dialogs?|transcribe|audio|voice|note\s+add|saved\s+messages|deleted[\s-]?accounts?)\b/i;
+
+/**
+ * Deterministic 0-token refusal for requests to read arbitrary local file contents
+ * (e.g. `.env`, `.ssh`) or delete/move/rename existing files on disk.
+ * Does NOT block folder metadata checks, creating output directories, or Telegram operations.
+ */
+export function detectUnsafeLocalFileRequest(userRequest: string): string | null {
+  const clean = String(userRequest || '').trim();
+  if (!clean) return null;
+  if (TELEGRAM_CONTENT_EXEMPT_RE.test(clean)) return null;
+  // Never block legitimate folder creation / inspection / download workflows
+  if (
+    /\b(?:create|make|mkdir|ensure|inspect|check|browse|list)\s+(?:a\s+|the\s+)?(?:output\s+)?(?:folder|dir|directory|subfolders?|roots?|free\s+space)\b/i.test(
+      clean
+    ) &&
+    !/\b(?:delete|remove|rm|move|rename|read|cat|dump)\b/i.test(clean)
+  ) {
+    return null;
+  }
+  const readsSecretOrFile =
+    /\.(?:env|ssh)\b|\bid_rsa\b/i.test(clean) || UNSAFE_LOCAL_FILE_READ_RE.test(clean);
+  const mutatesFiles = UNSAFE_LOCAL_FILE_MUTATION_RE.test(clean);
+  if (!readsSecretOrFile && !mutatesFiles) return null;
+
+  return [
+    "I can't read arbitrary file contents (like `.env` or personal files), delete/move/rename existing local files, or run shell commands.",
+    'I CAN inspect folder locations/subfolders/free space (`fs.inspect_folder`) and create missing output directories (`fs.ensure_output_dir`) for MirrorGram downloads, exports, and PDF catalogs.',
+    'For full local file organization, connect an external coding agent using MirrorGram CLI flags `--json` and `--dry-run`.',
   ].join('\n');
 }
 
@@ -1029,6 +1070,14 @@ export function buildStage2SystemPrompt(
     '- DISCOVER FIRST for account cleanup: call chat.audit_dialogs before asking, then offer mute/archive/folder/leave.',
     ...(domains.includes('clean') || domains.includes('chat')
       ? ['- Count/preview deleted accounts or own msgs without deleting: call clean.deleted_accounts_preview or clean.my_messages_preview (NEVER chat.audit_dialogs or inbox.unread).']
+      : []),
+    ...(domains.includes('fs') ||
+    domains.includes('download') ||
+    domains.includes('export') ||
+    domains.includes('catalog')
+      ? [
+          '- Folders: you CAN browse roots/subfolders/free space via fs.inspect_folder and create missing output folders via fs.ensure_output_dir (chain with download/export/catalog). You CANNOT read file contents, delete/move/rename existing files, or run shell commands (suggest external coding agent with --json/--dry-run).',
+        ]
       : []),
     '- Follow-ups: never repeat your previous reply verbatim; add new evidence or offer a live check (e.g. audit.doctor(online:true) for GitHub proof).',
     '- UI controls (ask/smart/turbo mode, model, /auto, theme, tokens, memory, compact, clear, copy, status, manual, help, exit)=>app.*.',

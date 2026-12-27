@@ -17,6 +17,7 @@ import {
   detectDeterministicHandoff,
   detectLocalGreetingOrHelp,
   detectLocalReadOnlyOneLiner,
+  detectUnsafeLocalFileRequest,
   extractAccountSelectorFromPrompt,
   isAccountDeclutterIntent,
   isExploratoryOrMetaQuestion,
@@ -1390,6 +1391,24 @@ export async function runTwoStageAgentLoop(options: {
       domains: ['app'],
       directReply: execRes.message,
       appControl: execRes,
+      localFastPath: true,
+      turnsUsed: 0,
+      toolCallsMade: 0,
+      usage,
+      activeModel,
+      history: [],
+    };
+  }
+
+  // Zero-token fast path 0.9: Refuse arbitrary local file reads (.env/secrets) & local file deletes/moves
+  const unsafeFileRefusal = usedFollowUp ? null : detectUnsafeLocalFileRequest(effectiveRequest);
+  if (unsafeFileRefusal) {
+    recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+    options.sessionMemory?.recordTurn(options.userRequest, unsafeFileRefusal);
+    return {
+      status: 'direct_reply',
+      domains: ['fs'],
+      directReply: unsafeFileRefusal,
       localFastPath: true,
       turnsUsed: 0,
       toolCallsMade: 0,

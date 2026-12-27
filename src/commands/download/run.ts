@@ -43,6 +43,7 @@ import {
 } from '../../core/output.ts';
 import { MissingPrerequisiteError } from '../../core/prerequisites.ts';
 import { createByteProgress, printScorecard, withSpinner } from '../../core/progress.ts';
+import { ensureOutputDirOrThrow } from '../../core/safe_paths.ts';
 import {
   parseChannelInput,
   resolveChannelTarget,
@@ -320,30 +321,34 @@ export async function runDownloadWithOptions(
 
   // Handle explicit --dir target folder check/creation before scanning (when not in --pick)
   if (targetDirResolved && !cmdOpts.pick) {
-    const folderInfo = inspectFolderAccess(targetDirResolved);
-    if (!folderInfo.writable) {
-      throw new CliExitError(
-        folderInfo.error || `Destination folder "${targetDirResolved}" is not writable.`,
-        2
-      );
-    }
-    if (!folderInfo.exists && !globalOpts.dryRun) {
-      if (globalOpts.yes) {
-        fs.mkdirSync(targetDirResolved, { recursive: true });
-      } else if (interactive) {
-        const shouldCreate = await p.confirm({
-          message: `Folder "${targetDirResolved}" does not exist yet. Create it now?`,
-          initialValue: true,
-        });
-        if (p.isCancel(shouldCreate) || !shouldCreate) {
-          throw new CliCancelledError('Download cancelled (destination folder not created).');
-        }
-        fs.mkdirSync(targetDirResolved, { recursive: true });
-      } else {
+    if (globalOpts.dryRun) {
+      ensureOutputDirOrThrow(targetDirResolved, { dryRun: true });
+    } else {
+      const folderInfo = inspectFolderAccess(targetDirResolved);
+      if (!folderInfo.writable) {
         throw new CliExitError(
-          `Destination folder "${targetDirResolved}" does not exist. Re-run with -y/--yes to create it automatically.`,
+          folderInfo.error || `Destination folder "${targetDirResolved}" is not writable.`,
           2
         );
+      }
+      if (!folderInfo.exists) {
+        if (globalOpts.yes) {
+          ensureOutputDirOrThrow(targetDirResolved);
+        } else if (interactive) {
+          const shouldCreate = await p.confirm({
+            message: `Folder "${targetDirResolved}" does not exist yet. Create it now?`,
+            initialValue: true,
+          });
+          if (p.isCancel(shouldCreate) || !shouldCreate) {
+            throw new CliCancelledError('Download cancelled (destination folder not created).');
+          }
+          ensureOutputDirOrThrow(targetDirResolved);
+        } else {
+          throw new CliExitError(
+            `Destination folder "${targetDirResolved}" does not exist. Re-run with -y/--yes to create it automatically.`,
+            2
+          );
+        }
       }
     }
   }

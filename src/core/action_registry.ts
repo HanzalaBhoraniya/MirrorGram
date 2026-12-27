@@ -22,6 +22,7 @@ import {
 import { extractFilterableFromTelegramMessage } from './filters.ts';
 import type { GlobalCliOptions } from './output.ts';
 import { resolveChannelTarget } from './resolver.ts';
+import { ensureSafeOutputDir, inspectSafeFolder } from './safe_paths.ts';
 import {
   archivePeersInAccount,
   auditDialogsInAccount,
@@ -65,6 +66,7 @@ export const ACTION_DOMAINS = [
   'schedule',
   'note',
   'group',
+  'fs',
   'app',
 ] as const;
 
@@ -196,6 +198,7 @@ export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
   { domain: 'schedule', summary: 'List/add/remove scheduled msgs', status: 'core' },
   { domain: 'note', summary: 'Save note/file to Saved Messages', status: 'core' },
   { domain: 'group', summary: 'Broadcast contact groups CRUD', status: 'core' },
+  { domain: 'fs', summary: 'Folder roots/subfolders/free space & create output dirs (NO reading/deleting files)', status: 'core' },
   { domain: 'app', summary: 'UI controls (in [APP CONTROLS]) & session.recall', status: 'core' },
 ];
 
@@ -951,26 +954,91 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
   },
   {
     name: 'fs.inspect_folder',
-    domain: 'download',
+    domain: 'fs',
     riskTier: 'read',
     status: 'core',
-    summary: 'Check whether a local folder exists, is writable, and how much free disk space is available.',
+    summary: 'Metadata-only folder browser: omit path (or "roots") for quick roots, or pass path for writable status, freeSpaceGB, counts, and subfolder names (NEVER reads file contents or lists filenames/dotfiles).',
     paramsSchema: {
       type: 'object',
       properties: {
-        dir: { type: 'string', description: 'Local folder path to inspect' },
+        path: { type: 'string', description: 'Optional folder path (omit or "roots"/"shortcuts" for quick roots)' },
+        dir: { type: 'string', description: 'Alias for path' },
+        listSubfolders: { type: 'boolean', description: 'Include immediate non-hidden subfolder names (max 50)', default: true },
       },
-      required: ['dir'],
       additionalProperties: false,
     },
     validate: buildValidator({
-      dir: { type: 'string', required: true, maxLen: 260 },
+      path: { type: 'string', allowShellMeta: true, maxLen: 260 },
+      dir: { type: 'string', allowShellMeta: true, maxLen: 260 },
+      listSubfolders: { type: 'boolean' },
+    }),
+    buildCommand: (p) => {
+      const target = typeof p.path === 'string' && p.path.trim()
+        ? p.path
+        : typeof p.dir === 'string' && p.dir.trim()
+          ? p.dir
+          : '';
+      return target && !isPlaceholderValue(target) && !/^(?:roots?|shortcuts?)$/i.test(target.trim())
+        ? `mirrorgram download --dir ${quoteCliArg(target)} --dry-run`
+        : 'mirrorgram download --help';
+    },
+    run: async (params) => {
+      const rawTarget =
+        typeof params.path === 'string' && params.path.trim()
+          ? params.path
+          : typeof params.dir === 'string' && params.dir.trim()
+            ? params.dir
+            : undefined;
+      return inspectSafeFolder(rawTarget, {
+        listSubfolders: params.listSubfolders !== false,
+      });
+    },
+  },
+  {
+    name: 'fs.ensure_output_dir',
+    domain: 'fs',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Safely create a missing output directory for MirrorGram downloads/exports/catalogs (respects --dry-run; blocks OS/system paths & traversal; NO file edits/deletes).',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Destination folder path to create/verify' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      path: { type: 'string', required: true, allowShellMeta: true, maxLen: 260 },
     }),
     buildCommand: (p) =>
-      p.dir && typeof p.dir === 'string' && !isPlaceholderValue(p.dir)
-        ? `mirrorgram download --dir ${quoteCliArg(p.dir)} --dry-run`
+      p.path && typeof p.path === 'string' && !isPlaceholderValue(p.path)
+        ? `mirrorgram download --dir ${quoteCliArg(p.path)} --dry-run`
         : 'mirrorgram download --help',
-    run: async (params) => inspectFolderAccess(String(params.dir || '.')),
+    run: async (params, ctx) => {
+      const res = ensureSafeOutputDir(String(params.path || ''), {
+        dryRun: ctx.dryRun,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: res.error || 'Refused unsafe output directory path.',
+          code: res.code,
+          path: res.path,
+        };
+      }
+      return {
+        ok: true,
+        ...(ctx.dryRun ? { dry_run: true } : {}),
+        path: res.path,
+        created: res.created,
+        wouldCreate: res.wouldCreate,
+        exists: res.exists,
+        writable: res.writable,
+        freeSpaceGB: res.freeSpaceGB,
+        freeSizeHuman: res.freeSizeHuman,
+      };
+    },
   },
   {
     name: 'download.search_videos',
@@ -3724,6 +3792,13 @@ export function getActionByName(name: string): AgentActionDef | undefined {
  * - Plus universal read-only helpers (channel.list, chat.resolve, account.list, fs.inspect_folder)
  * Every implemented action is enabled by default; safety is enforced strictly by riskTier.
  */
+const OUTPUT_DIR_DOMAINS: ReadonlySet<string> = new Set([
+  'fs',
+  'download',
+  'export',
+  'catalog',
+]);
+
 export function getScopedActionsForDomains(
   domains: readonly string[]
 ): {
@@ -3733,13 +3808,17 @@ export function getScopedActionsForDomains(
 } {
   const domainSet = new Set<string>(domains);
   const universalSet = new Set<string>(UNIVERSAL_READ_ONLY_ACTIONS);
+  const includeEnsureOutputDir = domains.some((d) => OUTPUT_DIR_DOMAINS.has(d));
 
   const readTools: AgentActionDef[] = [];
   const planActions: AgentActionDef[] = [];
   const allAllowedNames = new Set<string>();
 
   for (const action of ACTION_REGISTRY) {
-    const inScope = domainSet.has(action.domain) || universalSet.has(action.name);
+    const inScope =
+      domainSet.has(action.domain) ||
+      universalSet.has(action.name) ||
+      (includeEnsureOutputDir && action.name === 'fs.ensure_output_dir');
     if (!inScope) continue;
 
     allAllowedNames.add(action.name);

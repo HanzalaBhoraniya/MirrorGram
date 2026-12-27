@@ -30,6 +30,7 @@ import {
   resolveChannelTarget,
   resolveOrPromptSavedChannel,
 } from '../../core/resolver.ts';
+import { ensureOutputDirOrThrow } from '../../core/safe_paths.ts';
 import {
   createTelegramSwarmSources,
   DEFAULT_DOWNLOAD_THREADS,
@@ -662,7 +663,7 @@ export function writeChatExport(options: {
   messages: ExportedMessageRecord[];
   members?: ExportedMemberRecord[];
 }): { outputPath: string; bytesWritten: number } {
-  fs.mkdirSync(options.outputDir, { recursive: true });
+  ensureOutputDirOrThrow(options.outputDir);
 
   let filename: string;
   let content: string;
@@ -710,7 +711,7 @@ export function writeMembersExport(options: {
   channel: ExportChannelMeta;
   members: ExportedMemberRecord[];
 }): { outputPath: string; bytesWritten: number } {
-  fs.mkdirSync(options.outputDir, { recursive: true });
+  ensureOutputDirOrThrow(options.outputDir);
 
   let filename: string;
   let content: string;
@@ -1001,6 +1002,7 @@ export async function executeExportAction(
       resolvedChannel.title,
       resolvedChannel.channel_id
     );
+    ensureOutputDirOrThrow(finalOutputDir);
     const channelMeta: ExportChannelMeta = {
       id: String(resolvedChannel.channel_id),
       title: resolvedChannel.title,

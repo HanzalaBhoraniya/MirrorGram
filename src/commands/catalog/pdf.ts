@@ -19,6 +19,7 @@ import {
   resolveChannelTarget,
   resolveOrPromptSavedChannel,
 } from '../../core/resolver.ts';
+import { ensureOutputDirOrThrow } from '../../core/safe_paths.ts';
 
 export type PdfCatalogMode = 'photo-book' | 'catalog';
 
@@ -123,6 +124,7 @@ export function registerCatalogPdfCommand(catalogCmd: Command): void {
       const { mode, style } = normalizePdfMode(rawMode);
       const outputDir = cmdOpts.output ? path.resolve(cmdOpts.output) : PDF_DIR;
       const photosOnly = Boolean(cmdOpts.photosOnly);
+      ensureOutputDirOrThrow(outputDir, { dryRun: globalOpts.dryRun });
 
       if (globalOpts.dryRun) {
         const payload = {
