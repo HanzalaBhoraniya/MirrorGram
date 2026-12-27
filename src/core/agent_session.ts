@@ -586,7 +586,19 @@ export class SessionMemory {
     );
   }
 
-  formatTokensReport(sessionOverride?: { sessionTokens?: number; localSavedCount?: number }): string {
+  formatTokensReport(sessionOverride?: {
+    sessionTokens?: number;
+    localSavedCount?: number;
+    usageToday?: {
+      date_key: string;
+      requests: number;
+      prompt_tokens: number;
+      output_tokens: number;
+      thought_tokens: number;
+      local_saved_requests: number;
+      total_tokens: number;
+    } | null;
+  }): string {
     const fmt = (n: number) => Math.max(0, Math.round(n)).toLocaleString('en-US');
     const formatLine = (prefix: string, t: TurnTokenBreakdown): string => {
       const retryPart = t.retriedTokens > 0 ? ` (+${fmt(t.retriedTokens)} retried)` : '';
@@ -607,20 +619,28 @@ export class SessionMemory {
         `Last turn: 0 tok (in: 0 · cached: 0 · think: 0 · out: 0 · calls: 0)`
       );
       lines.push(
-        `Session total: ${fmt(totalSess)} tok${localPart} · no LLM turns recorded yet.`
+        `Session total: ${fmt(totalSess)} tok${localPart} · no LLM turns in this session yet.`
       );
-      return lines.join('\n');
+    } else {
+      lines.push(formatLine('Last turn', last));
+      const localSuffix =
+        sessionOverride?.localSavedCount && sessionOverride.localSavedCount > 0
+          ? ` · ${sessionOverride.localSavedCount} local`
+          : '';
+      lines.push(
+        formatLine(`Session (last ${this._tokenTurns.length} turn${this._tokenTurns.length === 1 ? '' : 's'})`, totals) +
+          localSuffix
+      );
     }
 
-    lines.push(formatLine('Last turn', last));
-    const localSuffix =
-      sessionOverride?.localSavedCount && sessionOverride.localSavedCount > 0
-        ? ` · ${sessionOverride.localSavedCount} local`
-        : '';
-    lines.push(
-      formatLine(`Session (last ${this._tokenTurns.length} turn${this._tokenTurns.length === 1 ? '' : 's'})`, totals) +
-        localSuffix
-    );
+    const today = sessionOverride?.usageToday;
+    if (today) {
+      lines.push(
+        `Today (${today.date_key}, SQLite): ${fmt(today.total_tokens)} tok ` +
+          `(in: ${fmt(today.prompt_tokens)} · out: ${fmt(today.output_tokens)} · think: ${fmt(today.thought_tokens)} · ` +
+          `req: ${fmt(today.requests)} · ${fmt(today.local_saved_requests)} local)`
+      );
+    }
     return lines.join('\n');
   }
 

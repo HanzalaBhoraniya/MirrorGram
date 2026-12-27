@@ -218,7 +218,7 @@ test('clean + specific phrase/typo prompt auto-includes msg domain and Stage-2 p
   assert.match(capturedStage2System, /msg\.search/);
 
   const stage1Prompt = buildStage1SystemPrompt();
-  assert.match(stage1Prompt, /clean \(\+msg for specific text\/phrases\/typos\)/i);
+  assert.match(stage1Prompt, /clean \(\+msg for text\/typos\)/i);
 
   const stage2Prompt = buildStage2SystemPrompt(['clean', 'msg']);
   assert.match(stage2Prompt, /never put chat\.resolve inside confirm_plan/i);

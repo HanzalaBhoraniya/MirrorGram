@@ -1680,6 +1680,42 @@ function formatCompactLocalToolOutput(toolName: string | undefined, value: unkno
     }
     return lines.join('\n');
   }
+  if (toolName === 'ai.status' && value && typeof value === 'object') {
+    const obj = value as {
+      state?: string;
+      model?: string;
+      usage_today?: {
+        date_key?: string;
+        requests?: number;
+        prompt_tokens?: number;
+        output_tokens?: number;
+        thought_tokens?: number;
+        local_saved_requests?: number;
+        total_tokens?: number;
+      };
+    };
+    const u = obj.usage_today;
+    const usageLine = u
+      ? `\nToday (${u.date_key || 'UTC'}): ${u.total_tokens ?? 0} tok (in: ${u.prompt_tokens ?? 0} · out: ${u.output_tokens ?? 0} · think: ${u.thought_tokens ?? 0}) · ${u.requests ?? 0} req · ${u.local_saved_requests ?? 0} local`
+      : '';
+    return `Gemini status: ${obj.state || 'unknown'} · model: ${obj.model || 'unknown'}${usageLine}`;
+  }
+  if (toolName === 'audit.doctor' && value && typeof value === 'object') {
+    const obj = value as {
+      checks?: Array<{ id?: string; label?: string; status?: string; detail?: string }>;
+    };
+    const checks = Array.isArray(obj.checks) ? obj.checks : [];
+    const online = checks.find((c) => c.id === 'online_github');
+    if (online) {
+      return `GitHub online check: [${String(online.status || 'info').toUpperCase()}] ${online.detail || ''}`.trim();
+    }
+    if (checks.length > 0) {
+      return checks
+        .slice(0, 12)
+        .map((c) => `  • [${String(c.status || 'info').toUpperCase()}] ${c.label || c.id}: ${c.detail || ''}`)
+        .join('\n');
+    }
+  }
   if (toolName === 'ai.transcribe' && value && typeof value === 'object') {
     const obj = value as {
       transcripts?: Array<{ id?: number; file?: string; text?: string; transcript?: string }>;
@@ -2182,12 +2218,19 @@ export async function executeAgentAction(
           };
         }
         case 'tokens': {
+          let usageToday: ReturnType<typeof db.getAiUsageSummary> | null = null;
+          try {
+            usageToday = db.getAiUsageSummary();
+          } catch {
+            usageToday = null;
+          }
           return {
             ok: true,
             controlId,
             message: sessionMemory.formatTokensReport({
               sessionTokens,
               localSavedCount,
+              usageToday,
             }),
           };
         }

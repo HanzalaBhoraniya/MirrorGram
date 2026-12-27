@@ -165,16 +165,16 @@ export function buildStage1SystemPrompt(
     'Rules:',
     '- Saved channels/list accounts(account.list)=>channel (never auth.vault).',
     '- Noisy/messy/high-unread channels or "clean up"/"clearn up" account=>chat,inbox (never clean).',
-    '- Delete msgs in one chat=>clean (+msg for specific text/phrases/typos).',
-    '- Spoken/audio/voice/transcript or indexed Q&A=>ai (+msg/channel if needed).',
-    '- Incoming DMs/unreads=>inbox (never mark_read unless asked).',
+    '- Delete msgs in one chat=>clean (+msg for text/typos).',
+    '- Spoken/audio/voice/transcript or indexed Q&A=>ai (+msg/channel).',
+    '- DMs/unreads=>inbox (never mark_read unless asked).',
     '- Login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff.',
     '- CLI update/upgrade/newer version=>update.',
-    '- UI/mode/model/theme/tokens/compact/clear/copy/status/manual/help/exit=>app. HAS ask/smart/turbo; never call listed controls unrecognized or claim auto speed optimization.',
-    '- Imperative tasks: pick domain; never deflect.',
-    '- Capability/yes-no/creator/info/unsupported: domains:[] + short direct_reply.',
-    '- Recall/earlier chat("remember","start link","recap")=>app (session.recall); never guess links.',
-    '- Never force-map unrelated domains or claim live state without a tool.',
+    '- UI/mode/model/theme/tokens/compact/clear/copy/status/manual/help/exit=>app. HAS ask/smart/turbo; never claim "automatically optimizes speeds" or call listed controls unrecognized.',
+    '- Imperative: pick domain; never deflect.',
+    '- Capability/yes-no/creator/info: domains:[] + direct_reply.',
+    '- Recall("remember","start link","recap")=>app (session.recall).',
+    '- Never force-map unrelated domains or guess live state.',
     'Domains:',
     ...domainLines,
     `[APP CONTROLS] ${buildCompactAppControlsSummary()}`,
@@ -324,6 +324,7 @@ export interface LocalReadOnlyOneLinerMatch {
     | 'ai.status'
     | 'audit.logs'
     | 'audit.db_verify'
+    | 'audit.doctor'
     | 'update.check';
   args: Record<string, unknown>;
   summary: string;
@@ -394,6 +395,11 @@ const LOCAL_ALIVE_PING_RE =
 
 const LOCAL_GREETING_RE =
   /^(?:hi+|hello+|hey+|yo+|sup+|good\s+(?:morning|afternoon|evening)|bye+|exit|quit|help|examples?)[!.?\s]*$/i;
+
+const LOCAL_SYMBOL_OR_EMOJI_ONLY_RE = /^[^\p{L}\p{N}]+$/u;
+
+const LOCAL_BANTER_SLANG_RE =
+  /^(?:bruh+|bro+|dude|meh|idk|bored|wtf+|fr+|frfr|no\s+cap|cap|sus|dead|rip|gg+|oof+|sheesh|bet|nah+|nope|huh|what|wait|same|mood|yawn|zzz+|test|testing|hello\s+world)[!.?\s]*$/i;
 
 const REAL_ACTION_TARGET_GUARD_RE =
   /\b(?:list|show|get|fetch|find|search|read|check|audit)\s+(?:my\s+|all\s+|recent\s+|last\s+)?(?:channels?|chats?|messages?|videos?|unreads?|logs?|accounts?|members?|folders?|files?|pdfs?|backups?|groups?|dialogs?)\b/i;
@@ -504,6 +510,22 @@ export function detectLocalGreetingOrHelp(
     return "Yes, I'm online and ready! What would you like to do?";
   }
 
+  // 6b. Pure emoji/punctuation or short bored banter (0 tok · local)
+  if (
+    text.length <= 32 &&
+    !text.startsWith('/') &&
+    !REAL_ACTION_TARGET_GUARD_RE.test(text) &&
+    !REAL_MUTATION_GUARD_RE.test(text) &&
+    (LOCAL_SYMBOL_OR_EMOJI_ONLY_RE.test(text) || LOCAL_BANTER_SLANG_RE.test(text))
+  ) {
+    return [
+      `I'm right here (v${version}) — try something real:`,
+      '  • "list channels"',
+      '  • "check unread"',
+      '  • "count deleted accounts"',
+    ].join('\n');
+  }
+
   // 7. Greetings, goodbye & bare help
   if (!LOCAL_GREETING_RE.test(text)) return null;
   if (/^(?:bye+|exit|quit)[!.?\s]*$/i.test(text)) {
@@ -584,6 +606,17 @@ export function detectLocalReadOnlyOneLiner(
   }
   if (/^(?:verify\s+db|check\s+db|db\s+verify)$/.test(text)) {
     return { tool: 'audit.db_verify', args: {}, summary: 'Verifying SQLite database' };
+  }
+  if (
+    /\b(?:github|repo(?:sitory)?)\b/.test(text) &&
+    /\b(?:prove|verify|check|exists?|real|online|reach(?:able)?|live|http)\b/.test(text) &&
+    !/\b(?:download|backup|delete|send|forward|clone|fork|star|push|pull)\b/.test(text)
+  ) {
+    return {
+      tool: 'audit.doctor',
+      args: { online: true },
+      summary: 'Checking GitHub Releases & repo reachability online',
+    };
   }
   const updateNormalized = text
     .replace(/\b(?:please|pls|kindly|can\s+you|could\s+you|the|my|this)\b/g, ' ')
@@ -994,6 +1027,10 @@ export function buildStage2SystemPrompt(
       ? ['- broadcast.run: NEVER pass group/-g when sending ad-hoc to --to <id>; NEVER invent \\${...} escapes on Windows.']
       : []),
     '- DISCOVER FIRST for account cleanup: call chat.audit_dialogs before asking, then offer mute/archive/folder/leave.',
+    ...(domains.includes('clean') || domains.includes('chat')
+      ? ['- Count/preview deleted accounts or own msgs without deleting: call clean.deleted_accounts_preview or clean.my_messages_preview (NEVER chat.audit_dialogs or inbox.unread).']
+      : []),
+    '- Follow-ups: never repeat your previous reply verbatim; add new evidence or offer a live check (e.g. audit.doctor(online:true) for GitHub proof).',
     '- UI controls (ask/smart/turbo mode, model, /auto, theme, tokens, memory, compact, clear, copy, status, manual, help, exit)=>app.*.',
     '- Recall from session.recall: match exact entity label & turn number; NEVER substitute end/last for start/thumbnail/first; if missing say honestly not recorded.',
     'Shapes:',

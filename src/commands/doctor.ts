@@ -239,7 +239,9 @@ export async function runDoctorChecks(opts: {
         id: 'online_github',
         label: 'GitHub Releases (online)',
         status: res.ok ? 'ok' : 'warn',
-        detail: res.ok ? 'Reachable (HTTP 200)' : `HTTP ${res.status}`,
+        detail: res.ok
+          ? `Reachable (HTTP ${res.status}) — https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest`
+          : `HTTP ${res.status}`,
         ...(res.ok ? {} : { fix: 'mirrorgram update --check' }),
       });
     } catch {

@@ -190,7 +190,7 @@ export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
   { domain: 'inbox', summary: 'Unread DMs/chats, mark_read, mute/unmute dialogs', status: 'core' },
   { domain: 'launch', summary: 'Group rules/slowmode/perms/mod-bot preflight', status: 'core' },
   { domain: 'ai', summary: 'Gemini status, index, ask, digest, transcribe', status: 'core' },
-  { domain: 'clean', summary: 'Delete msgs INSIDE one chat (service/regex/own). Does NOT find, mute, archive, or leave channels.', status: 'core' },
+  { domain: 'clean', summary: 'Delete or count/preview own msgs, service notices & deleted-account DMs in a chat/account (not channel declutter).', status: 'core' },
   { domain: 'broadcast', summary: 'Paced DM campaigns (dry-run first)', status: 'core' },
   { domain: 'away', summary: 'DM auto-responder', status: 'core' },
   { domain: 'schedule', summary: 'List/add/remove scheduled msgs', status: 'core' },
@@ -1256,7 +1256,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'ai',
     riskTier: 'read',
     status: 'core',
-    summary: 'Read cached Gemini connection status, active model ID, and local archive stats (offline).',
+    summary: 'Read cached Gemini connection status, active model ID, usage_today tokens, and local archive stats (offline).',
     paramsSchema: {
       type: 'object',
       properties: {},
@@ -1270,6 +1270,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         ignoreConfig: ctx.globalOpts.ignoreConfig,
       });
       const stats = db.getAiArchiveStats();
+      const usageToday = db.getAiUsageSummary();
       return {
         state: cached.state,
         model: cached.modelId,
@@ -1277,6 +1278,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         key_source: cached.keySource,
         last_latency_ms: cached.lastLatencyMs,
         last_checked_at: cached.lastCheckedAt,
+        usage_today: usageToday,
         archive: stats,
       };
     },
@@ -2213,6 +2215,77 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       pushFlag(argv, '--format', params.format);
       pushFlag(argv, '--account', params.account);
       return runCliSubcommandInProcess(argv, ctx);
+    },
+  },
+  {
+    name: 'clean.deleted_accounts_preview',
+    domain: 'clean',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Read-only. Count and list ALL deleted-account DMs (read and unread, up to 500 dialogs) WITHOUT purging anything.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram clean deleted-accounts', [
+        optFlag('--account', p.account),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['clean', 'deleted-accounts'];
+      pushFlag(argv, '--account', params.account);
+      return runCliSubcommandInProcess(argv, ctx, { forceDryRun: true });
+    },
+  },
+  {
+    name: 'clean.my_messages_preview',
+    domain: 'clean',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Read-only. Count and preview your own messages in a chat matching a date/regex WITHOUT deleting anything.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        chat: { type: 'string', description: 'Target chat title, ID, @username, or "me"' },
+        before: { type: 'string', description: 'Match messages strictly before YYYY-MM-DD' },
+        match: { type: 'string', description: 'Only match messages matching regex' },
+        limit: { type: 'number', description: 'Max messages to scan (1-2000)', default: 500, minimum: 1, maximum: 2000 },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['chat'],
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      chat: { type: 'string', required: true, maxLen: 200 },
+      before: { type: 'string', pattern: SAFE_DATE_RE, patternHint: 'YYYY-MM-DD' },
+      match: { type: 'string', allowShellMeta: true, maxLen: 200 },
+      limit: { type: 'int', min: 1, max: 2000 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram clean my-messages', [
+        optFlag('-c', p.chat),
+        optFlag('--before', p.before),
+        optFlag('--match', p.match),
+        optFlag('--limit', p.limit),
+        optFlag('--account', p.account),
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => {
+      const argv = ['clean', 'my-messages'];
+      pushFlag(argv, '-c', params.chat);
+      pushFlag(argv, '--before', params.before);
+      pushFlag(argv, '--match', params.match);
+      pushFlag(argv, '--limit', params.limit);
+      pushFlag(argv, '--account', params.account);
+      return runCliSubcommandInProcess(argv, ctx, { forceDryRun: true });
     },
   },
   {

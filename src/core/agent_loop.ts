@@ -52,6 +52,7 @@ import type { AgentChatUiAdapter } from './chat_ui.ts';
 import { db } from './db.ts';
 import {
   formatAppControlSlashCommand,
+  getAppControlBySlash,
   matchDirectAppControlIntent,
   requiresAppControlConfirmation,
   type AppControlDispatcher,
@@ -1269,13 +1270,43 @@ export async function runTwoStageAgentLoop(options: {
   const runInner = async (): Promise<TwoStageLoopResult> => {
 
   // Zero-token fast path 0.5: Direct user-input App Controls (raw user text ONLY — never Telegram/tool data)
-  const directControl = usedFollowUp ? null : matchDirectAppControlIntent(rawRequest);
+  // Also intercept exact `/slash` commands (e.g. `/tokens`, `/help`, `/status`, `/mode turbo`) before hitting Gemini.
+  const slashControlMatch = (() => {
+    const trimmed = String(rawRequest || '').trim();
+    if (!trimmed.startsWith('/')) return null;
+    const parts = trimmed.split(/\s+/);
+    const def = getAppControlBySlash(parts[0]);
+    if (!def) return null;
+    const arg = parts.slice(1).join(' ').trim();
+    const rawParams: Record<string, unknown> = {};
+    if (arg) {
+      if (def.id === 'mode') rawParams.mode = arg;
+      else if (def.id === 'theme') rawParams.theme = arg;
+      else if (def.id === 'model') rawParams.model = arg;
+    }
+    const validated = def.validate(rawParams);
+    return {
+      id: def.id,
+      params: validated.ok ? validated.params : {},
+      summary: def.summary,
+      requiresConfirmation: false,
+      source: 'slash' as const,
+    };
+  })();
+  const directControl = usedFollowUp
+    ? null
+    : slashControlMatch ??
+      (() => {
+        const m = matchDirectAppControlIntent(rawRequest);
+        return m ? { ...m, source: 'direct_user' as const } : null;
+      })();
   if (directControl && options.onAppControl) {
     const currentMode: ExecutionMode = options.executionMode ?? 'ask';
     const eqCmd = formatAppControlSlashCommand(directControl.id, directControl.params);
     const mustConfirm =
-      directControl.requiresConfirmation ||
-      requiresAppControlConfirmation(directControl.id, directControl.params, currentMode, 'direct_user');
+      directControl.source !== 'slash' &&
+      (directControl.requiresConfirmation ||
+        requiresAppControlConfirmation(directControl.id, directControl.params, currentMode, 'direct_user'));
 
     if (mustConfirm) {
       const confirmDecision: Stage2ConfirmPlanDecision = {
@@ -1347,7 +1378,7 @@ export async function runTwoStageAgentLoop(options: {
     }
 
     const execRes = await options.onAppControl(directControl.id, directControl.params, {
-      source: 'direct_user',
+      source: directControl.source,
       interactive: !options.nonInteractive,
     });
     recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
