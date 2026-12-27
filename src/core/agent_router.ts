@@ -54,6 +54,7 @@ export function buildAssistantIdentityInstruction(runtime?: AssistantRuntimeMeta
 }
 
 export const MAX_STAGE1_DOMAINS = 3;
+export const MAX_STAGE1_COMPOUND_DOMAINS = 6;
 export const DEFAULT_MAX_AGENT_TURNS_V2 = 12;
 export const DEFAULT_MAX_READ_TOOLS_PER_TURN = 8;
 
@@ -159,18 +160,20 @@ export function buildStage1SystemPrompt(
 
   const lines = [
     buildAssistantIdentityPrefix(runtime?.version),
-    'Stage-1 Router. Strict JSON only (no fences): {"domains":["..."],"handoff":"topic|null","direct_reply":"text|null"}. Max 3 domains.',
+    'Stage-1 Router. Strict JSON only (no fences): {"domains":["..."],"handoff":"topic|null","direct_reply":"text|null"}. Pick up to 3 domains (up to 6 for compound multi-step prompts).',
     `Handoff(empty domains):${handoffKeys.join(',')}`,
     'Rules:',
     '- Saved channel ops or list Telegram accounts(account.list)=>channel (NEVER auth.vault).',
     '- Find noisy/messy/high-unread/inactive joined channels or "clean up"/"clearn up"/declutter account=>chat,inbox (NEVER clean).',
     '- Delete msgs INSIDE one chat=>clean.',
+    '- Spoken/audio/voice/transcript content or indexed answers (without downloading)=>ai (include ai with msg/channel when searching channel audio/transcripts).',
     '- Read/check incoming DMs or unreads=>inbox (NEVER mark_read unless asked).',
     '- Login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff.',
     '- MirrorGram CLI update/upgrade/newer version=>update.',
     '- UI/mode/model/theme/tokens/compact/clear/copy/status/manual/help/exit=>app. MirrorGram HAS ask/smart/turbo modes; NEVER claim listed controls are unrecognized or that MirrorGram "automatically optimizes speeds".',
     '- Imperative tasks: ALWAYS pick domain; NEVER deflect ("channel configuration command", "run in terminal").',
-    '- Pure capability checks, yes/no confirmations, memory recall ("do you remember that post?"), creator/info/unsupported: return domains:[] + concise direct_reply (NO Stage 2).',
+    '- Pure capability checks, yes/no confirmations, creator/info/unsupported: return domains:[] + concise direct_reply (NO Stage 2).',
+    '- Recall/earlier conversation ("do you remember", "start link", "recap session")=>app (session.recall). NEVER guess earlier links.',
     '- NEVER force-map onto the closest-sounding unrelated domain or claim live state without a tool.',
     'Domains:',
     ...domainLines,
@@ -184,7 +187,21 @@ export function buildStage1SystemPrompt(
   return lines.join('\n');
 }
 
-export function parseStage1RouteOutput(rawText: string): Stage1RouteResult {
+export function isCompoundMultiDomainPrompt(text: string): boolean {
+  const clean = String(text || '').trim();
+  if (!clean) return false;
+  const numberedItems = clean.match(/(?:^|\s)\d+[.)]\s+\S+/g) || [];
+  if (numberedItems.length >= 3) return true;
+  const separators = clean.match(/[,;]\s+/g) || [];
+  const conjunctions = clean.match(/\b(?:and|plus|also|then)\b/gi) || [];
+  return separators.length >= 2 || (separators.length >= 1 && conjunctions.length >= 2) || conjunctions.length >= 3;
+}
+
+export function parseStage1RouteOutput(
+  rawText: string,
+  options: { maxDomains?: number } = {}
+): Stage1RouteResult {
+  const maxDomains = Math.max(1, Math.min(10, options.maxDomains ?? MAX_STAGE1_DOMAINS));
   const cleaned = stripJsonFence(rawText);
   let parsed: unknown;
   try {
@@ -207,7 +224,7 @@ export function parseStage1RouteOutput(rawText: string): Stage1RouteResult {
     if (!VALID_DOMAIN_SET.has(norm) || seen.has(norm)) continue;
     seen.add(norm);
     domains.push(norm as ActionDomain);
-    if (domains.length >= MAX_STAGE1_DOMAINS) break;
+    if (domains.length >= maxDomains) break;
   }
 
   let handoff: string | null = null;
@@ -568,9 +585,13 @@ export function detectLocalReadOnlyOneLiner(
   if (/^(?:verify\s+db|check\s+db|db\s+verify)$/.test(text)) {
     return { tool: 'audit.db_verify', args: {}, summary: 'Verifying SQLite database' };
   }
+  const updateNormalized = text
+    .replace(/\b(?:please|pls|kindly|can\s+you|could\s+you|the|my|this)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (
-    /^(?:mirrorgram\s+-[uU]|mirrorgram\s+update(?:\s+--check)?|update\s+mirrorgram|upgrade\s+mirrorgram|update\s+cli|upgrade\s+cli|check\s+(?:for\s+)?updates?|check\s+mirrorgram\s+updates?|is\s+mirrorgram\s+up\s+to\s+date|is\s+there\s+a\s+newer\s+version\s+of\s+mirrorgram|any\s+(?:new\s+)?mirrorgram\s+update)$/.test(
-      text
+    /^(?:mirrorgram\s+-[uU]|mirrorgram\s+update(?:\s+--check)?|(?:update|upgrade)\s+(?:mirrorgram(?:\s+(?:cli|app))?|cli|app)|check\s+(?:for\s+)?(?:mirrorgram\s+)?updates?(?:\s+for\s+mirrorgram)?|is\s+mirrorgram\s+up\s+to\s+date|is\s+there\s+a?\s*newer\s+version\s+of\s+mirrorgram|any\s+(?:new\s+)?mirrorgram\s+update)$/.test(
+      updateNormalized
     )
   ) {
     return {
@@ -580,6 +601,27 @@ export function detectLocalReadOnlyOneLiner(
     };
   }
   return null;
+}
+
+const SESSION_RECALL_TRIGGER_RE =
+  /\b(?:do(?:es)?\s+you\s+(?:also\s+)?remember|remember\s+(?:the|that|my|our|what|when|which)|what\s+do\s+you\s+remember|things?\s+you\s+remember|what\s+did\s+i\s+(?:say|share|send|mention|ask)|what\s+(?:we|i)\s+(?:discussed|talked\s+about|shared\s+earlier)|earlier\s+(?:post|link|message|msg|video|channel|turn|conversation|chat)|previous\s+(?:post|link|message|msg|video|channel)|(?:start|first|opening|thumbnail|thumnail)\s+(?:post\s+)?link|recap\s+(?:this|our)\s+(?:session|chat|conversation)|session\s+recap|what\s+was\s+(?:the|that)\s+(?:.+?\s+)?(?:i|we)\s+(?:shared|sent|mentioned|posted|said)|before\s+(?:in\s+this\s+chat|earlier))\b/i;
+
+/**
+ * Detects explicit user questions asking about earlier turns/links/facts in the
+ * current RAM-only session (triggers zero-network `session.recall`).
+ */
+export function isSessionRecallRequest(userRequest: string): boolean {
+  const clean = String(userRequest || '').trim();
+  if (!clean || clean.length > 260) return false;
+  if (
+    /\b(?:download|backup|relay|forward|delete|mute|unmute|archive|leave|broadcast|schedule|watch\s+start|export|catalog|rebrand)\b/i.test(
+      clean
+    ) &&
+    !/\b(?:remember|recap|what\s+did\s+i|earlier\s+(?:post|link|message))\b/i.test(clean)
+  ) {
+    return false;
+  }
+  return SESSION_RECALL_TRIGGER_RE.test(clean);
 }
 
 export async function runStage1DomainRouter(options: {
@@ -624,12 +666,15 @@ export async function runStage1DomainRouter(options: {
     { role: 'user', content: userContent },
   ];
 
+  const maxDomains = isCompoundMultiDomainPrompt(safeRequest)
+    ? MAX_STAGE1_COMPOUND_DOMAINS
+    : MAX_STAGE1_DOMAINS;
   let lastErr = '';
   for (let attempt = 0; attempt < 2; attempt++) {
     const resp = await invokeAi(messages, options.config);
     options.onAiResponse?.(resp);
     try {
-      return parseStage1RouteOutput(resp.text);
+      return parseStage1RouteOutput(resp.text, { maxDomains });
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
       if (attempt === 0) {
@@ -727,22 +772,105 @@ export const ACCOUNT_DECLUTTER_FOLLOW_UP_OPTIONS: readonly string[] = [
 const IN_CHAT_MESSAGE_CLEAN_RE =
   /\b(?:service\s+(?:messages?|notices?)|join\s*\/\s*leave|pin\s+notices?|my\s+(?:own\s+)?messages?|dead[\s-]?account\s+dms?|deleted[\s-]?accounts?|older\s+than\s+\d+\s*[dwm]|regex|bulk\s+delete\s+my\s+messages)\b/i;
 
+const SPECIFIC_CHANNEL_OR_PERM_CHECK_RE =
+  /\b(?:permissions?|perms?|admin\s+rights?|can\s+(?:i\s+)?(?:post|read|forward|edit|delete)|unread\s+status|status\s+for\b|(?:channel|group|chat)\s+(?:with\s+title|named|called|titled)\b)\b/i;
+
+const SPECIFIC_TARGET_TOKEN_RE =
+  /(?:https?:\/\/(?:t|telegram)\.me\/|-100\d{5,}|@[A-Za-z][A-Za-z0-9_]{2,}|#\d{2,}|[\u{1D400}-\u{1D7FF}])/u;
+
 const ACCOUNT_DECLUTTER_SUBJECT_RE =
-  /\b(?:messy|noisy|spammy|spam|cluttered|clutter|high[\s-]?unread|high[\s-]?volume|keep(?:s)?\s+posting|posting\s+posts|too\s+many\s+posts|inactive\s+channels?|declutter|organize\s+(?:my|the)\s+(?:account|channels?|dialogs?|chats?)|(?:clean|clearn|cleen|tidy)\s+up\s+(?:my|the)\s+(?:account|telegram|dialogs?|channels?))\b/i;
+  /\b(?:messy|noisy|spammy|spam|cluttered|clutter|high[\s-]?unread|high[\s-]?volume|keep(?:s)?\s+posting|posting\s+posts|too\s+many\s+posts|inactive\s+channels?|declutter|organize\s+(?:my|the)\s+(?:account|channels?|dialogs?|chats?)|(?:clean|clearn|cleen|tidy)\s+up\s+(?:my|the|account\s+\d+)\s*(?:account|telegram|dialogs?|channels?)?|(?:clean|clearn|cleen|tidy)\s+up\s+account\s+\S+)\b/i;
+
+const DECLUTTER_QUALIFIER_RE =
+  /\b(?:clean|clearn|cleen|tidy|declutter|noise|noisy|spam|spammy|messy|posting|inactive|dormant|high[\s-]?unread|too\s+many\s+unread|most\s+unread)\b/i;
+
+/**
+ * Extracts a natural-language account selector (e.g. "Account 4", "@latens0x", "+15551234567")
+ * from prompt text when the CLI `--account` flag was not passed.
+ */
+export function extractAccountSelectorFromPrompt(
+  text: string,
+  knownAccounts: ReadonlyArray<{ first_name?: string | null; last_name?: string | null; username?: string | null; phone?: string | null; masked_phone?: string | null }> = []
+): string | null {
+  const clean = String(text || '').trim();
+  if (!clean) return null;
+
+  // 1. Match known connected accounts first (longest label wins)
+  const candidates: Array<{ needle: string; value: string }> = [];
+  for (const acc of knownAccounts) {
+    const first = (acc.first_name || '').trim();
+    const last = (acc.last_name || '').trim();
+    const full = [first, last].filter(Boolean).join(' ').trim();
+    const user = (acc.username || '').trim().replace(/^@+/, '');
+    const phone = (acc.phone || '').trim();
+    if (full && full.length >= 3) candidates.push({ needle: full, value: full });
+    if (first && first.length >= 3) candidates.push({ needle: first, value: first });
+    if (user && user.length >= 3) {
+      candidates.push({ needle: `@${user}`, value: `@${user}` });
+      candidates.push({ needle: user, value: `@${user}` });
+    }
+    if (phone && phone.replace(/\D/g, '').length >= 7) {
+      candidates.push({ needle: phone, value: phone });
+    }
+  }
+  candidates.sort((a, b) => b.needle.length - a.needle.length);
+  const lower = clean.toLowerCase();
+  for (const c of candidates) {
+    const escaped = c.needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:^|[^A-Za-z0-9_@+])${escaped}(?:$|[^A-Za-z0-9_])`, 'i');
+    if (re.test(clean) && lower.includes(c.needle.toLowerCase())) {
+      return c.value;
+    }
+  }
+
+  // 2. Explicit numbered / labeled account pattern (e.g. "clean up Account 4", "on account 4", "for Account 2")
+  const explicitNum = clean.match(
+    /\b(?:(?:on|for|in|from|with|use|clean(?:ing)?\s+up|clearn\s+up|tidy\s+up|declutter)\s+)?(account\s+#?\d{1,3})\b/i
+  );
+  if (explicitNum && explicitNum[1]) {
+    return explicitNum[1].replace(/\s+#/, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // 3. Explicit phone number with leading + (skip -100 channel IDs)
+  const phoneMatch = clean.match(/(?:^|\s)(\+\d{7,15})(?=$|\s|[,.!?])/);
+  if (phoneMatch && phoneMatch[1]) {
+    return phoneMatch[1];
+  }
+
+  // 4. Explicit "on/for/from account <token>" when not "my/the/this/a/all"
+  const namedAcct = clean.match(
+    /\b(?:on|for|in|from|with)\s+account\s+(["']?)([A-Za-z0-9_.@+-]{3,40})\1/i
+  );
+  if (namedAcct && namedAcct[2] && !/^(?:my|the|this|that|all|any|our|your|status|list|info|settings?)$/i.test(namedAcct[2])) {
+    return namedAcct[2];
+  }
+
+  return null;
+}
 
 /**
  * Detects account-level channel/dialog hygiene & declutter requests (tolerating typos like "clearn up"),
- * while explicitly excluding in-chat message deletion requests meant for `clean.*`.
+ * while explicitly excluding in-chat message deletion requests meant for `clean.*` AND specific
+ * channel permission / unread-status lookups.
  */
 export function isAccountDeclutterIntent(text: string): boolean {
   const clean = String(text || '').trim();
   if (!clean) return false;
   if (IN_CHAT_MESSAGE_CLEAN_RE.test(clean)) return false;
+  if (SPECIFIC_CHANNEL_OR_PERM_CHECK_RE.test(clean)) return false;
+  if (
+    SPECIFIC_TARGET_TOKEN_RE.test(clean) &&
+    !/\b(?:messy|noisy|spammy|declutter|keep(?:s)?\s+posting|posting\s+posts|too\s+many\s+posts|high[\s-]?unread|inactive\s+channels?)\b/i.test(
+      clean
+    )
+  ) {
+    return false;
+  }
   if (ACCOUNT_DECLUTTER_SUBJECT_RE.test(clean)) return true;
   if (
     /\b(?:find|audit|list|show|identify|spot|check)\b/i.test(clean) &&
     /\b(?:channels?|groups?|dialogs?|chats?)\b/i.test(clean) &&
-    /\b(?:clean|clearn|cleen|tidy|declutter|noise|noisy|spam|messy|posting|inactive|unread)\b/i.test(clean)
+    DECLUTTER_QUALIFIER_RE.test(clean)
   ) {
     return true;
   }
@@ -824,7 +952,7 @@ const CLI_QUICK_REFERENCE = [
   'auth login|logout|vault --status|auth status (NEVER "account login")',
   'backup run -s <src> -d <dst> [--relay-only] [--rebrand] [--range <r>] (use --relay-only for protected/noforwards channels, NEVER "--protected")',
   'backup audit | backup sync | channel list|import|create|repair|permissions',
-  'download -s <src> --dir <dir> [--from <id>] [--to <id>] [--accounts all]',
+  'download -s <src> --dir <dir> [--from <id>] [--to <id>] (--from <= --to; never reversed) [--threads <1-8>] [--accounts all]',
   'watch start -s <src> -d <dst> [--rebrand]',
   'ai setup|model|status|index|ask|digest|transcribe',
   'schedule add|list|remove | note add | group create|add|list|show|remove',
@@ -854,12 +982,18 @@ export function buildStage2SystemPrompt(
     'MirrorGram AI Operator — NEVER act as a passive help-doc chatbot. Strict JSON only (no fences).',
     'Rules:',
     '- Never invent IDs/counts/sizes/names or run arbitrary shell/code; inspect via call_tool first.',
+    '- chat.resolve ONLY returns peer metadata and NEVER inspects messages—ALWAYS call msg.search or msg.read before claiming any phrase/message was or was not found.',
     '- Secrets/login/vault/API key=>handoff. NEVER pass empty strings ("") or placeholders—call ask_user.',
     '- Multi-part read checks: call read tools, then synthesize one direct_reply (never put read tools in confirm_plan).',
     '- Imperative tasks: call tool, ask_user, confirm_plan, or handoff; pipe via "$step<N>.<out>".',
     '- Course end or total size/GB/counts for #X..#Y: call msg.scan_range or download.preflight ONCE and read totalSizeBinary/countsByType—NEVER crawl forward with repeated msg.read calls.',
+    '- Ranges & threads: download requires --from <= --to (flag reversed ranges, do not emit invalid --from 4 --to 2) and --threads is 1-8.',
+    ...(domains.includes('broadcast')
+      ? ['- broadcast.run: NEVER pass group/-g when sending ad-hoc to --to <id>; NEVER invent \\${...} escapes on Windows.']
+      : []),
     '- DISCOVER FIRST for account cleanup: call chat.audit_dialogs before asking, then offer mute/archive/folder/leave.',
-    '- UI controls (ask/smart/turbo mode, model, /auto, theme, tokens, compact, clear, copy, status, manual, help, exit)=>app.*.',
+    '- UI controls (ask/smart/turbo mode, model, /auto, theme, tokens, memory, compact, clear, copy, status, manual, help, exit)=>app.*.',
+    '- Recall from session.recall: match exact entity label & turn number; NEVER substitute end/last for start/thumbnail/first; if missing say honestly not recorded.',
     'Shapes:',
     '{"type":"call_tool","tool":"<read>","args":{},"thought_summary":"short"}',
     '{"type":"direct_reply","message":"..."}',

@@ -176,7 +176,26 @@ test('Capability fast-path runs locally with 0 AI calls AND records turn in Sess
   assert.equal(mem.turns.length, 2);
   assert.match(mem.turns[0].text, /what things you can do for me/i);
 
-  // Follow-up recall receives [SESSION CONTEXT] while static system prompt stays unchanged at top
+  // Previous-message recall hits the zero-token RAM-only session.recall fast-path (0 AI calls)
+  const recallRes = await runTwoStageAgentLoop({
+    userRequest: 'what did we discuss in the previous message?',
+    config: cfg,
+    sessionMemory: mem,
+    callAiStage1: async () => {
+      stage1Calls++;
+      throw new Error('Expected zero-token session.recall fast-path for previous message recall');
+    },
+    runReadTool: async () => ({}),
+    askUser: async () => null,
+    confirmPlan: async () => false,
+  });
+  assert.equal(stage1Calls, 0);
+  assert.equal(recallRes.status, 'local_tool');
+  assert.equal(recallRes.localToolName, 'session.recall');
+  assert.equal(recallRes.localFastPath, true);
+  assert.match(JSON.stringify(recallRes.localToolResult), /what things you can do for me/i);
+
+  // Normal follow-up turn receives [SESSION CONTEXT] while static system prompt stays unchanged at top
   let seenSystemPrompt = '';
   let seenUserPrompt = '';
   const staticSys = buildStage1SystemPrompt({
@@ -184,7 +203,7 @@ test('Capability fast-path runs locally with 0 AI calls AND records turn in Sess
     modelMode: cfg.modelMode === 'auto' ? 'auto' : 'manual',
   });
   const second = await runTwoStageAgentLoop({
-    userRequest: 'what did we discuss in the previous message?',
+    userRequest: 'tell me more about the first option',
     config: cfg,
     sessionMemory: mem,
     callAiStage1: async (messages) => {

@@ -872,6 +872,8 @@ export function isHeavyReasoningModel(modelId: string): boolean {
   const lower = String(modelId || '').trim().toLowerCase().replace(/^models\//, '');
   return (
     /^gemini-4(?:[.-]|$)/.test(lower) ||
+    /^gemma-4(?:[.-]|$)/.test(lower) ||
+    /^gemma-(?:2|3|4)(?:[.-]|$)/.test(lower) ||
     /\b(helium|hydrogen|neon|carbon|argon)\b/.test(lower) ||
     /\bpro\b/.test(lower)
   );

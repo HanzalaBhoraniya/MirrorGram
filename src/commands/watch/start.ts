@@ -13,6 +13,7 @@ import {
 } from '../../../server/imageValidation.ts';
 import { jobManager } from '../../../server/jobManager.ts';
 import {
+  discoverRolesForPair,
   findWorkingAccountForChannel,
   resolveChannelForAccount,
 } from '../../../server/telegramClient.ts';
@@ -353,6 +354,7 @@ export async function executeWatchAction(
   let pollInFlight = false;
   let lastSeenChannelId = 0;
   let readerClient: TelegramClient | null = null;
+  let cachedRoles: Awaited<ReturnType<typeof discoverRolesForPair>> | null = null;
   let eventHandler: ((event: NewMessageEvent) => void) | null = null;
   let eventBuilder: NewMessage | null = null;
 
@@ -417,8 +419,8 @@ export async function executeWatchAction(
             destRecord.title
           )}${topicId ? ` (Topic #${topicId})` : ''}...`
         );
-        try {
-          await runBackupJob({
+        const runMirror = async () =>
+          runBackupJob({
             sourceId: sourceRec.channel_id,
             destId: destRecord.channel_id,
             sourceChannel: sourceRec,
@@ -431,12 +433,51 @@ export async function executeWatchAction(
             coverPathOverride,
             syncList: Boolean(cmdOpts.syncList),
             filter: filter.isActive ? filter : undefined,
+            sharedPool: pool,
+            prediscoveredRoles: cachedRoles ?? undefined,
+            skipHeadCount: true,
             captionTransform,
             filenameTransform,
           });
+        try {
+          let outcomeSummary: string;
+          try {
+            outcomeSummary = await runMirror();
+          } catch (firstErr) {
+            const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+            if (/CHANNEL_INVALID|AUTH_KEY|CONNECTION/i.test(firstMsg) && !abortController.signal.aborted) {
+              cachedRoles = await discoverRolesForPair(sourceRec, destRecord, pool).catch(() => null);
+              outcomeSummary = await runMirror();
+            } else {
+              throw firstErr;
+            }
+          }
+          if (/^Paused\b/i.test(outcomeSummary)) {
+            errorCount++;
+            writeLog(globalOpts, 'warn', `Live mirror paused for #${startId}–#${endId}: ${outcomeSummary}`);
+            if (globalOpts.json) {
+              process.stdout.write(
+                `${JSON.stringify({
+                  event: 'error',
+                  start_id: startId,
+                  end_id: endId,
+                  error: outcomeSummary,
+                  timestamp: new Date().toISOString(),
+                })}\n`
+              );
+            }
+            return;
+          }
           mirroredCount += endId - startId + 1;
           lastMirroredId = Math.max(lastMirroredId, endId);
           db.flush();
+          writeLog(
+            globalOpts,
+            'success',
+            `Mirrored live post ${startId === endId ? `#${startId}` : `#${startId}–#${endId}`} → ${c.bold(
+              destRecord.title
+            )}.`
+          );
           if (globalOpts.json) {
             process.stdout.write(
               `${JSON.stringify({
@@ -444,6 +485,7 @@ export async function executeWatchAction(
                 start_id: startId,
                 end_id: endId,
                 topic_id: topicId ?? null,
+                summary: outcomeSummary,
                 timestamp: new Date().toISOString(),
               })}\n`
             );
@@ -453,6 +495,17 @@ export async function executeWatchAction(
           errorCount++;
           const msg = err instanceof Error ? err.message : String(err);
           writeLog(globalOpts, 'error', `Live mirror failed for #${startId}–#${endId}: ${msg}`);
+          if (globalOpts.json) {
+            process.stdout.write(
+              `${JSON.stringify({
+                event: 'error',
+                start_id: startId,
+                end_id: endId,
+                error: msg,
+                timestamp: new Date().toISOString(),
+              })}\n`
+            );
+          }
         }
       })
       .catch(() => {});
@@ -561,6 +614,14 @@ export async function executeWatchAction(
     // Prime Telegram's MTProto update stream so real-time pushes begin immediately on fresh sessions.
     await readerClient.getMe(true).catch(() => {});
     await readerClient.invoke(new Api.updates.GetState()).catch(() => {});
+
+    // Pre-discover channel roles once over the shared warm pool so live posts mirror immediately
+    // without spawning/disconnecting fresh MTProto sessions per message.
+    try {
+      cachedRoles = await discoverRolesForPair(sourceRecord, destRecord, pool);
+    } catch {
+      cachedRoles = null;
+    }
 
     // Resolve the source InputPeerChannel and establish a baseline message ID for reliable fallback polling
     // (guarantees live mirroring within ~2.5s even when Telegram throttles channel push updates).

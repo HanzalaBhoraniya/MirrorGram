@@ -1040,7 +1040,8 @@ export async function runPermissionMatrixRefresh(signal: AbortSignal): Promise<s
 
 export async function discoverRolesForPair(
   sourceChan: RawChannelRecord,
-  destChan: RawChannelRecord
+  destChan: RawChannelRecord,
+  sharedPool?: Map<string, TelegramClient>
 ): Promise<{
   summary: RoleDiscoveryResult;
   forwarder: AccountRecord | null;
@@ -1057,7 +1058,11 @@ export async function discoverRolesForPair(
   }> = [];
 
   for (const acc of accounts) {
-    const client = createTelegramClient(acc);
+    const existing = sharedPool?.get(acc.phone);
+    const client = existing || createTelegramClient(acc);
+    if (sharedPool && !existing) {
+      sharedPool.set(acc.phone, client);
+    }
     let srcRights: RightsSnapshot | null = null;
     let dstRights: RightsSnapshot | null = null;
     try {
@@ -1101,7 +1106,9 @@ export async function discoverRolesForPair(
     } catch {
       // skip unreachable account
     } finally {
-      await client.disconnect().catch(() => {});
+      if (!sharedPool) {
+        await client.disconnect().catch(() => {});
+      }
     }
     probes.push({ acc, src: srcRights, dst: dstRights });
   }

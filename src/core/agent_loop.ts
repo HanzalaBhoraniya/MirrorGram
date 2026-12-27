@@ -17,10 +17,12 @@ import {
   detectDeterministicHandoff,
   detectLocalGreetingOrHelp,
   detectLocalReadOnlyOneLiner,
+  extractAccountSelectorFromPrompt,
   isAccountDeclutterIntent,
   isExploratoryOrMetaQuestion,
   isImperativeActionRequest,
   isPassiveDeflectionReply,
+  isSessionRecallRequest,
   parseStage2DecisionText,
   resolveHandoffTarget,
   runStage1DomainRouter,
@@ -31,7 +33,12 @@ import {
   type Stage2ConfirmPlanDecision,
   type Stage2Decision,
 } from './agent_router.ts';
-import { isAffirmativeFollowUp, type SessionMemory } from './agent_session.ts';
+import {
+  isAffirmativeFollowUp,
+  type SessionMemory,
+  type SessionRecallParams,
+  type SessionRecallResult,
+} from './agent_session.ts';
 import {
   callAiChat,
   recordAiUsageSafe,
@@ -1038,6 +1045,18 @@ export interface TwoStageLoopResult {
 }
 
 function summarizeLocalToolForMemory(toolName: string, value: unknown): string {
+  if (toolName === 'session.recall' && value && typeof value === 'object') {
+    const r = value as Partial<SessionRecallResult>;
+    if (!r.found) return 'Session recall: no matching entry recorded in this session.';
+    if (r.mode === 'recap') {
+      return `Session recall recap (${r.totalArchivedTurns ?? 0} exchanges, ${r.totalTrackedEntities ?? 0} entities).`;
+    }
+    const top = Array.isArray(r.matches) && r.matches.length > 0 ? r.matches[0] : null;
+    if (top) {
+      return `Session recall matched (turn ${top.turnIndex}) ${top.value}.`;
+    }
+    return `Session recall found ${Array.isArray(r.turns) ? r.turns.length : 0} turn(s).`;
+  }
   if (toolName === 'update.check' && value && typeof value === 'object') {
     const info = value as { update_available?: boolean; latest_version?: string; current_version?: string };
     if (info.update_available && info.latest_version) {
@@ -1393,8 +1412,20 @@ export async function runTwoStageAgentLoop(options: {
       sampleActivity: true,
       limit: 25,
     };
-    if (options.pinnedAccount && options.pinnedAccount.trim()) {
-      auditArgs.account = options.pinnedAccount.trim();
+    const explicitAccount =
+      options.pinnedAccount && options.pinnedAccount.trim()
+        ? options.pinnedAccount.trim()
+        : (() => {
+            let knownAccounts: ReturnType<typeof db.listAccountsDTO> = [];
+            try {
+              knownAccounts = db.listAccountsDTO();
+            } catch {
+              knownAccounts = [];
+            }
+            return extractAccountSelectorFromPrompt(effectiveRequest, knownAccounts);
+          })();
+    if (explicitAccount) {
+      auditArgs.account = explicitAccount;
     }
     options.sessionMemory?.setLastIntent({
       request: effectiveRequest,
@@ -1542,6 +1573,32 @@ export async function runTwoStageAgentLoop(options: {
         );
       }
     }
+  }
+
+  // Zero-token fast path 2.8: On-demand full-session recall (RAM only, 0 network, 0 LLM tokens)
+  if (options.sessionMemory && isSessionRecallRequest(effectiveRequest)) {
+    const recallParams: SessionRecallParams = { query: effectiveRequest };
+    recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+    options.onThought?.('Searching RAM-only session archive', 'session.recall');
+    options.ui?.onToolStart?.('session.recall', { query: effectiveRequest });
+    const recallOutput = options.sessionMemory.recall(recallParams);
+    options.ui?.onToolEnd?.('session.recall', recallOutput);
+    options.sessionMemory.recordTurn(
+      options.userRequest,
+      summarizeLocalToolForMemory('session.recall', recallOutput),
+      { skipArchive: true }
+    );
+    return {
+      status: 'local_tool',
+      domains: ['app'],
+      localToolName: 'session.recall',
+      localToolResult: recallOutput,
+      localFastPath: true,
+      turnsUsed: 0,
+      toolCallsMade: 1,
+      usage,
+      history: [],
+    };
   }
 
   // Zero-token fast path 3: Unambiguous read-only 1-liners
@@ -1703,6 +1760,16 @@ export async function runTwoStageAgentLoop(options: {
     }
   }
 
+  // Ensure spoken/audio/voice/transcript queries always have access to `ai` (ai.ask / ai.transcribe)
+  if (
+    /\b(?:spoken|said\s+in|audio|voice\s*(?:note|message|memo|clip)?|transcript(?:ion|s)?|transcribe)\b/i.test(
+      effectiveRequest
+    ) &&
+    !route.domains.includes('ai')
+  ) {
+    route.domains = [...route.domains, 'ai'];
+  }
+
   const scoped = getScopedActionsForDomains(route.domains);
 
   const invokeAi =
@@ -1753,13 +1820,25 @@ export async function runTwoStageAgentLoop(options: {
   let deflectionFallbackUsed = false;
   const seenReadToolCalls = new Map<string, string>();
 
-  while (turnsUsed < maxTurns) {
-    if (usage.totalTokens >= MAX_TOKENS_PER_TURN) {
+  const buildBudgetResult = (reason: string): TwoStageLoopResult => {
+    const partialSummary = buildPartialFindingsSummary(history);
+    const toolEntries = history.filter(
+      (h) => h.decision.type === 'call_tool' && h.toolResult !== undefined
+    );
+    const distinctTools = new Set(
+      toolEntries.map((h) => (h.decision.type === 'call_tool' ? h.decision.tool : ''))
+    );
+    const shouldPartialSynthesize =
+      toolEntries.length > 0 && (route.domains.length >= 2 || distinctTools.size >= 2);
+    if (shouldPartialSynthesize) {
+      const reply = `${partialSummary}\n\nNote: ${reason} Remaining steps were skipped — ask me to continue if you want the rest.`;
+      options.sessionMemory?.recordTurn(options.userRequest, reply);
       return {
-        status: 'max_turns',
+        status: 'direct_reply',
         domains: route.domains,
-        reason: `Reached per-turn token budget (${MAX_TOKENS_PER_TURN.toLocaleString('en-US')} tok).`,
-        partialSummary: buildPartialFindingsSummary(history),
+        directReply: reply,
+        partialSummary,
+        reason,
         turnsUsed,
         toolCallsMade,
         llmCallsMade: llmCalls,
@@ -1768,6 +1847,27 @@ export async function runTwoStageAgentLoop(options: {
         failoverFrom,
         history,
       };
+    }
+    return {
+      status: 'max_turns',
+      domains: route.domains,
+      reason,
+      partialSummary,
+      turnsUsed,
+      toolCallsMade,
+      llmCallsMade: llmCalls,
+      usage,
+      activeModel,
+      failoverFrom,
+      history,
+    };
+  };
+
+  while (turnsUsed < maxTurns) {
+    if (usage.totalTokens >= MAX_TOKENS_PER_TURN) {
+      return buildBudgetResult(
+        `Reached per-turn token budget (${MAX_TOKENS_PER_TURN.toLocaleString('en-US')} tok).`
+      );
     }
     if (!softTokenWarningEmitted && usage.totalTokens >= SOFT_TOKENS_WARNING_PER_TURN) {
       softTokenWarningEmitted = true;
@@ -1781,19 +1881,7 @@ export async function runTwoStageAgentLoop(options: {
       });
     }
     if (llmCalls >= MAX_LLM_CALLS_PER_TURN) {
-      return {
-        status: 'max_turns',
-        domains: route.domains,
-        reason: `Reached per-turn model call limit (${MAX_LLM_CALLS_PER_TURN}).`,
-        partialSummary: buildPartialFindingsSummary(history),
-        turnsUsed,
-        toolCallsMade,
-        llmCallsMade: llmCalls,
-        usage,
-        activeModel,
-        failoverFrom,
-        history,
-      };
+      return buildBudgetResult(`Reached per-turn model call limit (${MAX_LLM_CALLS_PER_TURN}).`);
     }
     let aiResp: AiChatResponse;
     try {
@@ -2170,7 +2258,11 @@ export async function runTwoStageAgentLoop(options: {
 
       let toolOutput: unknown;
       try {
-        toolOutput = await options.runReadTool(decision.tool, effectiveArgs);
+        if (decision.tool === 'session.recall' && options.sessionMemory) {
+          toolOutput = options.sessionMemory.recall(effectiveArgs as SessionRecallParams);
+        } else {
+          toolOutput = await options.runReadTool(decision.tool, effectiveArgs);
+        }
       } catch (err) {
         const prereqErr = isMissingPrerequisiteError(err, `run ${decision.tool}`);
         if (prereqErr) {
@@ -2187,7 +2279,12 @@ export async function runTwoStageAgentLoop(options: {
       }
       options.ui?.onToolEnd?.(decision.tool, toolOutput);
 
-      if (toolOutput && typeof toolOutput === 'object' && !(toolOutput as { error?: boolean }).error) {
+      if (
+        decision.tool !== 'session.recall' &&
+        toolOutput &&
+        typeof toolOutput === 'object' &&
+        !(toolOutput as { error?: boolean }).error
+      ) {
         options.sessionMemory?.updateFactsFromToolResult(decision.tool, effectiveArgs, toolOutput);
       }
       const serializedToolResult = serializeToolResultForLlm(toolOutput);

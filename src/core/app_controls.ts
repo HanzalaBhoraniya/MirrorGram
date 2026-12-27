@@ -12,6 +12,7 @@ export const APP_CONTROL_IDS = [
   'auto',
   'status',
   'tokens',
+  'memory',
   'theme',
   'compact',
   'clear-history',
@@ -327,6 +328,20 @@ export const APP_CONTROLS: readonly AppControlDef[] = [
     slashDescription: 'Show last-turn & session token breakdown (0 tok)',
     summary: 'Show RAM-only last-turn and session token telemetry (in / cached / think / out / calls).',
     aliases: ['show token usage', 'token usage', 'tokens used', 'token breakdown', 'how many tokens', 'tokens'],
+    paramsSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    permissionPolicy: 'auto_safe',
+    validate: emptyObjValidator,
+  },
+  {
+    id: 'memory',
+    slashCommand: '/memory',
+    slashDescription: 'Inspect RAM-only archive & entity ledger (0 tok)',
+    summary: 'Show RAM-only SessionMemory archived turn count, index engine, and tracked entities (wiped on /clear or exit).',
+    aliases: ['show memory', 'session memory', 'memory status', 'tracked entities'],
     paramsSchema: {
       type: 'object',
       properties: {},
@@ -745,6 +760,20 @@ export function matchDirectAppControlIntent(rawUserText: string): AppControlMatc
       id: 'tokens',
       params: {},
       summary: 'Showing token usage breakdown',
+      requiresConfirmation: false,
+    };
+  }
+
+  // 6c. RAM-only SessionMemory inspection
+  if (
+    /^(?:(?:show|check|view|get|display|inspect)\s+)?(?:(?:my|the|current|this)\s+)?(?:session\s+)?memory(?:\s+(?:status|stats?|ledger|summary|report))?$|^what(?:'s|\s+is)\s+in\s+(?:my\s+|the\s+|your\s+)?(?:session\s+)?memory$/.test(
+      text
+    )
+  ) {
+    return {
+      id: 'memory',
+      params: {},
+      summary: 'Inspecting RAM-only SessionMemory',
       requiresConfirmation: false,
     };
   }

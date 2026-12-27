@@ -7,7 +7,7 @@ function attachAgentOptions(cmd: Command): Command {
     .option('--account <selector>', 'Default Telegram account (name, @username, or phone) for this request')
     .option('--mode <mode>', 'Permission mode for this run (ask, smart, or turbo)')
     .option('--turbo', 'Shortcut for --mode turbo (run actions without confirmation prompts)')
-    .option('--max-turns <n>', 'Maximum clarification turns before stopping (1-20, default 12)')
+    .option('--max-turns <n>', 'Maximum clarification turns (1-20, default 12; per-turn budget caps at 6 AI calls / 15k tok)')
     .option('--model <model>', 'Override Gemini model ID for this run')
     .option('--no-history', 'Disable saving non-sensitive prompts to local history');
 }

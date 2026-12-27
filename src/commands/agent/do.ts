@@ -1083,6 +1083,7 @@ async function runSingleAgentRequest(params: {
           onPreflightCaptured: (pf) => {
             lastPreflight = pf;
           },
+          sessionMemory,
         });
       if (chatUi) {
         return await invoke();
@@ -1611,6 +1612,67 @@ function formatCompactLocalToolOutput(toolName: string | undefined, value: unkno
       return `MirrorGram is up to date (v${info.latest_version}).`;
     }
   }
+  if (toolName === 'session.recall' && value && typeof value === 'object') {
+    const r = value as {
+      found?: boolean;
+      mode?: 'targeted' | 'recap';
+      totalArchivedTurns?: number;
+      totalTrackedEntities?: number;
+      matches?: Array<{ kind?: string; value?: string; label?: string; tags?: string[]; turnIndex?: number }>;
+      turns?: Array<{ turnIndex?: number; role?: string; text?: string }>;
+      recap?: {
+        channels?: string[];
+        links?: Array<{ value: string; turnIndex: number; tags?: string[]; label?: string }>;
+        messageIds?: Array<{ value: string; turnIndex: number; tags?: string[]; label?: string }>;
+        files?: Array<{ value: string; turnIndex: number }>;
+        folders?: string[];
+        versions?: string[];
+        recentActions?: string[];
+      };
+      note?: string;
+    };
+    if (!r.found) {
+      return r.note || 'No matching entry is recorded in this session.';
+    }
+    if (r.mode === 'recap' && r.recap) {
+      const lines = [
+        `Session recap (${r.totalArchivedTurns ?? 0} archived exchanges, ${r.totalTrackedEntities ?? 0} tracked entities):`,
+      ];
+      if (r.recap.channels?.length) lines.push(`  Channels: ${r.recap.channels.join(', ')}`);
+      if (r.recap.links?.length) {
+        lines.push('  Links:');
+        for (const l of r.recap.links) {
+          const tags = l.tags?.length ? ` [${l.tags.join(', ')}]` : '';
+          const lbl = l.label ? ` — ${l.label}` : '';
+          lines.push(`    • (turn ${l.turnIndex}) ${l.value}${tags}${lbl}`);
+        }
+      }
+      if (r.recap.messageIds?.length) {
+        lines.push(
+          `  Message IDs: ${r.recap.messageIds.map((m) => `${m.value} (t${m.turnIndex})`).join(', ')}`
+        );
+      }
+      if (r.recap.files?.length) {
+        lines.push(`  Files: ${r.recap.files.map((f) => f.value).join(', ')}`);
+      }
+      if (r.recap.folders?.length) lines.push(`  Folders: ${r.recap.folders.join(', ')}`);
+      if (r.recap.versions?.length) lines.push(`  Versions: ${r.recap.versions.join(', ')}`);
+      if (r.recap.recentActions?.length) {
+        lines.push(`  Actions: ${r.recap.recentActions.join(' | ')}`);
+      }
+      return lines.join('\n');
+    }
+    const lines: string[] = ['Recalled from RAM-only session memory:'];
+    for (const m of r.matches || []) {
+      const tags = m.tags?.length ? ` [${m.tags.join(', ')}]` : '';
+      const lbl = m.label ? ` — ${m.label}` : '';
+      lines.push(`  • (turn ${m.turnIndex ?? '?'}) ${m.kind || 'item'}: ${m.value}${tags}${lbl}`);
+    }
+    for (const t of r.turns || []) {
+      lines.push(`  • [turn ${t.turnIndex ?? '?'} ${t.role || ''}] ${t.text || ''}`);
+    }
+    return lines.join('\n');
+  }
   return JSON.stringify(value, null, 2);
 }
 
@@ -1946,18 +2008,11 @@ export async function executeAgentAction(
               message: next ? 'Compact density enabled.' : 'Standard density enabled.',
             };
           }
-          const current = sessionMemory.turns.length;
-          if (current > 2) {
-            const kept = sessionMemory.turns.slice(-2);
-            sessionMemory.clear();
-            for (let i = 0; i + 1 < kept.length; i += 2) {
-              sessionMemory.recordTurn(kept[i].text, kept[i + 1].text);
-            }
-          }
+          sessionMemory.compactHotWindow();
           return {
             ok: true,
             controlId,
-            message: 'Compact mode enabled and session context trimmed.',
+            message: 'Compact mode enabled and hot prompt window trimmed (full RAM archive preserved until /clear).',
           };
         }
 
@@ -2092,6 +2147,13 @@ export async function executeAgentAction(
               sessionTokens,
               localSavedCount,
             }),
+          };
+        }
+        case 'memory': {
+          return {
+            ok: true,
+            controlId,
+            message: sessionMemory.formatMemoryReport(),
           };
         }
       }

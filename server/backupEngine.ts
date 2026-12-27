@@ -278,6 +278,9 @@ export async function runBackupJob(params: {
   dryRun?: boolean;
   topicId?: number;
   filter?: CompiledMessageFilter;
+  sharedPool?: Map<string, TelegramClient>;
+  prediscoveredRoles?: Awaited<ReturnType<typeof discoverRolesForPair>>;
+  skipHeadCount?: boolean;
   onDryRunReport?: (report: BackupDryRunReport) => void;
   captionTransform?: (
     caption: string,
@@ -291,6 +294,23 @@ export async function runBackupJob(params: {
   ) => Promise<string> | string;
 }): Promise<string> {
   const { sourceId, destId, signal, range, filter, topicId } = params;
+  const fetchSmallRangeMessages = async (
+    client: TelegramClient,
+    peer: Api.InputPeerChannel
+  ): Promise<Api.Message[] | null> => {
+    if (!range || range.end < range.start || range.end - range.start > 50) return null;
+    const ids: number[] = [];
+    for (let id = range.start; id <= range.end; id++) ids.push(id);
+    const fetched = await client.getMessages(peer, { ids });
+    const list: Api.Message[] = [];
+    for (const m of fetched || []) {
+      if (m instanceof Api.Message && m.id >= range.start && m.id <= range.end) {
+        list.push(m);
+      }
+    }
+    list.sort((a, b) => a.id - b.id);
+    return list;
+  };
   const hasActiveFilter = Boolean(filter?.isActive);
   const topicReplyHeader = topicId
     ? new Api.InputReplyToMessage({ replyToMsgId: topicId, topMsgId: topicId })
@@ -331,7 +351,7 @@ export async function runBackupJob(params: {
     action: `Verifying account permissions for ${sourceChan.title} → ${destChan.title}...`,
   }, true);
 
-  const roles = await discoverRolesForPair(sourceChan, destChan);
+  const roles = params.prediscoveredRoles ?? (await discoverRolesForPair(sourceChan, destChan, params.sharedPool));
   const { forwarder, downloader, uploader, standbyUploader, restrictedChannel } = roles;
   if (!downloader) {
     throw new Error('No connected account can read the source channel.');
@@ -356,7 +376,7 @@ export async function runBackupJob(params: {
   );
   fs.mkdirSync(jobTempDir, { recursive: true });
 
-  const pool = new Map<string, TelegramClient>();
+  const pool = params.sharedPool ?? new Map<string, TelegramClient>();
   const getClient = async (acc: AccountRecord): Promise<TelegramClient> => {
     let client = pool.get(acc.phone);
     if (!client) {
@@ -406,13 +426,15 @@ export async function runBackupJob(params: {
     const { done: processedSet, cursor: initialCursor } = db.loadProgress(sourceId, destId);
     let resumeOffset = range ? Math.max(0, range.start - 1) : initialCursor;
     let totalMessages: number | null = null;
-    try {
-      const head = await dlClient.getMessages(sDlPeer, { limit: 1 });
-      if (head && typeof (head as unknown as { total?: number }).total === 'number') {
-        totalMessages = (head as unknown as { total: number }).total;
+    if (!params.skipHeadCount) {
+      try {
+        const head = await dlClient.getMessages(sDlPeer, { limit: 1 });
+        if (head && typeof (head as unknown as { total?: number }).total === 'number') {
+          totalMessages = (head as unknown as { total: number }).total;
+        }
+      } catch {
+        // ignore total estimation
       }
-    } catch {
-      // ignore total estimation
     }
 
     if (params.dryRun) {
@@ -1173,7 +1195,10 @@ export async function runBackupJob(params: {
     // ---- MODE A: WHOLE-CHANNEL RELAY ----
     if (forceRelay) {
       jobManager.log('info', `Whole-channel relay active: ${accountDisplayName(downloader)} ↓ → ${accountDisplayName(uploader!)} ↑`);
-      for await (const msg of dlClient.iterMessages(sDlPeer, { offsetId: resumeOffset, reverse: true })) {
+      const directBatch = await fetchSmallRangeMessages(dlClient, sDlPeer);
+      const relayIter: AsyncIterable<Api.Message> | Api.Message[] =
+        directBatch ?? dlClient.iterMessages(sDlPeer, { offsetId: resumeOffset, reverse: true });
+      for await (const msg of relayIter) {
         if (signal.aborted) break;
         if (!(msg instanceof Api.Message) || processedSet.has(msg.id)) continue;
         if (range && msg.id < range.start) continue;
@@ -1388,7 +1413,10 @@ export async function runBackupJob(params: {
         }
       };
 
-      for await (const msg of fwdClient.iterMessages(sFwdPeer, { offsetId: resumeOffset, reverse: true })) {
+      const directFwdBatch = await fetchSmallRangeMessages(fwdClient, sFwdPeer);
+      const fwdIter: AsyncIterable<Api.Message> | Api.Message[] =
+        directFwdBatch ?? fwdClient.iterMessages(sFwdPeer, { offsetId: resumeOffset, reverse: true });
+      for await (const msg of fwdIter) {
         if (signal.aborted) break;
         if (!(msg instanceof Api.Message)) continue;
         if (range && msg.id < range.start) continue;
@@ -1502,8 +1530,10 @@ export async function runBackupJob(params: {
 
     return `Stopped safely at message #${resumeOffset.toLocaleString()}.`;
   } finally {
-    for (const c of pool.values()) {
-      await c.disconnect().catch(() => {});
+    if (!params.sharedPool) {
+      for (const c of pool.values()) {
+        await c.disconnect().catch(() => {});
+      }
     }
     fs.rmSync(jobTempDir, { recursive: true, force: true });
   }

@@ -829,10 +829,10 @@ export function createByteProgress(
     }
 
     if (!hasDrawnTwoLines) {
-      writeFrameSync(r, `\r${line1}${ESC}[K\n\r${line2}${ESC}[K`);
+      writeFrameSync(r, `${ESC}[2K\r${line1}${ESC}[K\n${ESC}[2K\r${line2}${ESC}[K`);
       hasDrawnTwoLines = true;
     } else {
-      writeFrameSync(r, `${ESC}[1A\r${line1}${ESC}[K\n\r${line2}${ESC}[K`);
+      writeFrameSync(r, `${ESC}[1A${ESC}[2K\r${line1}${ESC}[K\n${ESC}[2K\r${line2}${ESC}[K`);
     }
     hasDrawn = true;
   };
@@ -1017,10 +1017,10 @@ export function createByteProgress(
             }
 
             if (hasDrawnTwoLines) {
-              r.stream.write(`${ESC}[1A${ESC}[2K\r${doneLine1}\n${ESC}[2K\r${doneLine2}\n`);
+              r.stream.write(`${ESC}[1A${ESC}[2K\r${doneLine1}${ESC}[K\n${ESC}[2K\r${doneLine2}${ESC}[K\n`);
               hasDrawnTwoLines = false;
             } else {
-              r.stream.write(`${ESC}[2K\r${doneLine1}\n${ESC}[2K\r${doneLine2}\n`);
+              r.stream.write(`${ESC}[2K\r${doneLine1}${ESC}[K\n${ESC}[2K\r${doneLine2}${ESC}[K\n`);
             }
           } else {
             const maxLen = Math.max(8, r.columns - r.gCheck.length - 2);

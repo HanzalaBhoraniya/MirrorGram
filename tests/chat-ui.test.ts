@@ -154,7 +154,7 @@ test('composer invariants: zero rounded corners, zero vertical walls, strictly o
 test('slash command filtering, Tab completion, unknown slash command, and ? shortcuts toggle (0 AI calls)', () => {
   assert.equal(filterSlashCommands('/').length, 6, 'Root slash caps visible items at 6');
   const mMatches = filterSlashCommands('/m').map((c) => c.command);
-  assert.deepEqual(mMatches, ['/mode', '/model', '/manual', '/theme', '/compact']);
+  assert.deepEqual(mMatches, ['/mode', '/model', '/memory', '/manual', '/theme', '/compact']);
   assert.equal(completeSlashCommand('/m', 0), '/mode');
   assert.equal(completeSlashCommand('/m', 1), '/model');
   assert.equal(filterSlashCommands('hello').length, 0);

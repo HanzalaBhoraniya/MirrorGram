@@ -5,6 +5,7 @@ import { accountDisplayName, findWorkingAccountForChannel } from '../../server/t
 import { parseStructuredLogLine } from '../commands/audit/logs.ts';
 import { runDownloadWithOptions } from '../commands/download/run.ts';
 import { getCachedGeminiStatus, resolveAiConfig } from './ai_client.ts';
+import type { SessionMemory, SessionRecallParams } from './agent_session.ts';
 import { APP_CONTROLS, formatAppControlSlashCommand } from './app_controls.ts';
 import { db } from './db.ts';
 import {
@@ -104,6 +105,7 @@ export interface ActionRunContext {
   pool: Map<string, TelegramClient>;
   onPreflightCaptured?: (preflight: DownloadPreflightResult) => void;
   onLog?: (level: 'info' | 'success' | 'warn' | 'error', message: string) => void;
+  sessionMemory?: SessionMemory;
 }
 
 export interface AgentActionDef {
@@ -194,7 +196,7 @@ export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
   { domain: 'schedule', summary: 'List/add/remove scheduled msgs', status: 'core' },
   { domain: 'note', summary: 'Save note/file to Saved Messages', status: 'core' },
   { domain: 'group', summary: 'Broadcast contact groups CRUD', status: 'core' },
-  { domain: 'app', summary: 'UI controls: mode(ask|smart|turbo), model, auto, status, tokens, theme, copy, clear, compact, clear-history, manual, help, exit', status: 'core' },
+  { domain: 'app', summary: 'UI controls (mode, model, auto, status, tokens, memory, theme, copy, clear, compact, help, exit) & session.recall', status: 'core' },
 ];
 
 const SHELL_META_RE = /[;&|`$<>]|\$\(|[\r\n\0]/;
@@ -220,7 +222,10 @@ export function quoteCliArg(value: string): string {
   }
   // Keep Windows path backslashes (e.g. C:\Users\...) intact in display strings;
   // only escape embedded quotes/expansion characters and a trailing backslash before ".
-  const escaped = clean.replace(/(["`$])/g, '\\$1').replace(/\\$/, '\\\\');
+  const escaped =
+    process.platform === 'win32'
+      ? clean.replace(/(["`])/g, '\\$1').replace(/\\$/, '\\\\')
+      : clean.replace(/(["`$])/g, '\\$1').replace(/\\$/, '\\\\');
   return `"${escaped}"`;
 }
 
@@ -1407,25 +1412,45 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       type: 'object',
       properties: {
         channel: { type: 'string', description: 'Source channel title, ID, @username, or t.me link' },
-        from: { type: 'string', description: 'Start message ID or t.me post link' },
-        to: { type: 'string', description: 'End message ID or t.me post link' },
+        from: { type: 'string', description: 'Start message ID or t.me post link (must satisfy from <= to)' },
+        to: { type: 'string', description: 'End message ID or t.me post link (must satisfy from <= to)' },
         dir: { type: 'string', description: 'Destination folder path' },
         types: { type: 'string', description: 'Optional media type filter (e.g. video, photo, doc)' },
-        threads: { type: 'number', description: 'Parallel DC worker threads (1-8)', minimum: 1, maximum: 8 },
+        threads: { type: 'number', description: 'Parallel DC worker threads (1-8; clamp >8 to 8)', minimum: 1, maximum: 8 },
         accounts: { type: 'string', description: 'Optional multi-account striping (all or comma list)' },
       },
       required: ['channel'],
       additionalProperties: false,
     },
-    validate: buildValidator({
-      channel: { type: 'string', required: true, maxLen: 200 },
-      from: { type: 'endpoint' },
-      to: { type: 'endpoint' },
-      dir: { type: 'string', maxLen: 260 },
-      types: { type: 'string', pattern: SAFE_LIST_RE, patternHint: 'comma-separated types' },
-      threads: { type: 'int', min: 1, max: 8 },
-      accounts: { type: 'string', pattern: SAFE_LIST_RE, patternHint: 'all or comma-separated accounts' },
-    }),
+    validate: (rawParams) => {
+      const base = buildValidator({
+        channel: { type: 'string', required: true, maxLen: 200 },
+        from: { type: 'endpoint' },
+        to: { type: 'endpoint' },
+        dir: { type: 'string', maxLen: 260 },
+        types: { type: 'string', pattern: SAFE_LIST_RE, patternHint: 'comma-separated types' },
+        threads: { type: 'int', min: 1, max: 8 },
+        accounts: { type: 'string', pattern: SAFE_LIST_RE, patternHint: 'all or comma-separated accounts' },
+      })(rawParams);
+      if (!base.ok) return base;
+      const extractId = (val: unknown): number | null => {
+        if (typeof val !== 'string') return null;
+        const t = val.trim();
+        const num = t.match(/^#?(\d+)$/);
+        if (num) return Number(num[1]);
+        const link = t.match(/\/(\d+)(?:\?.*)?$/);
+        return link ? Number(link[1]) : null;
+      };
+      const fId = extractId(base.params.from);
+      const tId = extractId(base.params.to);
+      if (fId !== null && tId !== null && fId > tId) {
+        return {
+          ok: false,
+          error: `Reversed range: --from (${fId}) must be <= --to (${tId}).`,
+        };
+      }
+      return base;
+    },
     buildCommand: (p) =>
       formatFlagPairs('mirrorgram download', [
         optFlag('-s', p.channel),
@@ -1472,8 +1497,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         exclude_match: { type: 'string', description: 'Regex excluding filename or caption' },
         dir: { type: 'string', description: 'Destination folder path' },
         output: { type: 'string', description: 'yt-dlp-style output path template' },
-        range: { type: 'string', description: 'Inclusive ID range like 100-250' },
-        threads: { type: 'number', description: 'Parallel DC worker threads (1-8)', minimum: 1, maximum: 8 },
+        range: { type: 'string', description: 'Inclusive ID range like 100-250 (start <= end)' },
+        threads: { type: 'number', description: 'Parallel DC worker threads (1-8; clamp >8 to 8)', minimum: 1, maximum: 8 },
       },
       required: ['channel'],
       additionalProperties: false,
@@ -2203,6 +2228,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         before: { type: 'string', description: 'Delete messages strictly before YYYY-MM-DD' },
         match: { type: 'string', description: 'Only match messages matching regex' },
         limit: { type: 'number', description: 'Max messages to scan (1-2000)', default: 500, minimum: 1, maximum: 2000 },
+        account: { type: 'string', description: 'Optional account selector' },
       },
       required: ['chat'],
       additionalProperties: false,
@@ -2212,6 +2238,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       before: { type: 'string', pattern: SAFE_DATE_RE, patternHint: 'YYYY-MM-DD' },
       match: { type: 'string', allowShellMeta: true, maxLen: 200 },
       limit: { type: 'int', min: 1, max: 2000 },
+      account: { type: 'string', maxLen: 100 },
     }),
     buildCommand: (p) =>
       formatFlagPairs('mirrorgram clean my-messages', [
@@ -2219,6 +2246,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         optFlag('--before', p.before),
         optFlag('--match', p.match),
         optFlag('--limit', p.limit),
+        optFlag('--account', p.account),
         '--dry-run',
       ]),
     run: async (params, ctx) => {
@@ -2227,6 +2255,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       pushFlag(argv, '--before', params.before);
       pushFlag(argv, '--match', params.match);
       pushFlag(argv, '--limit', params.limit);
+      pushFlag(argv, '--account', params.account);
       return runCliSubcommandInProcess(argv, ctx);
     },
   },
@@ -2241,6 +2270,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       properties: {
         channel: { type: 'string', description: 'Target channel or group' },
         limit: { type: 'number', description: 'Max messages to scan (1-2000)', default: 500, minimum: 1, maximum: 2000 },
+        account: { type: 'string', description: 'Optional account selector' },
       },
       required: ['channel'],
       additionalProperties: false,
@@ -2248,17 +2278,20 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     validate: buildValidator({
       channel: { type: 'string', required: true, maxLen: 200 },
       limit: { type: 'int', min: 1, max: 2000 },
+      account: { type: 'string', maxLen: 100 },
     }),
     buildCommand: (p) =>
       formatFlagPairs('mirrorgram clean service', [
         optFlag('-c', p.channel),
         optFlag('--limit', p.limit),
+        optFlag('--account', p.account),
         '--dry-run',
       ]),
     run: async (params, ctx) => {
       const argv = ['clean', 'service'];
       pushFlag(argv, '-c', params.channel);
       pushFlag(argv, '--limit', params.limit);
+      pushFlag(argv, '--account', params.account);
       return runCliSubcommandInProcess(argv, ctx);
     },
   },
@@ -2272,20 +2305,24 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       type: 'object',
       properties: {
         remove_from_groups: { type: 'boolean', description: 'Also remove deleted users from saved contact groups' },
+        account: { type: 'string', description: 'Optional account selector' },
       },
       additionalProperties: false,
     },
     validate: buildValidator({
       remove_from_groups: { type: 'boolean' },
+      account: { type: 'string', maxLen: 100 },
     }),
     buildCommand: (p) =>
       formatFlagPairs('mirrorgram clean deleted-accounts', [
         boolFlag('--remove-from-groups', p.remove_from_groups),
+        optFlag('--account', p.account),
         '--dry-run',
       ]),
     run: async (params, ctx) => {
       const argv = ['clean', 'deleted-accounts'];
       if (params.remove_from_groups === true) argv.push('--remove-from-groups');
+      pushFlag(argv, '--account', params.account);
       return runCliSubcommandInProcess(argv, ctx);
     },
   },
@@ -2294,14 +2331,15 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'broadcast',
     riskTier: 'destructive',
     status: 'core',
-    summary: 'Send paced, spintax-personalized DM campaign to multiple recipients/groups (dry-run preview mandatory; ignores -y). Does NOT send a single DM (use msg.send).',
+    summary: 'Send paced, spintax-personalized DM campaign to saved contact groups OR ad-hoc --to recipients (NEVER set group when using ad-hoc --to; dry-run preview mandatory; ignores -y). Does NOT send a single DM (use msg.send).',
     paramsSchema: {
       type: 'object',
       properties: {
-        group: { type: 'string', description: 'Comma-separated saved contact group names' },
-        to: { type: 'string', description: 'Comma-separated @usernames or numeric user IDs' },
+        group: { type: 'string', description: 'Comma-separated EXISTING saved contact group names ONLY (omit when using "to")' },
+        to: { type: 'string', description: 'Comma-separated @usernames or numeric user IDs for ad-hoc recipients' },
         message: { type: 'string', description: 'Message template' },
         limit: { type: 'number', description: 'Max recipients to send to', minimum: 1, maximum: 500 },
+        account: { type: 'string', description: 'Optional account selector' },
       },
       required: ['message'],
       additionalProperties: false,
@@ -2311,21 +2349,24 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       to: { type: 'string', pattern: SAFE_LIST_RE },
       message: { type: 'string', required: true, allowShellMeta: true, maxLen: 2000 },
       limit: { type: 'int', min: 1, max: 500 },
+      account: { type: 'string', maxLen: 100 },
     }),
     buildCommand: (p) =>
       formatFlagPairs('mirrorgram broadcast run', [
-        optFlag('-g', p.group),
+        !p.to ? optFlag('-g', p.group) : null,
         optFlag('--to', p.to),
         optFlag('-m', p.message),
         optFlag('--limit', p.limit),
+        optFlag('--account', p.account),
         '--dry-run',
       ]),
     run: async (params, ctx) => {
       const argv = ['broadcast', 'run'];
-      pushFlag(argv, '-g', params.group);
+      if (!params.to) pushFlag(argv, '-g', params.group);
       pushFlag(argv, '--to', params.to);
       pushFlag(argv, '-m', params.message);
       pushFlag(argv, '--limit', params.limit);
+      pushFlag(argv, '--account', params.account);
       return runCliSubcommandInProcess(argv, ctx);
     },
   },
@@ -2788,7 +2829,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'chat',
     riskTier: 'read',
     status: 'core',
-    summary: 'Fuzzy-resolve a person/DM, @username, group, channel, or "me" (Saved Messages) into cached peer metadata.',
+    summary: 'Fuzzy-resolve a person/DM, @username, group, channel, or "me" (Saved Messages) into cached peer metadata ONLY (does NOT inspect/search messages; use msg.search or msg.read).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -3537,6 +3578,57 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       error: `App control "app.${ctrl.id}" must execute via the active session app-control dispatcher.`,
     }),
   })),
+  {
+    name: 'session.recall',
+    domain: 'app',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Search RAM-only full-session archive and entity ledger (links, #IDs, channels, files, folders, turns) when the user asks about earlier conversation. Zero network.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional keywords, #ID, URL, or role (omit for compact session recap)' },
+        kind: {
+          type: 'string',
+          enum: ['all', 'link', 'msg', 'channel', 'file', 'folder', 'turn'],
+          description: 'Optional entity kind filter',
+          default: 'all',
+        },
+        limit: { type: 'number', description: 'Max entries to return (1-8)', default: 5, minimum: 1, maximum: 8 },
+      },
+      additionalProperties: false,
+    },
+    validate: buildValidator({
+      query: { type: 'string', maxLen: 200 },
+      kind: {
+        type: 'string',
+        enumValues: ['all', 'link', 'msg', 'channel', 'file', 'folder', 'turn'],
+        maxLen: 16,
+      },
+      limit: { type: 'int', min: 1, max: 8 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram do /memory', [
+        optFlag('--query', p.query),
+      ]),
+    run: async (params, ctx) => {
+      if (!ctx.sessionMemory) {
+        return {
+          ok: true,
+          mode: 'targeted',
+          found: false,
+          query: String(params.query || ''),
+          totalArchivedTurns: 0,
+          totalTrackedEntities: 0,
+          indexMode: 'memory',
+          matches: [],
+          turns: [],
+          note: 'No RAM session archive is active for this one-shot call.',
+        };
+      }
+      return ctx.sessionMemory.recall(params as SessionRecallParams);
+    },
+  },
 ];
 
 // Structurally guard every registered action's buildCommand() against empty/placeholder required args
