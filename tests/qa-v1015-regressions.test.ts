@@ -186,7 +186,14 @@ test('Bug 1: in-process CLI read tool captures stdout in --json mode and loop de
 test('Bug 1 & Bug 6: mirrorgram do --json exits non-zero on ok:false and includes dry_run:true consistently', () => {
   const dataDir = createTempDir('mg-qa-do-');
   try {
-    const env = { TELEGRAM_STUDIO_DATA_DIR: dataDir };
+    // Provide a dummy key so CI runners (which have no GEMINI_API_KEY) exercise the
+    // configured local fast-path and missing_prerequisite flows instead of returning the
+    // graceful ai_configured:false fallback (which intentionally exits 0).
+    const env = {
+      TELEGRAM_STUDIO_DATA_DIR: dataDir,
+      GEMINI_API_KEY: 'AIzaTestDummyKeyForLocalFastPath0000000',
+      MIRRORGRAM_AI_KEY: '',
+    };
 
     // Missing prerequisite (`check unread` with 0 accounts) exits non-zero with single JSON object
     const noAcctRes = runCli(['do', 'check unread', '--json', '--ignore-config'], env);
