@@ -80,6 +80,7 @@ import {
 } from '../../core/prerequisites.ts';
 import { clearActiveProgress, withSpinner } from '../../core/progress.ts';
 import { redactText } from '../../../server/paths.ts';
+import { forceDisconnectTelegramClient } from '../../../server/telegramClient.ts';
 import { runChangeGeminiModel } from '../ai/model.ts';
 import { runGeminiStatusCheck } from '../ai/status.ts';
 import { runDownloadWithOptions } from '../download/run.ts';
@@ -2588,9 +2589,10 @@ export async function executeAgentAction(
       }
     } finally {
       chatUi.close();
-      for (const client of pool.values()) {
-        await client.disconnect().catch(() => {});
-      }
+      await Promise.allSettled(
+        Array.from(pool.values()).map((client) => forceDisconnectTelegramClient(client))
+      );
+      pool.clear();
     }
     return;
   }
@@ -2703,8 +2705,9 @@ export async function executeAgentAction(
       },
     });
   } finally {
-    for (const client of pool.values()) {
-      await client.disconnect().catch(() => {});
-    }
+    await Promise.allSettled(
+      Array.from(pool.values()).map((client) => forceDisconnectTelegramClient(client))
+    );
+    pool.clear();
   }
 }

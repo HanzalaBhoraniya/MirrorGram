@@ -97,7 +97,7 @@ export function clearRegisteredRedactionSecrets(): void {
 export function redactText(input: string): string {
   let out = String(input || '')
     .replace(
-      /(api[_ -]?hash|api[_ -]?key|session[_ -]?string|password|login[_ -]?code|phone[_ -]?code|bot[_ -]?token|x-goog-api-key)\s*[:=]\s*[^ ,;\n"']+/gi,
+      /(api[_ -]?hash|api[_ -]?id|api[_ -]?key|session[_ -]?string|password|login[_ -]?code|phone[_ -]?code|bot[_ -]?token|x-goog-api-key)\s*[:=]\s*[^ ,;\n"']+/gi,
       '$1=<REDACTED>'
     )
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{12,}/gi, 'Bearer <REDACTED>')

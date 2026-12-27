@@ -1,8 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 import { Api, type TelegramClient } from 'telegram';
+import type { AccountRecord } from '../../server/db.ts';
 import { redactText } from '../../server/paths.ts';
-import { toBigIntArg } from '../../server/telegramClient.ts';
+import { accountDisplayName, toBigIntArg } from '../../server/telegramClient.ts';
 import { connectAccountClient } from './broadcaster.ts';
 import { db } from './db.ts';
 import {
@@ -89,6 +90,120 @@ export interface ScanMessageRangeResult {
   headItems: CompactMessageSummary[];
   tailItems: CompactMessageSummary[];
   summaryLines: string[];
+}
+
+export interface CompactAggregateResult {
+  peer: string;
+  title: string;
+  total: number;
+  by_type: Record<string, number>;
+  date_range: { first?: string; last?: string };
+  total_size_mb?: number;
+  total_size_binary?: string;
+}
+
+export interface CourseBoundaryResult {
+  peer: string;
+  title: string;
+  start_id: number;
+  end_id: number;
+  total_posts: number;
+  total_videos: number;
+  total_size_mb: number;
+  total_size_binary: string;
+  sample_first: string;
+  sample_last: string;
+  boundary_reason: string;
+  next_topic_preview?: string;
+  scanned_count: number;
+  reached_scan_cap?: boolean;
+}
+
+export interface MultiAccountFanOutResult<T> {
+  mode: 'fan_out';
+  accounts_searched: number;
+  succeeded: number;
+  failed: number;
+  per_account: Array<
+    | { account: string; ok: true; data: T }
+    | { account: string; ok: false; error: string }
+  >;
+}
+
+/**
+ * Resolves a list of accounts when `account: "all"` or `accounts: [...]` is passed.
+ * Returns null for ordinary single-account requests so existing callers stay unchanged.
+ */
+export function resolveAccountsForFanOut(
+  accountParam: unknown,
+  accountsParam?: unknown
+): AccountRecord[] | null {
+  const isAll = typeof accountParam === 'string' && accountParam.trim().toLowerCase() === 'all';
+  const list = Array.isArray(accountsParam)
+    ? accountsParam.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  if (!isAll && list.length === 0) return null;
+
+  const usable = db
+    .listAccountsRaw()
+    .filter((a) => !a.decryption_error && Boolean(a.session_string && a.session_string.trim()));
+
+  if (isAll && list.length === 0) {
+    return usable.slice(0, 12);
+  }
+  const want = list.map((s) => s.toLowerCase());
+  return usable
+    .filter((a) => {
+      const hay = [
+        accountDisplayName(a),
+        a.first_name || '',
+        a.username || '',
+        a.phone || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return want.some((w) => hay.includes(w.replace(/^@+/, '')));
+    })
+    .slice(0, 12);
+}
+
+/**
+ * Builds a compact ~60-80 token type-count and date-range summary without message previews.
+ */
+export function aggregateMessagesSummary(
+  messages: ReadonlyArray<CompactMessageSummary>,
+  meta: { peer: string; title: string; totalSizeBytes?: bigint | number; totalSizeBinary?: string }
+): CompactAggregateResult {
+  const byType: Record<string, number> = {};
+  let firstDate = '';
+  let lastDate = '';
+  for (const m of messages) {
+    byType[m.type] = (byType[m.type] || 0) + 1;
+    if (m.date) {
+      if (!firstDate || m.date < firstDate) firstDate = m.date;
+      if (!lastDate || m.date > lastDate) lastDate = m.date;
+    }
+  }
+  const out: CompactAggregateResult = {
+    peer: meta.peer,
+    title: meta.title,
+    total: messages.length,
+    by_type: byType,
+    date_range: {
+      ...(firstDate ? { first: firstDate } : {}),
+      ...(lastDate ? { last: lastDate } : {}),
+    },
+  };
+  if (meta.totalSizeBytes !== undefined) {
+    const bytesNum = Number(meta.totalSizeBytes);
+    if (Number.isFinite(bytesNum) && bytesNum > 0) {
+      out.total_size_mb = Math.round((bytesNum / (1024 * 1024)) * 10) / 10;
+    }
+  }
+  if (meta.totalSizeBinary) {
+    out.total_size_binary = meta.totalSizeBinary;
+  }
+  return out;
 }
 
 export function selectDeleteMessagesKind(
@@ -462,18 +577,83 @@ export async function resolvePeerRecord(
 export async function searchMessagesInPeer(
   params: Record<string, unknown>,
   pool: Map<string, TelegramClient>
+): Promise<
+  | {
+      peer: string;
+      title: string;
+      count: number;
+      ids: number[];
+      messages: CompactMessageSummary[];
+      queries_tried?: string[];
+    }
+  | MultiAccountFanOutResult<{
+      peer: string;
+      title: string;
+      count: number;
+      ids: number[];
+      messages: CompactMessageSummary[];
+    }>
+> {
+  const peerQuery = String(params.peer || 'me');
+  const limit = Math.max(1, Math.min(50, Number(params.limit || 20)));
+  const rawQueries = Array.isArray(params.queries)
+    ? params.queries.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 4)
+    : [];
+  const primaryQ = typeof params.q === 'string' ? params.q.trim() : '';
+  const queries = rawQueries.length > 0 ? rawQueries : [primaryQ];
+
+  const fanOutAccounts = resolveAccountsForFanOut(params.account, params.accounts);
+  if (fanOutAccounts) {
+    const perAccountResults = await Promise.allSettled(
+      fanOutAccounts.map(async (acc) => {
+        const label = accountDisplayName(acc);
+        const sub = await searchSingleAccountMessages(
+          { ...params, account: acc.phone, queries, peer: peerQuery, limit: Math.min(limit, 15) },
+          pool
+        );
+        return { account: label, data: sub };
+      })
+    );
+    const per_account = perAccountResults.map((res, idx) => {
+      const label = accountDisplayName(fanOutAccounts[idx]);
+      if (res.status === 'fulfilled') {
+        return { account: label, ok: true as const, data: res.value.data };
+      }
+      return {
+        account: label,
+        ok: false as const,
+        error: redactText(res.reason instanceof Error ? res.reason.message : String(res.reason)),
+      };
+    });
+    const succeeded = per_account.filter((r) => r.ok).length;
+    return {
+      mode: 'fan_out',
+      accounts_searched: per_account.length,
+      succeeded,
+      failed: per_account.length - succeeded,
+      per_account,
+    };
+  }
+
+  return searchSingleAccountMessages({ ...params, queries, peer: peerQuery, limit }, pool);
+}
+
+async function searchSingleAccountMessages(
+  params: Record<string, unknown> & { queries: string[]; peer: string; limit: number },
+  pool: Map<string, TelegramClient>
 ): Promise<{
   peer: string;
   title: string;
   count: number;
   ids: number[];
   messages: CompactMessageSummary[];
+  queries_tried?: string[];
 }> {
-  const peerQuery = String(params.peer || 'me');
-  const q = typeof params.q === 'string' ? params.q.trim() : '';
+  const peerQuery = params.peer;
+  const queries = params.queries.length > 0 ? params.queries : [''];
   const types = normalizeStringListParam(params.types);
   const exts = normalizeStringListParam(params.ext).map((e) => e.replace(/^\.+/, ''));
-  const limit = Math.max(1, Math.min(50, Number(params.limit || 20)));
+  const limit = params.limit;
   const afterMs = typeof params.after === 'string' ? Date.parse(params.after) : NaN;
   const beforeMs = typeof params.before === 'string' ? Date.parse(params.before) : NaN;
 
@@ -488,41 +668,50 @@ export async function searchMessagesInPeer(
   }
 
   const filter = pickSearchFilter(types);
-  const raw = await target.client.invoke(
-    new Api.messages.Search({
-      peer: target.inputPeer as Api.TypeInputPeer,
-      q,
-      fromId,
-      filter,
-      minDate: Number.isFinite(afterMs) ? Math.floor(afterMs / 1000) : 0,
-      maxDate: Number.isFinite(beforeMs) ? Math.floor(beforeMs / 1000) : 0,
-      offsetId: 0,
-      addOffset: 0,
-      limit: Math.min(100, limit * 2),
-      maxId: 0,
-      minId: 0,
-      hash: toBigIntArg(0),
-    })
-  );
-
-  const rawMessages =
-    raw && typeof raw === 'object' && 'messages' in raw && Array.isArray((raw as { messages?: unknown[] }).messages)
-      ? (raw as { messages: unknown[] }).messages
-      : [];
-
+  const seenIds = new Set<number>();
   const matched: CompactMessageSummary[] = [];
-  for (const m of rawMessages) {
-    if (!(m instanceof Api.Message)) continue;
-    const meta = extractFilterableFromTelegramMessage(m);
-    if (types.length > 0 && !types.some((t) => meta.type === t || (t === 'document' && meta.type === 'doc') || (t === 'pdf' && meta.type === 'doc'))) {
-      continue;
-    }
-    if (exts.length > 0) {
-      const fnExt = meta.filename ? path.extname(meta.filename).toLowerCase().replace(/^\.+/, '') : '';
-      if (!fnExt || !exts.includes(fnExt)) continue;
-    }
-    matched.push(summarizeMessage(m));
+  const queriesTried: string[] = [];
+
+  for (const q of queries) {
     if (matched.length >= limit) break;
+    queriesTried.push(q);
+    const raw = await target.client.invoke(
+      new Api.messages.Search({
+        peer: target.inputPeer as Api.TypeInputPeer,
+        q,
+        fromId,
+        filter,
+        minDate: Number.isFinite(afterMs) ? Math.floor(afterMs / 1000) : 0,
+        maxDate: Number.isFinite(beforeMs) ? Math.floor(beforeMs / 1000) : 0,
+        offsetId: 0,
+        addOffset: 0,
+        limit: Math.min(100, limit * 2),
+        maxId: 0,
+        minId: 0,
+        hash: toBigIntArg(0),
+      })
+    );
+
+    const rawMessages =
+      raw && typeof raw === 'object' && 'messages' in raw && Array.isArray((raw as { messages?: unknown[] }).messages)
+        ? (raw as { messages: unknown[] }).messages
+        : [];
+
+    for (const m of rawMessages) {
+      if (!(m instanceof Api.Message)) continue;
+      if (seenIds.has(m.id)) continue;
+      const meta = extractFilterableFromTelegramMessage(m);
+      if (types.length > 0 && !types.some((t) => meta.type === t || (t === 'document' && meta.type === 'doc') || (t === 'pdf' && meta.type === 'doc'))) {
+        continue;
+      }
+      if (exts.length > 0) {
+        const fnExt = meta.filename ? path.extname(meta.filename).toLowerCase().replace(/^\.+/, '') : '';
+        if (!fnExt || !exts.includes(fnExt)) continue;
+      }
+      seenIds.add(m.id);
+      matched.push(summarizeMessage(m));
+      if (matched.length >= limit) break;
+    }
   }
 
   return {
@@ -531,25 +720,31 @@ export async function searchMessagesInPeer(
     count: matched.length,
     ids: matched.map((m) => m.id),
     messages: matched,
+    ...(queries.length > 1 ? { queries_tried: queriesTried } : {}),
   };
 }
 
 export async function readMessagesInPeer(
   params: Record<string, unknown>,
   pool: Map<string, TelegramClient>
-): Promise<{
-  peer: string;
-  title: string;
-  count: number;
-  ids: number[];
-  nowUtc: string;
-  messages: CompactMessageSummary[];
-}> {
+): Promise<
+  | {
+      peer: string;
+      title: string;
+      count: number;
+      ids: number[];
+      nowUtc: string;
+      messages: CompactMessageSummary[];
+    }
+  | CompactAggregateResult
+> {
   const peerQuery = String(params.peer || 'me');
   const ids = params.ids !== undefined ? parseStrictMessageIds(params.ids, 25) : [];
   const rawFromId = params.fromId !== undefined ? Number(params.fromId) : 0;
   const fromId = Number.isInteger(rawFromId) && rawFromId > 0 ? rawFromId : 0;
-  const limit = Math.max(1, Math.min(25, Number(params.limit || 10)));
+  const aggregateOnly = Boolean(params.aggregate_only);
+  const maxLimit = aggregateOnly ? 100 : 25;
+  const limit = Math.max(1, Math.min(maxLimit, Number(params.limit || 10)));
 
   const target = await resolvePeerRecord(peerQuery, pool, {
     account: typeof params.account === 'string' ? params.account : undefined,
@@ -574,6 +769,10 @@ export async function readMessagesInPeer(
         messages.push(summarized);
       }
     }
+  }
+
+  if (aggregateOnly) {
+    return aggregateMessagesSummary(messages, { peer: target.peer, title: target.title });
   }
 
   return {
@@ -776,7 +975,7 @@ export function scanMessagesList(
 export async function scanMessageRangeInPeer(
   params: Record<string, unknown>,
   pool: Map<string, TelegramClient>
-): Promise<ScanMessageRangeResult> {
+): Promise<ScanMessageRangeResult | CompactAggregateResult> {
   const peerQuery = String(params.peer || '');
   const rawFrom = Number(String(params.fromId ?? '').replace(/^#/, ''));
   if (!Number.isInteger(rawFrom) || rawFrom <= 0) {
@@ -789,6 +988,7 @@ export async function scanMessageRangeInPeer(
   const direction: 'forward' | 'backward' =
     String(params.direction || 'forward').toLowerCase() === 'backward' ? 'backward' : 'forward';
   const maxMessages = Math.max(1, Math.min(500, Number(params.maxMessages || 250)));
+  const aggregateOnly = Boolean(params.aggregate_only);
   const rawStopOn = Array.isArray(params.stopOn)
     ? params.stopOn.map((v) => String(v).trim().toLowerCase())
     : undefined;
@@ -870,13 +1070,348 @@ export async function scanMessageRangeInPeer(
     }
   }
 
-  return scanMessagesList(collected, {
+  const full = scanMessagesList(collected, {
     peer: target.peer,
     title: target.title,
     fromId: rawFrom,
     toId,
     direction,
     stopOn,
+  });
+
+  if (aggregateOnly) {
+    const dates = collected
+      .map((m) => Number((m as { date?: number })?.date || 0))
+      .filter((d) => d > 0)
+      .sort((a, b) => a - b);
+    const bytesNum = Number(full.totalSizeBytes);
+    return {
+      peer: full.peer,
+      title: full.title,
+      total: full.scannedRange.totalFetched,
+      by_type: full.countsByType,
+      date_range: {
+        ...(dates.length > 0 ? { first: new Date(dates[0] * 1000).toISOString().slice(0, 10) } : {}),
+        ...(dates.length > 0 ? { last: new Date(dates[dates.length - 1] * 1000).toISOString().slice(0, 10) } : {}),
+      },
+      ...(Number.isFinite(bytesNum) && bytesNum > 0
+        ? { total_size_mb: Math.round((bytesNum / (1024 * 1024)) * 10) / 10 }
+        : {}),
+      ...(full.totalSizeBinary ? { total_size_binary: full.totalSizeBinary } : {}),
+    };
+  }
+
+  return full;
+}
+
+const SEQUENCE_NUMBER_RE = /^(?:#|ep\.?\s*|lesson\s*|lecture\s*|part\s*|day\s*|module\s*|ch\.?\s*|video\s*)?(\d{1,4})(?:\s*[.):\-–—_]\s*|\s+)/i;
+
+const COURSE_ANCHOR_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'into', 'this', 'that', 'course', 'courses',
+  'updated', 'update', 'complete', 'full', 'new', 'part', 'module', 'section', 'video',
+  'videos', 'lesson', 'lessons', 'lecture', 'lectures', 'file', 'mp4', 'mkv', 'pdf',
+]);
+
+function extractSequenceNumber(text: string): number | null {
+  const m = SEQUENCE_NUMBER_RE.exec(text.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isInteger(n) && n >= 0 && n <= 2000 ? n : null;
+}
+
+function extractAnchorTokens(text: string): Set<string> {
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !COURSE_ANCHOR_STOPWORDS.has(w));
+  return new Set(tokens);
+}
+
+/**
+ * Pure deterministic course/sequence boundary detector.
+ * Scans ordered raw Telegram messages locally to locate where a course/topic ends
+ * (without sending intermediate posts to Gemini).
+ */
+export function findSequenceBoundary(
+  rawMessages: ReadonlyArray<unknown>,
+  opts: {
+    peer: string;
+    title: string;
+    startId: number;
+    anchorText?: string;
+    maxMessages?: number;
+  }
+): CourseBoundaryResult {
+  const entries: Array<{
+    summary: CompactMessageSummary;
+    raw: unknown;
+    epochSec: number;
+    seqNum: number | null;
+  }> = [];
+
+  for (const raw of rawMessages) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as { id?: number; date?: number };
+    const id = Number(r.id || 0);
+    if (!Number.isInteger(id) || id < opts.startId) continue;
+    const summary = summarizeMessage(raw as Api.Message);
+    if (summary.type === 'empty') continue;
+    const label = summary.filename || summary.preview || '';
+    entries.push({
+      summary,
+      raw,
+      epochSec: Number(r.date || 0),
+      seqNum: extractSequenceNumber(label),
+    });
+  }
+
+  entries.sort((a, b) => a.summary.id - b.summary.id);
+
+  if (entries.length === 0) {
+    return {
+      peer: opts.peer,
+      title: opts.title,
+      start_id: opts.startId,
+      end_id: opts.startId,
+      total_posts: 0,
+      total_videos: 0,
+      total_size_mb: 0,
+      total_size_binary: '0 B',
+      sample_first: '',
+      sample_last: '',
+      boundary_reason: 'no_messages_found',
+      scanned_count: 0,
+    };
+  }
+
+  const anchorSource = opts.anchorText || entries[0].summary.preview || entries[0].summary.filename || '';
+  const anchorTokens = extractAnchorTokens(anchorSource);
+
+  let stopIndex = entries.length - 1;
+  let boundaryReason = 'end_of_channel_or_scan';
+  let nextTopicPreview: string | undefined;
+
+  let mediaSeen = 0;
+  let maxSeqSeen = -1;
+  let prevEpochSec = entries[0].epochSec;
+
+  for (let i = 1; i < entries.length; i++) {
+    const cur = entries[i];
+    const s = cur.summary;
+    const markerText = `${s.stickerAlt || ''} ${s.stickerPack || ''} ${s.preview || ''}`.trim();
+
+    // 1. Explicit DONE marker / sticker after sequence started
+    if (s.type === 'sticker' && mediaSeen >= 1) {
+      stopIndex = i - 1;
+      boundaryReason = DONE_MARKER_RE.test(markerText) ? 'done_sticker' : 'sticker_boundary';
+      nextTopicPreview = formatScanRow(s);
+      break;
+    }
+    if (DONE_MARKER_RE.test(markerText) && mediaSeen >= 2 && s.type !== 'video') {
+      stopIndex = i - 1;
+      boundaryReason = 'done_marker';
+      nextTopicPreview = formatScanRow(s);
+      break;
+    }
+
+    // 2. Lecture sequence reset (e.g., #147 -> #1 or 01. ...)
+    if (
+      cur.seqNum !== null &&
+      maxSeqSeen >= 5 &&
+      cur.seqNum >= 0 &&
+      cur.seqNum <= 3 &&
+      mediaSeen >= 4
+    ) {
+      stopIndex = i - 1;
+      boundaryReason = 'sequence_reset';
+      nextTopicPreview = formatScanRow(s);
+      break;
+    }
+
+    // 3. Distinct new course/topic header text after a sustained media run
+    if (s.type === 'text' && mediaSeen >= 3 && s.preview.trim().length >= 8) {
+      const curTokens = extractAnchorTokens(s.preview);
+      let shared = 0;
+      for (const tok of curTokens) {
+        if (anchorTokens.has(tok)) shared++;
+      }
+      const looksLikeNewHeader =
+        shared === 0 &&
+        (curTokens.size >= 2 || /\b(?:by|academy|course|bootcamp|masterclass|edition|updated|series)\b/i.test(s.preview));
+      const longGap =
+        cur.epochSec > 0 && prevEpochSec > 0 && cur.epochSec - prevEpochSec > 86_400 * 3;
+      if (looksLikeNewHeader || longGap) {
+        stopIndex = i - 1;
+        boundaryReason = longGap ? 'date_gap_and_header' : 'new_course_header';
+        nextTopicPreview = formatScanRow(s);
+        break;
+      }
+    }
+
+    // 4. Pure multi-day gap (> 3 days) between media runs
+    if (
+      mediaSeen >= 4 &&
+      cur.epochSec > 0 &&
+      prevEpochSec > 0 &&
+      cur.epochSec - prevEpochSec > 86_400 * 3 &&
+      s.type === 'photo'
+    ) {
+      stopIndex = i - 1;
+      boundaryReason = 'date_gap_new_cover';
+      nextTopicPreview = formatScanRow(s);
+      break;
+    }
+
+    if (s.type === 'video' || s.type === 'doc' || s.type === 'photo' || s.type === 'audio') {
+      mediaSeen++;
+    }
+    if (cur.seqNum !== null && cur.seqNum > maxSeqSeen) {
+      maxSeqSeen = cur.seqNum;
+    }
+    if (cur.epochSec > 0) prevEpochSec = cur.epochSec;
+  }
+
+  const courseEntries = entries.slice(0, stopIndex + 1);
+  const measured = courseEntries.map((e) => measureMessageMedia(e.raw));
+  const stats = aggregateRangeStats(measured, { topN: 1 });
+  const totalBytesNum = Number(stats.totalSizeBytes);
+  const totalVideos = courseEntries.filter((e) => e.summary.type === 'video').length;
+  const reachedCap =
+    opts.maxMessages !== undefined &&
+    entries.length >= opts.maxMessages &&
+    stopIndex === entries.length - 1;
+
+  const first = courseEntries[0].summary;
+  const last = courseEntries[courseEntries.length - 1].summary;
+
+  return {
+    peer: opts.peer,
+    title: opts.title,
+    start_id: first.id,
+    end_id: last.id,
+    total_posts: courseEntries.length,
+    total_videos: totalVideos,
+    total_size_mb: Number.isFinite(totalBytesNum)
+      ? Math.round((totalBytesNum / (1024 * 1024)) * 10) / 10
+      : 0,
+    total_size_binary: stats.totalSizeBinary,
+    sample_first: formatScanRow(first),
+    sample_last: formatScanRow(last),
+    boundary_reason: boundaryReason,
+    ...(nextTopicPreview ? { next_topic_preview: nextTopicPreview } : {}),
+    scanned_count: entries.length,
+    ...(reachedCap ? { reached_scan_cap: true } : {}),
+  };
+}
+
+/**
+ * Live local course/sequence boundary scanner using chunked forward fetches (up to 2,000 msgs).
+ * Never dumps intermediate posts into Gemini context.
+ */
+export async function findCourseBoundaryInPeer(
+  params: Record<string, unknown>,
+  pool: Map<string, TelegramClient>
+): Promise<CourseBoundaryResult> {
+  const peerQuery = String(params.peer || '');
+  const query = typeof params.query === 'string' ? params.query.trim() : '';
+  const rawStart = params.fromId ?? params.start_id ?? params.startId;
+  let startId = rawStart !== undefined && rawStart !== null && rawStart !== ''
+    ? Number(String(rawStart).replace(/^#/, ''))
+    : 0;
+  const maxMessages = Math.max(20, Math.min(2000, Number(params.maxMessages ?? 1000)));
+  const account = typeof params.account === 'string' ? params.account : undefined;
+
+  let anchorText = typeof params.anchor === 'string' ? params.anchor.trim() : query;
+  if ((!Number.isInteger(startId) || startId <= 0) && query) {
+    const hit = await searchSingleAccountMessages(
+      { peer: peerQuery, queries: [query], limit: 5, account },
+      pool
+    );
+    if (hit.ids.length === 0) {
+      return {
+        peer: hit.peer,
+        title: hit.title,
+        start_id: 0,
+        end_id: 0,
+        total_posts: 0,
+        total_videos: 0,
+        total_size_mb: 0,
+        total_size_binary: '0 B',
+        sample_first: '',
+        sample_last: '',
+        boundary_reason: 'anchor_not_found',
+        scanned_count: 0,
+      };
+    }
+    startId = Math.min(...hit.ids);
+    const firstMsg = hit.messages.find((m) => m.id === startId);
+    if (!anchorText && firstMsg) anchorText = firstMsg.preview || firstMsg.filename || query;
+  }
+
+  if (!Number.isInteger(startId) || startId <= 0) {
+    throw new CliExitError('msg.find_boundary requires either a positive start_id/fromId or a search query.', 2);
+  }
+
+  const target = await resolvePeerRecord(peerQuery, pool, { account });
+  const collected: unknown[] = [];
+  let cursor = startId;
+  let remaining = maxMessages;
+
+  while (remaining > 0) {
+    const batchSize = Math.min(100, remaining);
+    let batch: unknown[] = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        batch = await target.client.getMessages(target.inputPeer, {
+          minId: Math.max(0, cursor - 1),
+          limit: batchSize,
+          reverse: true,
+        });
+        break;
+      } catch (err) {
+        const floodSec = (err as { seconds?: number })?.seconds;
+        if (attempt === 0 && typeof floodSec === 'number' && floodSec > 0 && floodSec <= 20) {
+          await new Promise((r) => setTimeout(r, floodSec * 1000));
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!Array.isArray(batch) || batch.length === 0) break;
+
+    let maxBatchId = 0;
+    for (const m of batch) {
+      const id = Number((m as { id?: number })?.id || 0);
+      if (id > maxBatchId) maxBatchId = id;
+      collected.push(m);
+    }
+
+    // Early-stop as soon as a clear boundary is detected past the current chunk!
+    if (collected.length >= 10) {
+      const probe = findSequenceBoundary(collected, {
+        peer: target.peer,
+        title: target.title,
+        startId,
+        anchorText,
+        maxMessages,
+      });
+      if (probe.boundary_reason !== 'end_of_channel_or_scan' && probe.total_posts > 0) {
+        return probe;
+      }
+    }
+
+    remaining -= batch.length;
+    if (batch.length < batchSize || maxBatchId <= 0 || maxBatchId < cursor) break;
+    cursor = maxBatchId + 1;
+  }
+
+  return findSequenceBoundary(collected, {
+    peer: target.peer,
+    title: target.title,
+    startId,
+    anchorText,
+    maxMessages,
   });
 }
 
@@ -1590,6 +2125,49 @@ export function auditDialogsList(
  * for the top candidate unmuted/high-unread channels with FloodWait pacing.
  */
 export async function auditDialogsInAccount(
+  params: Record<string, unknown>,
+  pool: Map<string, TelegramClient>
+): Promise<AuditDialogsResult | MultiAccountFanOutResult<AuditDialogsResult>> {
+  const fanOutAccounts = resolveAccountsForFanOut(params.account, params.accounts);
+  if (fanOutAccounts) {
+    const settled = await Promise.allSettled(
+      fanOutAccounts.map(async (acc) => {
+        const data = await auditDialogsSingleAccount(
+          {
+            ...params,
+            account: acc.phone,
+            limit: Math.min(15, Number(params.limit || 15)),
+          },
+          pool
+        );
+        return data;
+      })
+    );
+    const per_account = settled.map((res, idx) => {
+      const label = accountDisplayName(fanOutAccounts[idx]);
+      if (res.status === 'fulfilled') {
+        return { account: label, ok: true as const, data: res.value };
+      }
+      return {
+        account: label,
+        ok: false as const,
+        error: redactText(res.reason instanceof Error ? res.reason.message : String(res.reason)),
+      };
+    });
+    const succeeded = per_account.filter((r) => r.ok).length;
+    return {
+      mode: 'fan_out',
+      accounts_searched: per_account.length,
+      succeeded,
+      failed: per_account.length - succeeded,
+      per_account,
+    };
+  }
+
+  return auditDialogsSingleAccount(params, pool);
+}
+
+async function auditDialogsSingleAccount(
   params: Record<string, unknown>,
   pool: Map<string, TelegramClient>
 ): Promise<AuditDialogsResult> {

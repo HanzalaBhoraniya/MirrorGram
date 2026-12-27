@@ -423,8 +423,13 @@ export function compactToolResultForLlm(value: unknown, depth = 0): unknown {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (UNUSED_METADATA_KEYS.has(k) || v === undefined || v === null) continue;
+      if (v === '' && (CAPTION_KEYS.has(k) || k === 'username' || k === 'filename' || k === 'error')) {
+        continue;
+      }
+      if ((k === 'sizeMB' || k === 'total_size_mb') && v === 0) continue;
       if (CAPTION_KEYS.has(k) && typeof v === 'string') {
         const clean = redactText(v).replace(/\s+/g, ' ').trim();
+        if (!clean) continue;
         out[k] = clean.length > COMPACT_CAPTION_LEN ? `${clean.slice(0, COMPACT_CAPTION_LEN - 3)}...` : clean;
       } else {
         out[k] = compactToolResultForLlm(v, depth + 1);

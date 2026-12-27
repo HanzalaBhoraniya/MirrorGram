@@ -752,7 +752,7 @@ export function matchDirectAppControlIntent(rawUserText: string): AppControlMatc
 
   // 6b. Tokens telemetry breakdown
   if (
-    /^(?:(?:show|check|view|get|display)\s+)?(?:(?:my|the|last|turn|session|today'?s?|total)\s+)*tokens?(?:\s+(?:usage|used|burned|breakdown|stats?|count|report|today))*$|^how\s+many\s+tokens(?:\s+(?:(?:did|have)\s+(?:i|we|that)\s+(?:use|used|burn|burned|spend|spent)|used|burned|left|today|talking\s+to\s+you|lol|bro|bruh|please))*$/.test(
+    /^(?:(?:what(?:'s|\s+is)\s+|show\s+|check\s+|view\s+|get\s+|display\s+)?(?:(?:my|the|last|turn|session|today'?s?|total|current|gemini|api|llm)\s+)*tokens?(?:\s+(?:usage|used|burned|spent|breakdown|stats?|count|report|today|so\s+far))*$|^how\s+many\s+(?:(?:gemini|api|llm|total)\s+)*tokens?(?:\s+(?:(?:did|have)\s+(?:i|we|that)\s+(?:use|used|burn|burned|spend|spent)|used|burned|left|today|so\s+far|talking\s+to\s+you|lol|bro|bruh|please))*$)/.test(
       text
     )
   ) {

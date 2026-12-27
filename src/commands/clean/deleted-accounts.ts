@@ -21,10 +21,14 @@ import {
   type NormalizedDialogItem,
   type RawDialogLike,
 } from '../../core/qol.ts';
-import { accountDisplayName } from '../../../server/telegramClient.ts';
+import {
+  accountDisplayName,
+  forceDisconnectTelegramClient,
+} from '../../../server/telegramClient.ts';
 
 interface CleanDeletedAccountsOpts {
   removeFromGroups?: boolean;
+  countOnly?: boolean;
   account?: string;
 }
 
@@ -33,6 +37,7 @@ export function registerCleanDeletedAccountsCommand(cleanCmd: Command): void {
     .command('deleted-accounts')
     .description('Find and purge dead DM chats with deleted Telegram accounts (and optionally saved groups)')
     .option('--remove-from-groups', 'Also remove deleted user IDs from saved contact_groups in tele_manager.db')
+    .option('--count-only', 'Return only the count of deleted accounts without listing every dialog object')
     .option('--account <id>', 'Account phone, @username, or name')
     .action(async (cmdOpts: CleanDeletedAccountsOpts, command: Command) => {
       const globalOpts = resolveGlobalOptions(command);
@@ -90,6 +95,18 @@ export function registerCleanDeletedAccountsCommand(cleanCmd: Command): void {
           process.stdout.write(
             `\n${renderTable(['User ID', 'Label', 'Last Activity', 'Unread'], rows, c)}\n\n`
           );
+        }
+
+        if (cmdOpts.countOnly) {
+          const countPayload = {
+            ok: true,
+            dry_run: globalOpts.dryRun,
+            count: deletedDialogs.length,
+            found: deletedDialogs.length,
+          };
+          if (globalOpts.json) emitJson(countPayload);
+          else writeLog(globalOpts, 'info', `Found ${deletedDialogs.length} deleted-account DM dialog(s).`);
+          return;
         }
 
         if (globalOpts.dryRun) {
@@ -191,7 +208,7 @@ export function registerCleanDeletedAccountsCommand(cleanCmd: Command): void {
           );
         }
       } finally {
-        await client.disconnect().catch(() => {});
+        await forceDisconnectTelegramClient(client);
       }
     });
 }

@@ -107,6 +107,46 @@ export function accountDisplayName(acc: Pick<AccountRecord, 'first_name' | 'user
   return maskPhone(acc.phone);
 }
 
+/**
+ * Forcefully disconnects and destroys a GramJS TelegramClient with a bounded timeout
+ * so lingering reconnect timers or keep-alive sockets never hang short-lived CLI commands.
+ */
+export async function forceDisconnectTelegramClient(
+  client: TelegramClient | null | undefined,
+  timeoutMs = 1500
+): Promise<void> {
+  if (!client) return;
+  try {
+    const c = client as unknown as {
+      _autoReconnect?: boolean;
+      autoReconnect?: boolean;
+      _destroyed?: boolean;
+      destroy?: () => Promise<void>;
+      disconnect?: () => Promise<void>;
+    };
+    c._autoReconnect = false;
+    c.autoReconnect = false;
+    const teardown = async () => {
+      if (typeof c.destroy === 'function') {
+        await c.destroy().catch(() => {});
+      } else if (typeof c.disconnect === 'function') {
+        await c.disconnect().catch(() => {});
+      }
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      teardown(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(200, timeoutMs));
+        if (typeof timer.unref === 'function') timer.unref();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+  } catch {
+    // Best-effort shutdown
+  }
+}
+
 export function createTelegramClient(acc: Pick<AccountRecord, 'session_string' | 'api_id' | 'api_hash'>): TelegramClient {
   const session = buildGramJsSession(acc.session_string);
   const client = new TelegramClient(session, Number(acc.api_id), acc.api_hash, {

@@ -319,6 +319,7 @@ export function detectDeterministicHandoff(
 export interface LocalReadOnlyOneLinerMatch {
   tool:
     | 'channel.list'
+    | 'group.list'
     | 'account.list'
     | 'inbox.unread'
     | 'ai.status'
@@ -382,7 +383,7 @@ const VERSION_UPDATE_GUARD_RE =
   /\b(?:new(?:er)?|latest|avail(?:able)?|update|upgrade|release|outdated|up\s+to\s+date|check\s+for)\b/i;
 
 const LOCAL_MODEL_IDENTITY_RE =
-  /\b(?:who\s+are\s+you|what\s+(?:ai\s+)?model|which\s+(?:ai\s+)?model|in\s+which\s+model|what\s+model\s+are\s+you(?:\s+running|\s+using|\s+working)?|running\s+on\s+which\s+model|your\s+model)\b/i;
+  /\b(?:who\s+are\s+you|what(?:'s|\s+is)?\s+(?:my\s+|the\s+)?(?:current\s+|active\s+)?(?:ai\s+|gemini\s+|llm\s+)?model|which\s+(?:ai\s+|gemini\s+)?model|in\s+which\s+model|(?:current|active)\s+(?:ai\s+|gemini\s+)?model|what\s+model\s+are\s+you(?:\s+running|\s+using|\s+working)?|running\s+on\s+which\s+model|your\s+(?:ai\s+|current\s+)?model)\b/i;
 
 const LOCAL_NAME_ORIGIN_RE =
   /\b(?:why\s+(?:the\s+name\s+|is\s+(?:it|your\s+name)\s+|your\s+name\s+is\s+)?mirrorgram|what\s+does\s+mirrorgram\s+mean|meaning\s+of\s+mirrorgram)\b/i;
@@ -593,8 +594,19 @@ export function detectLocalReadOnlyOneLiner(
     .replace(/\s+/g, ' ');
   if (!text || text.length > 80) return null;
 
-  if (/^(?:(?:list|show)(?:\s+my)?|my)\s+channels?$/.test(text)) {
+  if (
+    /^(?:(?:can|could|would|will)\s+you\s+|please\s+)?(?:(?:list|show|get|view)(?:\s+me)?\s+(?:all\s+|the\s+|my\s+)?(?:saved\s+|stored\s+|configured\s+)?|my\s+(?:saved\s+)?)channels?$/.test(
+      text
+    )
+  ) {
     return { tool: 'channel.list', args: {}, summary: 'Listing saved channels' };
+  }
+  if (
+    /^(?:(?:can|could|would|will)\s+you\s+|please\s+)?(?:(?:list|show|get|view)(?:\s+me)?\s+(?:all\s+|the\s+|my\s+)?(?:saved\s+|contact\s+)?|my\s+(?:saved\s+|contact\s+)?)groups?$/.test(
+      text
+    )
+  ) {
+    return { tool: 'group.list', args: {}, summary: 'Listing saved contact groups' };
   }
   if (
     !/\b(?:vault|encrypt|decrypt|password|master\s*key|key|session|export|login|logout|remove|delete|add|connect\s+(?:a|new|another))\b/.test(
@@ -639,7 +651,7 @@ export function detectLocalReadOnlyOneLiner(
       return { tool: 'inbox.unread', args: {}, summary: 'Checking unread chats' };
     }
   }
-  if (/^(?:ai\s+status|gemini\s+status)$/.test(text)) {
+  if (/^(?:(?:check|show|get)\s+)?(?:(?:my|the|current)\s+)?(?:ai|gemini)(?:\s+model)?\s+status$/.test(text)) {
     return { tool: 'ai.status', args: {}, summary: 'Checking Gemini AI status' };
   }
   if (/^(?:show\s+logs|logs|recent\s+logs)$/.test(text)) {
@@ -789,7 +801,7 @@ function formatActionSchemaLine(action: AgentActionDef): string {
     return `${k}${mark}:${formatCompactParamType(p)}`;
   });
   const paramStr = props.length > 0 ? `{${props.join(',')}}` : '{}';
-  const outKeys = action.outputsSchema ? Object.keys(action.outputsSchema) : [];
+  const outKeys = action.riskTier !== 'read' && action.outputsSchema ? Object.keys(action.outputsSchema) : [];
   const outPart = outKeys.length > 0 ? ` =>${outKeys.join(',')}` : '';
   return `- ${action.name}${badge}(${paramStr})${outPart}: ${action.summary}`;
 }
@@ -1024,13 +1036,10 @@ export function buildDomainActionPicker(domains: readonly ActionDomain[]): Stage
 
 const CLI_QUICK_REFERENCE = [
   'auth login|logout|vault --status|auth status (NEVER "account login")',
-  'backup run -s <src> -d <dst> [--relay-only] [--rebrand] [--range <r>] (use --relay-only for protected/noforwards channels, NEVER "--protected")',
-  'backup audit | backup sync | channel list|import|create|repair|permissions',
-  'download -s <src> --dir <dir> [--from <id>] [--to <id>] (--from <= --to; never reversed) [--threads <1-8>] [--accounts all]',
-  'watch start -s <src> -d <dst> [--rebrand]',
-  'ai setup|model|status|index|ask|digest|transcribe',
-  'schedule add|list|remove | note add | group create|add|list|show|remove',
-  'doctor | db verify | logs | msg delete -p <peer> --ids <ids> --yes | clean my-messages|deleted-accounts --yes (standalone CLI --yes executes; use --dry-run to preview in scripts)',
+  'backup run -s <s> -d <d> [--relay-only] [--rebrand] (noforwards=>--relay-only, NEVER "--protected")',
+  'download -s <s> --dir <d> [--from <= --to] [--threads <1-8>]',
+  'watch start -s <s> -d <d> | ai setup|model|ask|digest|transcribe | doctor | db verify',
+  'msg delete --yes | clean my-messages|deleted-accounts --yes (standalone CLI --yes executes deletion; --dry-run previews)',
 ].join(' | ');
 
 export function buildStage2SystemPrompt(
@@ -1050,48 +1059,54 @@ export function buildStage2SystemPrompt(
   const planLines = sortedPlanActions.map(formatActionSchemaLine);
   const rtLine = formatRuntimeLine(options.runtime);
 
+  const hasDomain = (...ds: string[]) => ds.some((d) => domains.includes(d));
+
   // Prefix-cache friendly ordering: static instructions & sorted schemas FIRST, volatile context LAST.
   const lines = [
     buildAssistantIdentityPrefix(options.runtime?.version),
     'MirrorGram AI Operator — NEVER act as a passive help-doc chatbot. Strict JSON only (no fences).',
     'Rules:',
-    '- Never invent IDs/counts/sizes/names or run arbitrary shell/code; inspect via call_tool first.',
-    '- chat.resolve ONLY returns peer metadata and NEVER inspects messages—ALWAYS call msg.search or msg.read before claiming any text/phrase/typo/message was or was not found.',
-    '- Secrets/login/vault/API key=>handoff. NEVER pass empty strings ("") or placeholders—call ask_user.',
-    '- Multi-part read checks: call read tools, then synthesize one direct_reply (never put read tools in confirm_plan).',
-    '- Resolve target peers via chat.resolve during the read phase BEFORE building a confirm_plan (never put chat.resolve inside confirm_plan).',
-    '- Flag semantics: standalone CLI --yes executes deletion and --dry-run previews; mirrorgram do Tier-3 guardrails ignore -y in AI mode (ask/smart).',
-    '- Imperative tasks: call tool, ask_user, confirm_plan, or handoff; pipe via "$step<N>.<out>".',
-    '- Course end or total size/GB/counts for #X..#Y: call msg.scan_range or download.preflight ONCE and read totalSizeBinary/countsByType—NEVER crawl forward with repeated msg.read calls.',
-    '- Ranges & threads: download requires --from <= --to (flag reversed ranges, do not emit invalid --from 4 --to 2) and --threads is 1-8.',
-    ...(domains.includes('broadcast')
-      ? ['- broadcast.run: NEVER pass group/-g when sending ad-hoc to --to <id>; NEVER invent \\${...} escapes on Windows.']
-      : []),
-    '- DISCOVER FIRST for account cleanup: call chat.audit_dialogs before asking, then offer mute/archive/folder/leave.',
-    ...(domains.includes('clean') || domains.includes('chat')
-      ? ['- Count/preview deleted accounts or own msgs without deleting: call clean.deleted_accounts_preview or clean.my_messages_preview (NEVER chat.audit_dialogs or inbox.unread).']
-      : []),
-    ...(domains.includes('fs') ||
-    domains.includes('download') ||
-    domains.includes('export') ||
-    domains.includes('catalog')
+    '- Never invent IDs/counts/sizes/names or run shell/code; inspect via call_tool first.',
+    '- chat.resolve ONLY returns peer metadata; call msg.search or msg.read before claiming any text/phrase/typo/message was or was not found.',
+    '- Secrets/login/vault/API key=>handoff. NEVER pass empty strings ("") or placeholders—use ask_user.',
+    '- Read checks=>call read tools then 1 direct_reply. Put chat.resolve in read phase (never put chat.resolve inside confirm_plan).',
+    '- AI mode ask/smart ignores -y. Pipe steps via "$step<N>.<out>".',
+    ...(hasDomain('msg', 'download')
       ? [
-          '- Folders: you CAN browse roots/subfolders/free space via fs.inspect_folder and create missing output folders via fs.ensure_output_dir (chain with download/export/catalog). You CANNOT read file contents, delete/move/rename existing files, or run shell commands (suggest external coding agent with --json/--dry-run).',
+          '- Course end/sizes: msg.find_boundary (past 100+ posts) or msg.scan_range/download.preflight ONCE—NEVER crawl forward with repeated msg.read.',
+          '- Multi-keyword: pass queries:[...] in 1 msg.search; max 1 fallback search if hits unrelated.',
+          '- Ranges/threads: --from <= --to; --threads <1-8>.',
         ]
       : []),
-    '- Follow-ups: never repeat your previous reply verbatim; add new evidence or offer a live check (e.g. audit.doctor(online:true) for GitHub proof).',
-    '- UI controls (ask/smart/turbo mode, model, /auto, theme, tokens, memory, compact, clear, copy, status, manual, help, exit)=>app.*.',
-    '- Recall from session.recall: match exact entity label & turn number; NEVER substitute end/last for start/thumbnail/first; if missing say honestly not recorded.',
-    'Shapes:',
-    '{"type":"call_tool","tool":"<read>","args":{},"thought_summary":"short"}',
-    '{"type":"direct_reply","message":"..."}',
-    '{"type":"ask_user","question":"...","options":["..."],"allow_custom":true}',
-    '{"type":"confirm_plan","summary":"...","steps":[{"tool":"<action>","args":{},"warnings":[]}],"notes":[]}',
-    '{"type":"handoff","command":"mirrorgram auth login|auth vault --status|auth logout|ai setup|ai model","reason":"..."}',
-    '{"type":"abort","reason":"..."}',
+    ...(hasDomain('msg', 'inbox', 'clean', 'chat')
+      ? ['- Counts/rankings: aggregate_only:true (msg.read/scan_range), sort_by:"unread_desc"+summary_only:true (inbox.unread), count_only:true (clean.deleted_accounts_preview).']
+      : []),
+    ...(hasDomain('msg', 'inbox', 'chat', 'schedule')
+      ? ['- Cross-account: pass account:"all" or accounts:[...] in 1 call.']
+      : []),
+    ...(hasDomain('ai', 'msg')
+      ? ['- Audio/voice Q&A: check cached ai.ask FIRST before live msg.read + ai.transcribe.']
+      : []),
+    ...(hasDomain('broadcast')
+      ? ['- broadcast.run: NEVER pass group/-g with --to <id>; no \\${...} escapes on Windows.']
+      : []),
+    ...(hasDomain('chat', 'inbox', 'clean')
+      ? ['- DISCOVER FIRST for account cleanup: call chat.audit_dialogs before asking, then offer mute/archive/folder/leave.']
+      : []),
+    ...(hasDomain('clean', 'chat')
+      ? ['- Count/preview without deleting: clean.deleted_accounts_preview(count_only:true) or clean.my_messages_preview (NEVER chat.audit_dialogs or inbox.unread).']
+      : []),
+    ...(hasDomain('fs', 'download', 'export', 'catalog')
+      ? ['- Folders: fs.inspect_folder (metadata/roots/free space) & fs.ensure_output_dir (create missing output dirs). CANNOT read/delete/move/rename files or run shell (suggest external agent w/ --json/--dry-run).']
+      : []),
+    '- Follow-ups: add new evidence; never repeat your previous reply verbatim. UI controls=>app.*.',
+    ...(hasDomain('app')
+      ? ['- session.recall: match exact label & turn; never swap end/last for start/thumbnail; admit if unrecorded.']
+      : []),
+    'Shapes: call_tool{tool,args,thought_summary} | direct_reply{message} | ask_user{question,options,allow_custom} | confirm_plan{summary,steps:[{tool,args,warnings}],notes} | handoff{command,reason} | abort{reason}',
     `[CLI QUICK REFERENCE] ${CLI_QUICK_REFERENCE}`,
     `[APP CONTROLS] ${buildCompactAppControlsSummary()}`,
-    `READ(max ${DEFAULT_MAX_READ_TOOLS_PER_TURN}/turn; *required ?optional):`,
+    `READ(max ${DEFAULT_MAX_READ_TOOLS_PER_TURN}/turn; *req ?opt):`,
     ...(readLines.length > 0 ? readLines : ['(none)']),
     'ACTIONS(confirm_plan only; [!]=destructive):',
     ...(planLines.length > 0 ? planLines : ['(none)']),

@@ -9,6 +9,7 @@ import {
   accountDisplayName,
   createTelegramClient,
   ensureConnected,
+  forceDisconnectTelegramClient,
   resolveChannelForAccount,
 } from '../../../server/telegramClient.ts';
 import {
@@ -461,7 +462,7 @@ export function registerAiTranscribeCommand(aiCmd: Command): void {
         }
       } finally {
         fs.rmSync(workDir, { recursive: true, force: true });
-        await client.disconnect().catch(() => {});
+        await forceDisconnectTelegramClient(client);
       }
     });
 }

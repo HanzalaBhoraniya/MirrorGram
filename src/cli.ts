@@ -1190,6 +1190,8 @@ export function normalizeRootUpdateAlias(argv: string[]): string[] {
   return out;
 }
 
+let previewServerStarted = false;
+
 export async function runCli(argv: string[] = process.argv): Promise<void> {
   const version = readPackageVersion();
   const normalizedArgv = normalizeRootUpdateAlias(argv);
@@ -1197,6 +1199,7 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
 
   const previewArgs = parsePreviewServerArgs(userArgs);
   if (previewArgs) {
+    previewServerStarted = true;
     startCliPreviewServer(version, previewArgs.port, previewArgs.host);
     return;
   }
@@ -1277,6 +1280,22 @@ if (isDirectExecution()) {
   runCli(process.argv)
     .then(() => {
       closeCoreStorage();
+      if (!previewServerStarted) {
+        // Flush stdout before exiting so piped JSON output is never truncated,
+        // and lingering GramJS sockets/timers can never hang one-shot CLI runs.
+        const exitNow = () => process.exit(0);
+        const timer = setTimeout(exitNow, 250);
+        if (typeof timer.unref === 'function') timer.unref();
+        try {
+          process.stdout.write('', () => {
+            clearTimeout(timer);
+            exitNow();
+          });
+        } catch {
+          clearTimeout(timer);
+          exitNow();
+        }
+      }
     })
     .catch((err) => {
       closeCoreStorage();

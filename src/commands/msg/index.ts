@@ -73,6 +73,20 @@ export function registerMsgCommands(program: Command): void {
         return;
       }
       const c = createColorizer(globalOpts.color);
+      if ('mode' in res) {
+        writeLog(globalOpts, 'info', `Searched ${res.accounts_searched} account(s): ${res.succeeded} ok, ${res.failed} failed.`);
+        for (const entry of res.per_account) {
+          if (entry.ok) {
+            writeLog(globalOpts, 'info', `  ${entry.account}: ${entry.data.count} hit(s)`);
+            for (const m of entry.data.messages) {
+              process.stdout.write(`    #${m.id} (${m.date}) ${m.type} — ${m.preview}\n`);
+            }
+          } else {
+            writeLog(globalOpts, 'warn', `  ${entry.account}: ${entry.error}`);
+          }
+        }
+        return;
+      }
       writeLog(globalOpts, 'info', `${c.bold(res.title)} (${res.peer}) — ${res.count} message(s)`);
       for (const m of res.messages) {
         const size = m.sizeMB !== undefined ? ` · ${m.sizeMB}MB` : '';
@@ -87,6 +101,7 @@ export function registerMsgCommands(program: Command): void {
     .requiredOption('-p, --peer <peer>', 'Peer ID, @username, title, or "me"')
     .option('--ids <list>', 'Comma-separated message IDs (max 25)')
     .option('--limit <n>', 'Latest N messages when --ids omitted (1-25)', '10')
+    .option('--aggregate-only', 'Return compact type counts and date range without previews')
     .option('--account <selector>', 'Account selector')
     .action(async (opts, cmd: Command) => {
       const globalOpts = resolveGlobalOptions(cmd);
@@ -96,6 +111,7 @@ export function registerMsgCommands(program: Command): void {
             peer: opts.peer,
             ids: opts.ids,
             limit: Number(opts.limit),
+            aggregate_only: Boolean(opts.aggregateOnly),
             account: opts.account,
           },
           pool
@@ -106,6 +122,10 @@ export function registerMsgCommands(program: Command): void {
         return;
       }
       const c = createColorizer(globalOpts.color);
+      if ('by_type' in res) {
+        writeLog(globalOpts, 'info', `${c.bold(res.title)} (${res.peer}) — ${res.total} message(s): ${JSON.stringify(res.by_type)}`);
+        return;
+      }
       writeLog(globalOpts, 'info', `${c.bold(res.title)} (${res.peer}) — ${res.count} message(s)`);
       for (const m of res.messages) {
         process.stdout.write(`  #${m.id} (${m.date}) [${m.type}] ${m.preview}\n`);

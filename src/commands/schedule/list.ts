@@ -20,7 +20,12 @@ import {
   resolveTelegramChatPeer,
   truncatePreview,
 } from '../../core/qol.ts';
-import { accountDisplayName, toBigIntArg } from '../../../server/telegramClient.ts';
+import {
+  accountDisplayName,
+  forceDisconnectTelegramClient,
+  toBigIntArg,
+} from '../../../server/telegramClient.ts';
+import { db } from '../../core/db.ts';
 
 interface ScheduleListOpts {
   target?: string;
@@ -32,7 +37,7 @@ export function registerScheduleListCommand(scheduleCmd: Command): void {
     .command('list')
     .description('List pending server-side scheduled messages in a chat or Saved Messages')
     .option('-t, --target <target>', 'Target chat (@username, channel title/ID, or "me")')
-    .option('--account <id>', 'Account phone, @username, or name')
+    .option('--account <id>', 'Account phone, @username, name, or "all" for parallel fan-out')
     .action(async (cmdOpts: ScheduleListOpts, command: Command) => {
       const globalOpts = resolveGlobalOptions(command);
       const c = createColorizer(globalOpts.color);
@@ -56,6 +61,86 @@ export function registerScheduleListCommand(scheduleCmd: Command): void {
       }
 
       await initializeCoreStorage();
+
+      const acctRaw = String(cmdOpts.account || '').trim();
+      const isFanOut = acctRaw.toLowerCase() === 'all' || acctRaw.includes(',');
+      if (isFanOut) {
+        const allUsable = db
+          .listAccountsRaw()
+          .filter((a) => !a.decryption_error && Boolean(a.session_string && a.session_string.trim()));
+        const targets =
+          acctRaw.toLowerCase() === 'all'
+            ? allUsable.slice(0, 12)
+            : (() => {
+                const needles = acctRaw
+                  .split(',')
+                  .map((s) => s.trim().toLowerCase().replace(/^@+/, ''))
+                  .filter(Boolean);
+                return allUsable
+                  .filter((a) => {
+                    const hay = [accountDisplayName(a), a.first_name || '', a.username || '', a.phone || '']
+                      .join(' ')
+                      .toLowerCase();
+                    return needles.some((n) => hay.includes(n));
+                  })
+                  .slice(0, 12);
+              })();
+
+        const settled = await Promise.allSettled(
+          targets.map(async (acc) => {
+            const { client } = await connectAccountClient(acc);
+            try {
+              const resolved = await resolveTelegramChatPeer(client, targetRaw);
+              const history = (await client.invoke(
+                new Api.messages.GetScheduledHistory({
+                  peer: resolved.inputPeer,
+                  hash: toBigIntArg(0),
+                })
+              )) as { messages?: Array<{ id?: number; date?: number; message?: string; media?: unknown }> };
+              const items = (history.messages || [])
+                .filter((m) => m && m.id !== undefined)
+                .map((m) => {
+                  const ts = Number(m.date || 0);
+                  return {
+                    id: Number(m.id),
+                    schedule_iso: ts > 0 ? new Date(ts * 1000).toISOString() : undefined,
+                    preview: truncatePreview(String(m.message || '').trim() || (m.media ? '[media]' : '[empty]'), 64),
+                  };
+                });
+              return {
+                account: accountDisplayName(acc),
+                target: resolved.displayLabel,
+                count: items.length,
+                scheduled: items,
+              };
+            } finally {
+              await forceDisconnectTelegramClient(client);
+            }
+          })
+        );
+        const per_account = settled.map((res, idx) =>
+          res.status === 'fulfilled'
+            ? { ok: true, ...res.value }
+            : {
+                ok: false,
+                account: accountDisplayName(targets[idx]),
+                error: res.reason instanceof Error ? res.reason.message : String(res.reason),
+              }
+        );
+        if (globalOpts.json) {
+          emitJson({ ok: true, mode: 'fan_out', target: targetRaw, per_account });
+          return;
+        }
+        for (const row of per_account) {
+          if (row.ok && 'count' in row) {
+            writeLog(globalOpts, 'info', `${row.account}: ${row.count} scheduled message(s)`);
+          } else if ('error' in row) {
+            writeLog(globalOpts, 'warn', `${row.account}: failed (${row.error})`);
+          }
+        }
+        return;
+      }
+
       const account = await resolveCliActiveAccount(
         cmdOpts.account,
         interactive,
@@ -130,7 +215,7 @@ export function registerScheduleListCommand(scheduleCmd: Command): void {
             `${renderTable(['ID', 'Scheduled Time', 'Kind', 'Preview'], rows, c)}\n\n`
         );
       } finally {
-        await client.disconnect().catch(() => {});
+        await forceDisconnectTelegramClient(client);
       }
     });
 }

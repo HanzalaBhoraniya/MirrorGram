@@ -23,16 +23,24 @@ import {
   type NormalizedDialogItem,
   type RawDialogLike,
 } from '../../core/qol.ts';
-import { accountDisplayName } from '../../../server/telegramClient.ts';
+import {
+  accountDisplayName,
+  forceDisconnectTelegramClient,
+} from '../../../server/telegramClient.ts';
+import { db } from '../../core/db.ts';
 
 interface InboxUnreadCmdOptions {
   type?: string;
   limit?: string;
+  sortBy?: string;
+  summaryOnly?: boolean;
+  compact?: boolean;
   interactive?: boolean;
   account?: string;
 }
 
 const VALID_TYPES = new Set(['dm', 'group', 'channel', 'bot', 'all']);
+const VALID_SORT_BY = new Set(['default', 'unread_desc']);
 
 function parseLimit(raw?: string): number {
   if (!raw || !raw.trim()) return 50;
@@ -46,12 +54,41 @@ function parseLimit(raw?: string): number {
 export function filterUnreadDialogs(
   items: NormalizedDialogItem[],
   typeFilter: DialogCategory | 'all' = 'all',
-  limit = 50
+  limit = 50,
+  sortBy: 'default' | 'unread_desc' = 'default'
 ): NormalizedDialogItem[] {
-  return items
+  const filtered = items
     .filter((d) => d.unreadCount > 0)
-    .filter((d) => (typeFilter === 'all' ? true : d.type === typeFilter))
-    .slice(0, limit);
+    .filter((d) => (typeFilter === 'all' ? true : d.type === typeFilter));
+  if (sortBy === 'unread_desc') {
+    filtered.sort((a, b) => b.unreadCount - a.unreadCount);
+  }
+  return filtered.slice(0, limit);
+}
+
+function serializeUnreadDialog(
+  d: NormalizedDialogItem,
+  compact: boolean
+): Record<string, unknown> {
+  if (compact) {
+    return {
+      id: d.id,
+      title: d.title,
+      type: d.type,
+      unread_count: d.unreadCount,
+      ...(d.muted ? { muted: true } : {}),
+    };
+  }
+  return {
+    id: d.id,
+    title: d.title,
+    ...(d.username ? { username: `@${d.username}` } : {}),
+    type: d.type,
+    peer_kind: d.peerKind,
+    unread_count: d.unreadCount,
+    muted: d.muted,
+    preview: truncatePreview(d.lastMessageText, 120),
+  };
 }
 
 export function registerInboxUnreadCommand(inboxCmd: Command): void {
@@ -60,8 +97,11 @@ export function registerInboxUnreadCommand(inboxCmd: Command): void {
     .description('List unread Telegram dialogs with counts, type badges, mute state, and previews')
     .option('--type <kind>', 'Filter dialog type: dm, group, channel, bot, or all', 'all')
     .option('--limit <n>', 'Maximum number of unread dialogs to display', '50')
+    .option('--sort-by <mode>', 'Sort order: default or unread_desc', 'default')
+    .option('--summary-only', 'Return compact counts & top unread ranking without message previews')
+    .option('--compact', 'Alias for --summary-only')
     .option('--interactive', 'Select an unread chat to reply quickly or mark it read immediately')
-    .option('--account <id>', 'Account phone, @username, or name')
+    .option('--account <id>', 'Account phone, @username, name, or "all" for parallel fan-out')
     .action(async (cmdOpts: InboxUnreadCmdOptions, command: Command) => {
       const globalOpts = resolveGlobalOptions(command);
       const c = createColorizer(globalOpts.color);
@@ -74,9 +114,106 @@ export function registerInboxUnreadCommand(inboxCmd: Command): void {
           2
         );
       }
+      const sortRaw = String(cmdOpts.sortBy || 'default').trim().toLowerCase();
+      if (!VALID_SORT_BY.has(sortRaw)) {
+        throw new CliExitError(
+          `Invalid --sort-by "${cmdOpts.sortBy}". Expected: default or unread_desc.`,
+          2
+        );
+      }
+      const sortBy = sortRaw as 'default' | 'unread_desc';
+      const compact = Boolean(cmdOpts.summaryOnly || cmdOpts.compact);
       const limit = parseLimit(cmdOpts.limit);
 
       await initializeCoreStorage();
+
+      // Multi-account fan-out when --account all (or comma-separated list)
+      const acctRaw = String(cmdOpts.account || '').trim();
+      const isFanOut =
+        acctRaw.toLowerCase() === 'all' || (acctRaw.includes(',') && !cmdOpts.interactive);
+      if (isFanOut) {
+        const allUsable = db
+          .listAccountsRaw()
+          .filter((a) => !a.decryption_error && Boolean(a.session_string && a.session_string.trim()));
+        const targetAccounts =
+          acctRaw.toLowerCase() === 'all'
+            ? allUsable.slice(0, 12)
+            : (() => {
+                const needles = acctRaw
+                  .split(',')
+                  .map((s) => s.trim().toLowerCase().replace(/^@+/, ''))
+                  .filter(Boolean);
+                return allUsable
+                  .filter((a) => {
+                    const hay = [accountDisplayName(a), a.first_name || '', a.username || '', a.phone || '']
+                      .join(' ')
+                      .toLowerCase();
+                    return needles.some((n) => hay.includes(n));
+                  })
+                  .slice(0, 12);
+              })();
+
+        const settled = await Promise.allSettled(
+          targetAccounts.map(async (acc) => {
+            const { client } = await connectAccountClient(acc);
+            try {
+              const rawDialogs = (await client.getDialogs({ limit: 500 })) as unknown as RawDialogLike[];
+              const normalized = rawDialogs
+                .map((d) => normalizeDialogItem(d))
+                .filter((d): d is NormalizedDialogItem => d !== null);
+              const unread = filterUnreadDialogs(
+                normalized,
+                typeNorm as DialogCategory | 'all',
+                limit,
+                sortBy
+              );
+              const totalUnread = unread.reduce((sum, d) => sum + d.unreadCount, 0);
+              return {
+                account: accountDisplayName(acc),
+                count: unread.length,
+                total_unread: totalUnread,
+                top_unread: unread[0]
+                  ? { id: unread[0].id, title: unread[0].title, unread_count: unread[0].unreadCount }
+                  : null,
+                dialogs: unread.slice(0, compact ? Math.min(limit, 15) : limit).map((d) => serializeUnreadDialog(d, compact)),
+              };
+            } finally {
+              await forceDisconnectTelegramClient(client);
+            }
+          })
+        );
+
+        const per_account = settled.map((res, idx) =>
+          res.status === 'fulfilled'
+            ? { ok: true, ...res.value }
+            : {
+                ok: false,
+                account: accountDisplayName(targetAccounts[idx]),
+                error: res.reason instanceof Error ? res.reason.message : String(res.reason),
+              }
+        );
+
+        if (globalOpts.json) {
+          emitJson({
+            ok: true,
+            mode: 'fan_out',
+            type: typeNorm,
+            sort_by: sortBy,
+            accounts_searched: per_account.length,
+            per_account,
+          });
+          return;
+        }
+        for (const row of per_account) {
+          if (row.ok && 'count' in row) {
+            writeLog(globalOpts, 'info', `${row.account}: ${row.count} unread dialog(s), ${row.total_unread} total unread msg(s)`);
+          } else if ('error' in row) {
+            writeLog(globalOpts, 'warn', `${row.account}: failed (${row.error})`);
+          }
+        }
+        return;
+      }
+
       const account = await resolveCliActiveAccount(
         cmdOpts.account,
         interactiveTty,
@@ -101,28 +238,33 @@ export function registerInboxUnreadCommand(inboxCmd: Command): void {
             return filterUnreadDialogs(
               normalized,
               typeNorm as DialogCategory | 'all',
-              limit
+              limit,
+              sortBy
             );
           },
           { json: globalOpts.json, color: globalOpts.color }
         );
 
         if (globalOpts.json) {
+          const totalUnread = unread.reduce((sum, d) => sum + d.unreadCount, 0);
           emitJson({
             ok: true,
             account: accountDisplayName(account),
             type: typeNorm,
+            sort_by: sortBy,
             count: unread.length,
-            dialogs: unread.map((d) => ({
-              id: d.id,
-              title: d.title,
-              username: d.username ? `@${d.username}` : null,
-              type: d.type,
-              peer_kind: d.peerKind,
-              unread_count: d.unreadCount,
-              muted: d.muted,
-              preview: truncatePreview(d.lastMessageText, 120),
-            })),
+            total_unread: totalUnread,
+            ...(unread[0]
+              ? {
+                  top_unread: {
+                    id: unread[0].id,
+                    title: unread[0].title,
+                    type: unread[0].type,
+                    unread_count: unread[0].unreadCount,
+                  },
+                }
+              : {}),
+            dialogs: unread.map((d) => serializeUnreadDialog(d, compact)),
           });
           return;
         }
@@ -137,7 +279,7 @@ export function registerInboxUnreadCommand(inboxCmd: Command): void {
           `[${d.type}]`,
           d.muted ? c.dim('muted') : c.green('active'),
           d.username ? `${d.title} (@${d.username})` : d.title,
-          c.dim(truncatePreview(d.lastMessageText, 48)),
+          c.dim(compact ? '-' : truncatePreview(d.lastMessageText, 48)),
         ]);
         process.stdout.write(
           `\n${renderTable(['Unread', 'Type', 'Notify', 'Chat', 'Last Message'], rows, c)}\n\n`
@@ -220,7 +362,7 @@ export function registerInboxUnreadCommand(inboxCmd: Command): void {
           writeLog(globalOpts, 'success', `Marked "${target.title}" as read (${method}).`);
         }
       } finally {
-        await client.disconnect().catch(() => {});
+        await forceDisconnectTelegramClient(client);
       }
     });
 }
