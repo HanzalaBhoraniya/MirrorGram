@@ -5,6 +5,13 @@ import { redactText } from '../../server/paths.ts';
 import { toBigIntArg } from '../../server/telegramClient.ts';
 import { connectAccountClient } from './broadcaster.ts';
 import { db } from './db.ts';
+import {
+  aggregateRangeStats,
+  measureMessageMedia,
+  type LargestMediaItem,
+  type MeasuredMessageMedia,
+  type SizeByTypeBytes,
+} from './download_preflight.ts';
 import { extractFilterableFromTelegramMessage } from './filters.ts';
 import { CliExitError } from './output.ts';
 import {
@@ -68,6 +75,15 @@ export interface ScanMessageRangeResult {
     deletedOrSkipped: number;
   };
   countsByType: Record<string, number>;
+  totalSizeBytes: string;
+  totalSizeBinary: string;
+  totalSizeDecimal: string;
+  sizeByType: SizeByTypeBytes;
+  sizeByTypeSummary: string;
+  mediaCount: number;
+  deletedOrEmptyCount: number;
+  unknownSizeCount: number;
+  largestItems: LargestMediaItem[];
   boundaryCandidates: ScanBoundaryCandidate[];
   headItems: CompactMessageSummary[];
   tailItems: CompactMessageSummary[];
@@ -584,17 +600,23 @@ export function scanMessagesList(
   );
 
   const items: Array<{ summary: CompactMessageSummary; epochSec: number }> = [];
+  const measured: MeasuredMessageMedia[] = [];
   let deletedOrSkipped = 0;
+  let explicitDeletedCount = 0;
 
   for (const raw of rawMessages) {
     if (!raw || typeof raw !== 'object') {
       deletedOrSkipped++;
+      explicitDeletedCount++;
+      measured.push(measureMessageMedia(raw));
       continue;
     }
     const r = raw as { id?: number; date?: number; className?: string };
     const id = Number(r.id || 0);
     if (!Number.isInteger(id) || id <= 0) {
       deletedOrSkipped++;
+      explicitDeletedCount++;
+      measured.push(measureMessageMedia(raw));
       continue;
     }
     if (direction === 'forward') {
@@ -607,8 +629,11 @@ export function scanMessagesList(
     const summary = summarizeMessage(raw as Api.Message);
     if (summary.type === 'empty') {
       deletedOrSkipped++;
+      explicitDeletedCount++;
+      measured.push(measureMessageMedia(raw));
       continue;
     }
+    measured.push(measureMessageMedia(raw));
     items.push({ summary, epochSec: Number(r.date || 0) });
   }
 
@@ -714,6 +739,11 @@ export function scanMessagesList(
   }
   for (const t of tailItems.slice(-5)) pushRow(t);
 
+  const byteStats = aggregateRangeStats(measured, {
+    topN: 5,
+    deletedGapCount: Math.max(0, computedDeletedGaps - explicitDeletedCount),
+  });
+
   return {
     peer: opts.peer,
     title: opts.title,
@@ -725,6 +755,7 @@ export function scanMessagesList(
       deletedOrSkipped: Math.max(deletedOrSkipped, computedDeletedGaps),
     },
     countsByType,
+    ...byteStats,
     boundaryCandidates,
     headItems,
     tailItems,

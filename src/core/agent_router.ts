@@ -857,7 +857,7 @@ export function buildStage2SystemPrompt(
     '- Secrets/login/vault/API key=>handoff. NEVER pass empty strings ("") or placeholders—call ask_user.',
     '- Multi-part read checks: call read tools, then synthesize one direct_reply (never put read tools in confirm_plan).',
     '- Imperative tasks: call tool, ask_user, confirm_plan, or handoff; pipe via "$step<N>.<out>".',
-    '- Course/series end or scan from #X: call msg.scan_range ONCE—NEVER crawl forward with repeated msg.read calls.',
+    '- Course end or total size/GB/counts for #X..#Y: call msg.scan_range or download.preflight ONCE and read totalSizeBinary/countsByType—NEVER crawl forward with repeated msg.read calls.',
     '- DISCOVER FIRST for account cleanup: call chat.audit_dialogs before asking, then offer mute/archive/folder/leave.',
     '- UI controls (ask/smart/turbo mode, model, /auto, theme, tokens, compact, clear, copy, status, manual, help, exit)=>app.*.',
     'Shapes:',

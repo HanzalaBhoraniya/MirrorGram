@@ -12,6 +12,7 @@ import {
   compactVideoSummary,
   extractVideoDurationSec,
   inspectFolderAccess,
+  measureMessageMedia,
   normalizeRangeEndpoints,
   parseMessageEndpoint,
   type DownloadPreflightResult,
@@ -1062,7 +1063,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'download',
     riskTier: 'read',
     status: 'core',
-    summary: 'Inspect a message ID range in a channel to count videos/non-videos, check reversed bounds, and verify disk space.',
+    summary: 'Inspect a message ID range to get exact total size (totalSizeBinary/totalSizeDecimal), media counts, reversed bounds, and disk space.',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -1148,10 +1149,12 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         if (fromId !== null && msg.id < fromId) continue;
         if (toId !== null && msg.id > toId) break;
         const meta = extractFilterableFromTelegramMessage(msg);
+        const measured = measureMessageMedia(msg);
         items.push({
           id: msg.id,
           type: meta.type,
-          sizeBytes: meta.sizeBytes,
+          sizeBytes: measured.sizeBytes,
+          sizeKnown: measured.sizeKnown,
           dateEpochSec: meta.dateEpochSec,
           filename: meta.filename,
           caption: meta.caption,
@@ -2920,7 +2923,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'msg',
     riskTier: 'read',
     status: 'core',
-    summary: 'Deterministically scan up to 500 messages from fromId (chunked internally with FloodWait pacing) and return compact summary, countsByType, headItems/tailItems, and boundaryCandidates (stickers, DONE markers, title changes, gaps, empty slots). Use ONCE instead of repeated msg.read calls.',
+    summary: 'Scan up to 500 messages from fromId (chunked internally) and return exact totalSizeBinary/totalSizeDecimal/totalSizeBytes, sizeByType, largestItems, countsByType, head/tail items, and boundaryCandidates. Use ONCE instead of repeated msg.read calls.',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -2939,6 +2942,9 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       peer: { type: 'string', description: 'Resolved peer ID' },
       title: { type: 'string', description: 'Peer title' },
       totalFetched: { type: 'number', description: 'Messages inspected in scan range' },
+      totalSizeBytes: { type: 'string', description: 'Exact total media size in integer bytes' },
+      totalSizeBinary: { type: 'string', description: '1024-based total size e.g. 12.42 GiB' },
+      mediaCount: { type: 'number', description: 'Media messages in range' },
       boundaryIds: { type: 'number[]', description: 'Detected boundary candidate message IDs' },
     },
     validate: buildValidator({

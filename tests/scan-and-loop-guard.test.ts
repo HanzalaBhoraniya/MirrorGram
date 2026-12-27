@@ -20,6 +20,13 @@ import {
   type ResolvedAiConfig,
 } from '../src/core/ai_client.ts';
 import { formatCompactToolCall } from '../src/core/chat_ui.ts';
+import {
+  buildDownloadPreflight,
+  formatBinaryBytes,
+  formatDecimalBytes,
+  measureMessageMedia,
+  type PreflightItem,
+} from '../src/core/download_preflight.ts';
 import { scanMessagesList, summarizeMessage } from '../src/core/tg_primitives.ts';
 
 function makeVideoDocMessage(id: number, filename: string, dateSec: number): Record<string, unknown> {
@@ -273,4 +280,222 @@ test('QR and phone 2FA login prompt does not print duplicate info header before 
   const loginSrc = fs.readFileSync(path.join(process.cwd(), 'src/commands/auth/login.ts'), 'utf8');
   assert.equal(/Two-step verification \(2FA\)/.test(loginSrc), false);
   assert.match(loginSrc, /Enter your Telegram 2FA cloud password/);
+});
+
+test('scanMessagesList aggregates exact BigInt byte totals across 180 mixed posts under 1500 tokens', () => {
+  const baseTs = 1_700_100_000;
+  const msgs: Array<Record<string, unknown>> = [];
+  const preflightItems: PreflightItem[] = [];
+
+  let expectedVideo = 0n;
+  let expectedDoc = 0n;
+  let expectedPhoto = 0n;
+  let expectedAudio = 0n;
+  let expectedOther = 0n;
+  let expectedMediaCount = 0;
+
+  // 180 IDs: 1001..1180
+  // - 1001: 4.5 GiB video (BigInt-safe, > 4 GB)
+  // - 1002: 2.25 GiB video (> 2 GB)
+  // - 1003..1080 (78): regular videos (50 MiB + id offset bytes)
+  // - 1081..1110 (30): PDF documents (1.5 MiB + id bytes)
+  // - 1111..1140 (30): photoSizeProgressive photos (last valid byte count: 245_760 + id bytes)
+  // - 1141..1150 (10): audio tracks (4 MiB)
+  // - 1151..1170 (20): text-only posts
+  // - 1171..1174 (4): explicit MessageEmpty
+  // - 1175..1177 (3): omitted ID gap (deleted)
+  // - 1178: document with missing size (unknownSizeCount === 1)
+  // - 1179: sticker (18_432 bytes -> otherBytes)
+  // - 1180: final PDF (9_000_000 bytes)
+  const addPreflight = (raw: Record<string, unknown>, id: number, dateSec: number, type: PreflightItem['type'], filename: string | null) => {
+    const measured = measureMessageMedia(raw);
+    preflightItems.push({
+      id,
+      type,
+      sizeBytes: measured.sizeBytes,
+      sizeKnown: measured.sizeKnown,
+      dateEpochSec: dateSec,
+      filename,
+      caption: '',
+    });
+  };
+
+  for (let id = 1001; id <= 1180; id++) {
+    const dateSec = baseTs + (id - 1001) * 30;
+    if (id === 1001 || id === 1002 || (id >= 1003 && id <= 1080)) {
+      const size =
+        id === 1001
+          ? BigInt(4_831_838_208) // 4.5 GiB exact
+          : id === 1002
+            ? BigInt(2_415_919_104) // 2.25 GiB exact
+            : BigInt(52_428_800 + id);
+      const filename = `CourseVideo_${id}.mp4`;
+      const msg = {
+        id,
+        date: dateSec,
+        message: `Video ${id}`,
+        media: {
+          className: 'MessageMediaDocument',
+          document: {
+            mimeType: 'video/mp4',
+            size,
+            attributes: [
+              new Api.DocumentAttributeFilename({ fileName: filename }),
+              new Api.DocumentAttributeVideo({ duration: 600, w: 1920, h: 1080 }),
+            ],
+          },
+        },
+      };
+      msgs.push(msg);
+      addPreflight(msg, id, dateSec, 'video', filename);
+      expectedVideo += size;
+      expectedMediaCount++;
+    } else if ((id >= 1081 && id <= 1110) || id === 1180) {
+      const size = id === 1180 ? BigInt(9_000_000) : BigInt(1_572_864 + id);
+      const filename = `Handout_${id}.pdf`;
+      const msg = {
+        id,
+        date: dateSec,
+        message: `PDF ${id}`,
+        media: {
+          className: 'MessageMediaDocument',
+          document: {
+            mimeType: 'application/pdf',
+            size,
+            attributes: [new Api.DocumentAttributeFilename({ fileName: filename })],
+          },
+        },
+      };
+      msgs.push(msg);
+      addPreflight(msg, id, dateSec, 'doc', filename);
+      expectedDoc += size;
+      expectedMediaCount++;
+    } else if (id >= 1111 && id <= 1140) {
+      const largest = 245_760 + id;
+      const msg = {
+        id,
+        date: dateSec,
+        message: '',
+        media: {
+          className: 'MessageMediaPhoto',
+          photo: {
+            sizes: [
+              { className: 'PhotoSize', type: 'm', w: 320, h: 180, size: 14_200 },
+              { className: 'PhotoSizeProgressive', type: 'y', w: 1280, h: 720, sizes: [12_000, 88_400, largest] },
+            ],
+          },
+        },
+      };
+      msgs.push(msg);
+      addPreflight(msg, id, dateSec, 'photo', `photo_${id}.jpg`);
+      expectedPhoto += BigInt(largest);
+      expectedMediaCount++;
+    } else if (id >= 1141 && id <= 1150) {
+      const size = BigInt(4_194_304);
+      const filename = `Audio_${id}.mp3`;
+      const msg = {
+        id,
+        date: dateSec,
+        message: '',
+        media: {
+          className: 'MessageMediaDocument',
+          document: {
+            mimeType: 'audio/mpeg',
+            size,
+            attributes: [new Api.DocumentAttributeFilename({ fileName: filename })],
+          },
+        },
+      };
+      msgs.push(msg);
+      addPreflight(msg, id, dateSec, 'audio', filename);
+      expectedAudio += size;
+      expectedMediaCount++;
+    } else if (id >= 1151 && id <= 1170) {
+      const msg = { id, date: dateSec, message: `Text note ${id}` };
+      msgs.push(msg);
+      addPreflight(msg, id, dateSec, 'text', null);
+    } else if (id >= 1171 && id <= 1174) {
+      msgs.push({ id, className: 'MessageEmpty' });
+    } else if (id >= 1175 && id <= 1177) {
+      // Omitted deleted ID gap
+      continue;
+    } else if (id === 1178) {
+      const msg = {
+        id,
+        date: dateSec,
+        message: 'Mystery file',
+        media: {
+          className: 'MessageMediaDocument',
+          document: {
+            mimeType: 'application/octet-stream',
+            attributes: [new Api.DocumentAttributeFilename({ fileName: 'unknown.bin' })],
+          },
+        },
+      };
+      msgs.push(msg);
+      addPreflight(msg, id, dateSec, 'doc', 'unknown.bin');
+      expectedMediaCount++;
+    } else if (id === 1179) {
+      const stickerSize = BigInt(18_432);
+      const msg = makeStickerMessage(id, '✅', 'DONE_Pack', dateSec);
+      ((msg.media as { document: { size: unknown } }).document).size = stickerSize;
+      msgs.push(msg);
+      addPreflight(msg, id, dateSec, 'animation', 'sticker.tgs');
+      expectedOther += stickerSize;
+      expectedMediaCount++;
+    }
+  }
+
+  const expectedTotal = expectedVideo + expectedDoc + expectedPhoto + expectedAudio + expectedOther;
+  const res = scanMessagesList(msgs, {
+    peer: '-100777',
+    title: 'BigCourse',
+    fromId: 1001,
+    toId: 1180,
+    direction: 'forward',
+  });
+
+  assert.equal(res.totalSizeBytes, expectedTotal.toString());
+  assert.equal(res.totalSizeBinary, formatBinaryBytes(expectedTotal));
+  assert.equal(res.totalSizeDecimal, formatDecimalBytes(expectedTotal));
+  assert.deepEqual(res.sizeByType, {
+    videoBytes: expectedVideo.toString(),
+    docBytes: expectedDoc.toString(),
+    photoBytes: expectedPhoto.toString(),
+    audioBytes: expectedAudio.toString(),
+    otherBytes: expectedOther.toString(),
+  });
+  assert.equal(res.mediaCount, expectedMediaCount);
+  assert.equal(res.deletedOrEmptyCount, 7, '4 MessageEmpty + 3 omitted gap IDs = 7 without double-counting');
+  assert.equal(res.unknownSizeCount, 1);
+
+  assert.equal(res.largestItems.length, 5);
+  assert.equal(res.largestItems[0].id, 1001);
+  assert.equal(res.largestItems[0].filename, 'CourseVideo_1001.mp4');
+  assert.equal(res.largestItems[0].sizeMB, 4608);
+  assert.equal(res.largestItems[1].id, 1002);
+  assert.equal(res.largestItems[1].sizeMB, 2304);
+  for (const item of res.largestItems) {
+    assert.equal(Number.isFinite(item.sizeMB), true);
+  }
+
+  const serialized = JSON.stringify(res);
+  assert.equal(serialized.includes('NaN'), false);
+  const estTokens = estimateTokensFromText(serialized);
+  assert.ok(estTokens < 1500, `Expected compact scan output < 1500 tokens, got ${estTokens}`);
+
+  // Verify shared-helper parity with buildDownloadPreflight
+  const preflight = buildDownloadPreflight({
+    channel: { id: '-100777', title: 'BigCourse', accessible: true },
+    fromId: 1001,
+    toId: 1180,
+    wasReversed: false,
+    items: preflightItems,
+    targetDir: process.cwd(),
+  });
+  assert.equal(preflight.totalSizeBytes, res.totalSizeBytes);
+  assert.equal(preflight.totalSizeBinary, res.totalSizeBinary);
+  assert.equal(preflight.totalSizeDecimal, res.totalSizeDecimal);
+  assert.deepEqual(preflight.sizeByType, res.sizeByType);
+  assert.equal(preflight.unknownSizeCount, 1);
 });

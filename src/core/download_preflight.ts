@@ -37,11 +37,61 @@ export interface FolderInspectionResult {
 export interface PreflightItem {
   id: number;
   type: MediaType;
-  sizeBytes: number;
+  sizeBytes: number | bigint;
+  sizeKnown?: boolean;
   dateEpochSec: number;
   filename: string | null;
   caption: string;
   durationSec?: number | null;
+}
+
+export type MeasuredMediaKind =
+  | 'video'
+  | 'doc'
+  | 'photo'
+  | 'audio'
+  | 'voice'
+  | 'animation'
+  | 'sticker'
+  | 'text'
+  | 'service'
+  | 'empty';
+
+export interface MeasuredMessageMedia {
+  id: number;
+  hasMedia: boolean;
+  isDeletedOrEmpty: boolean;
+  isService: boolean;
+  type: MeasuredMediaKind;
+  sizeBytes: bigint;
+  sizeKnown: boolean;
+  filename?: string;
+}
+
+export interface SizeByTypeBytes {
+  videoBytes: string;
+  docBytes: string;
+  photoBytes: string;
+  audioBytes: string;
+  otherBytes: string;
+}
+
+export interface LargestMediaItem {
+  id: number;
+  filename: string;
+  sizeMB: number;
+}
+
+export interface RangeByteStats {
+  totalSizeBytes: string;
+  totalSizeBinary: string;
+  totalSizeDecimal: string;
+  sizeByType: SizeByTypeBytes;
+  sizeByTypeSummary: string;
+  mediaCount: number;
+  deletedOrEmptyCount: number;
+  unknownSizeCount: number;
+  largestItems: LargestMediaItem[];
 }
 
 export interface CompactVideoMetadata {
@@ -89,6 +139,15 @@ export interface DownloadPreflightResult {
   counts: DownloadPreflightCounts;
   estimatedTotalBytes: number;
   estimatedTotalHuman: string;
+  totalSizeBytes: string;
+  totalSizeBinary: string;
+  totalSizeDecimal: string;
+  sizeByType: SizeByTypeBytes;
+  sizeByTypeSummary: string;
+  mediaCount: number;
+  deletedOrEmptyCount: number;
+  unknownSizeCount: number;
+  largestItems: LargestMediaItem[];
   folder: FolderInspectionResult;
   lowDiskSpace: boolean;
   warnings: string[];
@@ -326,6 +385,342 @@ function formatDateShort(epochSec: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function parseByteSizeBigInt(raw: unknown): bigint | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'bigint') {
+    return raw >= 0n ? raw : null;
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0) return null;
+    return BigInt(Math.trunc(raw));
+  }
+  if (typeof raw === 'string') {
+    const clean = raw.trim();
+    if (!/^\d+$/.test(clean)) return null;
+    return BigInt(clean);
+  }
+  if (typeof raw === 'object' && typeof (raw as { toString?: () => string }).toString === 'function') {
+    const s = String((raw as { toString: () => string }).toString()).trim();
+    if (/^\d+$/.test(s)) return BigInt(s);
+  }
+  return null;
+}
+
+function formatScaledBigIntBytes(
+  rawBytes: bigint | number,
+  base: 1024n | 1000n,
+  units: readonly string[]
+): string {
+  const bytes = parseByteSizeBigInt(rawBytes) ?? 0n;
+  if (bytes < base) return `${bytes.toString()} B`;
+  let unitIdx = 0;
+  let divisor = 1n;
+  while (unitIdx < units.length - 1 && bytes >= divisor * base) {
+    divisor *= base;
+    unitIdx++;
+  }
+  // Pure BigInt fixed-point rounding to 2 decimal places (zero float drift)
+  const scaledHundredths = (bytes * 100n + divisor / 2n) / divisor;
+  const whole = scaledHundredths / 100n;
+  const frac = (scaledHundredths % 100n).toString().padStart(2, '0');
+  return `${whole.toString()}.${frac} ${units[unitIdx]}`;
+}
+
+export function formatBinaryBytes(bytes: bigint | number): string {
+  return formatScaledBigIntBytes(bytes, 1024n, ['B', 'KiB', 'MiB', 'GiB', 'TiB']);
+}
+
+export function formatDecimalBytes(bytes: bigint | number): string {
+  return formatScaledBigIntBytes(bytes, 1000n, ['B', 'KB', 'MB', 'GB', 'TB']);
+}
+
+function bigintToRoundedMB(bytes: bigint): number {
+  const mb = 1024n * 1024n;
+  const hundredths = (bytes * 100n + mb / 2n) / mb;
+  return Number(hundredths) / 100;
+}
+
+function measurePhotoMaxBytes(photo: unknown): bigint {
+  if (!photo || typeof photo !== 'object') return 0n;
+  const sizes = (photo as { sizes?: unknown[] }).sizes;
+  if (!Array.isArray(sizes)) return 0n;
+  let largest = 0n;
+  for (const s of sizes) {
+    if (!s || typeof s !== 'object') continue;
+    const rec = s as { size?: unknown; sizes?: unknown[]; bytes?: unknown };
+    const direct = parseByteSizeBigInt(rec.size);
+    if (direct !== null) {
+      if (direct > largest) largest = direct;
+      continue;
+    }
+    if (Array.isArray(rec.sizes) && rec.sizes.length > 0) {
+      // photoSizeProgressive: scan backwards for the last valid byte count (never NaN)
+      for (let i = rec.sizes.length - 1; i >= 0; i--) {
+        const prog = parseByteSizeBigInt(rec.sizes[i]);
+        if (prog !== null) {
+          if (prog > largest) largest = prog;
+          break;
+        }
+      }
+      continue;
+    }
+    if (rec.bytes && (Buffer.isBuffer(rec.bytes) || rec.bytes instanceof Uint8Array)) {
+      const blen = BigInt((rec.bytes as Uint8Array).byteLength);
+      if (blen > largest) largest = blen;
+    }
+  }
+  return largest;
+}
+
+function extractFilenameFromDocument(doc: { attributes?: unknown[] } | null | undefined): string | undefined {
+  if (!doc || typeof doc !== 'object') return undefined;
+  const attrs = Array.isArray(doc.attributes) ? doc.attributes : [];
+  for (const attr of attrs) {
+    if (!attr || typeof attr !== 'object') continue;
+    const a = attr as { className?: string; fileName?: string };
+    if (
+      (attr instanceof Api.DocumentAttributeFilename || a.className === 'DocumentAttributeFilename') &&
+      typeof a.fileName === 'string' &&
+      a.fileName.trim()
+    ) {
+      return a.fileName.trim();
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Shared exact-byte media inspector for both real GramJS `Api.Message` instances
+ * and mocked plain message objects. Uses BigInt arithmetic so 2 GB+ / 4 GB+ files never drift.
+ */
+export function measureMessageMedia(msg: unknown): MeasuredMessageMedia {
+  if (!msg || typeof msg !== 'object') {
+    return {
+      id: 0,
+      hasMedia: false,
+      isDeletedOrEmpty: true,
+      isService: false,
+      type: 'empty',
+      sizeBytes: 0n,
+      sizeKnown: true,
+    };
+  }
+  const raw = msg as {
+    id?: number;
+    className?: string;
+    action?: unknown;
+    photo?: unknown;
+    document?: { size?: unknown; mimeType?: string; attributes?: unknown[] } | null;
+    media?: {
+      className?: string;
+      photo?: unknown;
+      document?: { size?: unknown; mimeType?: string; attributes?: unknown[] } | null;
+    } | null;
+  };
+  const id = Number.isInteger(Number(raw.id)) && Number(raw.id) > 0 ? Number(raw.id) : 0;
+
+  if (msg instanceof Api.MessageEmpty || raw.className === 'MessageEmpty') {
+    return {
+      id,
+      hasMedia: false,
+      isDeletedOrEmpty: true,
+      isService: false,
+      type: 'empty',
+      sizeBytes: 0n,
+      sizeKnown: true,
+    };
+  }
+  if (msg instanceof Api.MessageService || raw.className === 'MessageService' || raw.action) {
+    return {
+      id,
+      hasMedia: false,
+      isDeletedOrEmpty: false,
+      isService: true,
+      type: 'service',
+      sizeBytes: 0n,
+      sizeKnown: true,
+    };
+  }
+
+  const doc =
+    raw.document && typeof raw.document === 'object'
+      ? raw.document
+      : raw.media?.document && typeof raw.media.document === 'object'
+        ? raw.media.document
+        : null;
+
+  if (doc) {
+    const attrs = Array.isArray(doc.attributes) ? doc.attributes : [];
+    const mime = String(doc.mimeType || '').toLowerCase();
+    let isSticker = mime === 'application/x-tgsticker';
+    let isAnimated = mime === 'image/gif';
+    let isVideo = mime.startsWith('video/');
+    let isAudio = mime.startsWith('audio/');
+    let isVoice = false;
+
+    for (const attr of attrs) {
+      if (!attr || typeof attr !== 'object') continue;
+      const a = attr as { className?: string; voice?: boolean };
+      if (attr instanceof Api.DocumentAttributeSticker || a.className === 'DocumentAttributeSticker') {
+        isSticker = true;
+      } else if (attr instanceof Api.DocumentAttributeAnimated || a.className === 'DocumentAttributeAnimated') {
+        isAnimated = true;
+      } else if (attr instanceof Api.DocumentAttributeVideo || a.className === 'DocumentAttributeVideo') {
+        isVideo = true;
+      } else if (attr instanceof Api.DocumentAttributeAudio || a.className === 'DocumentAttributeAudio') {
+        isAudio = true;
+        if (Boolean(a.voice)) isVoice = true;
+      }
+    }
+
+    const type: MeasuredMediaKind = isSticker
+      ? 'sticker'
+      : isAnimated
+        ? 'animation'
+        : isVoice
+          ? 'voice'
+          : isVideo
+            ? 'video'
+            : isAudio
+              ? 'audio'
+              : 'doc';
+
+    const parsedBytes = parseByteSizeBigInt(doc.size);
+    const sizeKnown = parsedBytes !== null && parsedBytes > 0n;
+    const filename = extractFilenameFromDocument(doc);
+    return {
+      id,
+      hasMedia: true,
+      isDeletedOrEmpty: false,
+      isService: false,
+      type,
+      sizeBytes: sizeKnown ? parsedBytes! : 0n,
+      sizeKnown,
+      ...(filename ? { filename } : {}),
+    };
+  }
+
+  const photo =
+    raw.photo && typeof raw.photo === 'object'
+      ? raw.photo
+      : raw.media?.photo && typeof raw.media.photo === 'object'
+        ? raw.media.photo
+        : null;
+  const isPhotoMedia = Boolean(photo) || raw.media?.className === 'MessageMediaPhoto';
+
+  if (isPhotoMedia) {
+    const maxBytes = measurePhotoMaxBytes(photo);
+    const sizeKnown = maxBytes > 0n;
+    return {
+      id,
+      hasMedia: true,
+      isDeletedOrEmpty: false,
+      isService: false,
+      type: 'photo',
+      sizeBytes: maxBytes,
+      sizeKnown,
+      filename: id > 0 ? `photo_${id}.jpg` : undefined,
+    };
+  }
+
+  return {
+    id,
+    hasMedia: false,
+    isDeletedOrEmpty: false,
+    isService: false,
+    type: 'text',
+    sizeBytes: 0n,
+    sizeKnown: true,
+  };
+}
+
+/**
+ * Aggregates exact byte totals, per-type byte buckets, deleted/empty/unknown counts,
+ * and top largest files using BigInt math (zero floating-point drift).
+ */
+export function aggregateRangeStats(
+  measured: ReadonlyArray<MeasuredMessageMedia>,
+  opts: { topN?: number; deletedGapCount?: number } = {}
+): RangeByteStats {
+  const topN = Math.max(1, Math.min(5, opts.topN ?? 5));
+  let totalBytes = 0n;
+  let videoBytes = 0n;
+  let docBytes = 0n;
+  let photoBytes = 0n;
+  let audioBytes = 0n;
+  let otherBytes = 0n;
+  let mediaCount = 0;
+  let deletedOrEmptyCount = Math.max(0, Math.trunc(opts.deletedGapCount ?? 0));
+  let unknownSizeCount = 0;
+
+  const sizedItems: Array<{ id: number; filename: string; bytes: bigint }> = [];
+
+  for (const m of measured) {
+    if (m.isDeletedOrEmpty) {
+      deletedOrEmptyCount++;
+      continue;
+    }
+    if (!m.hasMedia) continue;
+    mediaCount++;
+    if (!m.sizeKnown) {
+      unknownSizeCount++;
+      continue;
+    }
+    const sz = m.sizeBytes >= 0n ? m.sizeBytes : 0n;
+    totalBytes += sz;
+    if (m.type === 'video') {
+      videoBytes += sz;
+    } else if (m.type === 'doc') {
+      docBytes += sz;
+    } else if (m.type === 'photo') {
+      photoBytes += sz;
+    } else if (m.type === 'audio' || m.type === 'voice') {
+      audioBytes += sz;
+    } else {
+      otherBytes += sz;
+    }
+    if (sz > 0n && m.id > 0) {
+      sizedItems.push({
+        id: m.id,
+        filename: m.filename ? m.filename.slice(0, 72) : `${m.type}_${m.id}`,
+        bytes: sz,
+      });
+    }
+  }
+
+  sizedItems.sort((a, b) => (b.bytes > a.bytes ? 1 : b.bytes < a.bytes ? -1 : a.id - b.id));
+  const largestItems: LargestMediaItem[] = sizedItems.slice(0, topN).map((it) => ({
+    id: it.id,
+    filename: it.filename,
+    sizeMB: bigintToRoundedMB(it.bytes),
+  }));
+
+  const parts: string[] = [];
+  if (videoBytes > 0n) parts.push(`video: ${formatBinaryBytes(videoBytes)}`);
+  if (docBytes > 0n) parts.push(`doc: ${formatBinaryBytes(docBytes)}`);
+  if (photoBytes > 0n) parts.push(`photo: ${formatBinaryBytes(photoBytes)}`);
+  if (audioBytes > 0n) parts.push(`audio: ${formatBinaryBytes(audioBytes)}`);
+  if (otherBytes > 0n) parts.push(`other: ${formatBinaryBytes(otherBytes)}`);
+
+  return {
+    totalSizeBytes: totalBytes.toString(),
+    totalSizeBinary: formatBinaryBytes(totalBytes),
+    totalSizeDecimal: formatDecimalBytes(totalBytes),
+    sizeByType: {
+      videoBytes: videoBytes.toString(),
+      docBytes: docBytes.toString(),
+      photoBytes: photoBytes.toString(),
+      audioBytes: audioBytes.toString(),
+      otherBytes: otherBytes.toString(),
+    },
+    sizeByTypeSummary: parts.length > 0 ? parts.join(', ') : 'none',
+    mediaCount,
+    deletedOrEmptyCount,
+    unknownSizeCount,
+    largestItems,
+  };
+}
+
 /**
  * Compacts message metadata for safe low-token LLM prompts and clean picker labels.
  */
@@ -335,14 +730,15 @@ export function compactVideoSummary(item: PreflightItem): CompactVideoMetadata {
     rawCaption.length > MAX_CAPTION_PREVIEW_CHARS
       ? `${rawCaption.slice(0, MAX_CAPTION_PREVIEW_CHARS - 1)}…`
       : rawCaption;
-  const sizeMB = Number((Math.max(0, item.sizeBytes) / (1024 * 1024)).toFixed(2));
+  const bytesBig = parseByteSizeBigInt(item.sizeBytes) ?? 0n;
+  const sizeMB = bigintToRoundedMB(bytesBig);
   return {
     id: item.id,
     date: formatDateShort(item.dateEpochSec),
     durationSec: item.durationSec ?? null,
     duration: formatDuration(item.durationSec),
     sizeMB,
-    sizeHuman: formatBytes(item.sizeBytes),
+    sizeHuman: formatBinaryBytes(bytesBig),
     filename: item.filename || `msg_${item.id}`,
     captionPreview,
   };
@@ -404,15 +800,19 @@ export function buildDownloadPreflight(params: {
     text: 0,
   };
 
-  let totalBytesAll = 0;
-  let totalBytesVideos = 0;
+  let totalBytesAll = 0n;
+  let totalBytesVideos = 0n;
+  const measuredItems: MeasuredMessageMedia[] = [];
   let startItem: PreflightItem | null = null;
   let endItem: PreflightItem | null = null;
 
   for (const item of inRange) {
     if (item.id === startId) startItem = item;
     if (item.id === endId) endItem = item;
-    const sz = Math.max(0, Number(item.sizeBytes) || 0);
+    const parsedSz = parseByteSizeBigInt(item.sizeBytes);
+    const sz = parsedSz ?? 0n;
+    const isMediaItem = item.type !== 'text';
+    const sizeKnown = isMediaItem ? (item.sizeKnown ?? (parsedSz !== null && parsedSz > 0n)) : true;
     totalBytesAll += sz;
     if (item.type === 'video') {
       counts.videos++;
@@ -426,9 +826,24 @@ export function buildDownloadPreflight(params: {
       else if (item.type === 'animation') counts.animations++;
       else counts.text++;
     }
+    measuredItems.push({
+      id: item.id,
+      hasMedia: isMediaItem,
+      isDeletedOrEmpty: false,
+      isService: false,
+      type: item.type,
+      sizeBytes: sz,
+      sizeKnown,
+      ...(item.filename ? { filename: item.filename } : {}),
+    });
   }
 
-  const estimatedTotalBytes = params.videosOnlyEstimate ? totalBytesVideos : totalBytesAll;
+  const estimateItems = params.videosOnlyEstimate
+    ? measuredItems.filter((m) => m.type === 'video')
+    : measuredItems;
+  const byteStats = aggregateRangeStats(estimateItems, { topN: 5 });
+  const estimatedTotalBig = params.videosOnlyEstimate ? totalBytesVideos : totalBytesAll;
+  const estimatedTotalBytes = Number(estimatedTotalBig);
   const folder =
     params.folderOverride ??
     inspectFolderAccess(params.targetDir, { freeBytesOverride: params.freeBytesOverride });
@@ -503,6 +918,15 @@ export function buildDownloadPreflight(params: {
     counts,
     estimatedTotalBytes,
     estimatedTotalHuman: formatBytes(estimatedTotalBytes),
+    totalSizeBytes: byteStats.totalSizeBytes,
+    totalSizeBinary: byteStats.totalSizeBinary,
+    totalSizeDecimal: byteStats.totalSizeDecimal,
+    sizeByType: byteStats.sizeByType,
+    sizeByTypeSummary: byteStats.sizeByTypeSummary,
+    mediaCount: byteStats.mediaCount,
+    deletedOrEmptyCount: byteStats.deletedOrEmptyCount,
+    unknownSizeCount: byteStats.unknownSizeCount,
+    largestItems: byteStats.largestItems,
     folder,
     lowDiskSpace,
     warnings,
