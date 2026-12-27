@@ -43,6 +43,12 @@ function buildValidSampleArgs(action: AgentActionDef): Record<string, unknown> {
   if (action.name === 'rebrand.config') {
     return { swap: ['@old=@new'] };
   }
+  if (action.name === 'chat.archive') {
+    return { peers: ['-100111'], archive: true };
+  }
+  if (action.name === 'chat.folder') {
+    return { peers: ['-100111'], folder_id: 1 };
+  }
   const out: Record<string, unknown> = {};
   const required = action.paramsSchema.required || [];
   for (const key of required) {

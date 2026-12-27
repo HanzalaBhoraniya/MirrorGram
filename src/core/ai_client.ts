@@ -14,9 +14,10 @@ export const DEFAULT_MAX_STT_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const DEFAULT_AI_TIMEOUT_MS = 20_000;
 export const DEFAULT_GEMINI_PROBE_TIMEOUT_MS = 12_000;
 export const MODEL_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
-export const DEFAULT_MAX_MODEL_SWITCHES = 5;
+export const DEFAULT_MAX_MODEL_SWITCHES = 25;
 
 export type AiModelMode = 'auto' | 'manual';
+export type AiCallStage = 'stage1' | 'stage2' | 'summary' | 'retry';
 export type AiTaskType =
   | 'routing'
   | 'stage2'
@@ -100,10 +101,12 @@ export interface AiChatRequestOptions {
   jsonMode?: boolean;
   timeoutMs?: number;
   taskType?: AiTaskType;
+  stage?: AiCallStage;
   autoFailover?: boolean;
   autoFallback?: boolean;
   maxModelSwitches?: number;
   onFailover?: (event: AiFailoverEvent) => void;
+  excludedModels?: readonly string[];
   signal?: AbortSignal;
   config?: ResolvedAiConfig;
   fetchImpl?: FetchLike;
@@ -118,9 +121,13 @@ export interface AiChatResponse {
   failoverCount?: number;
   usage?: {
     inputTokens?: number;
+    cachedTokens?: number;
     outputTokens?: number;
     thoughtTokens?: number;
     totalTokens?: number;
+    retriedTokens?: number;
+    calls?: number;
+    stage?: AiCallStage;
   };
 }
 
@@ -605,6 +612,7 @@ export interface GeminiRawResponsePayload {
   };
   usageMetadata?: {
     promptTokenCount?: number;
+    cachedContentTokenCount?: number;
     candidatesTokenCount?: number;
     thoughtsTokenCount?: number;
     totalTokenCount?: number;
@@ -860,15 +868,34 @@ const TIMEOUT_BY_TASK_MANUAL: Record<AiTaskType, number> = {
   watch_filter: 25_000,
 };
 
+export function isHeavyReasoningModel(modelId: string): boolean {
+  const lower = String(modelId || '').trim().toLowerCase().replace(/^models\//, '');
+  return (
+    /^gemini-4(?:[.-]|$)/.test(lower) ||
+    /\b(helium|hydrogen|neon|carbon|argon)\b/.test(lower) ||
+    /\bpro\b/.test(lower)
+  );
+}
+
 export function getAttemptTimeoutMs(
   taskType: AiTaskType,
   isAutoMode: boolean,
-  explicitTimeoutMs?: number
+  explicitTimeoutMs?: number,
+  modelId?: string
 ): number {
   if (typeof explicitTimeoutMs === 'number' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
     return explicitTimeoutMs;
   }
-  return isAutoMode ? TIMEOUT_BY_TASK_AUTO[taskType] : TIMEOUT_BY_TASK_MANUAL[taskType];
+  const base = isAutoMode ? TIMEOUT_BY_TASK_AUTO[taskType] : TIMEOUT_BY_TASK_MANUAL[taskType];
+  if (modelId && isHeavyReasoningModel(modelId)) {
+    if (taskType === 'routing' || taskType === 'ping' || taskType === 'watch_filter') {
+      return Math.max(base, 20_000);
+    }
+    if (taskType === 'stage2' || taskType === 'ask' || taskType === 'general') {
+      return Math.max(base, 28_000);
+    }
+  }
+  return base;
 }
 
 export function isGemini4Model(modelId: string): boolean {
@@ -1115,10 +1142,22 @@ export function rankModelsForAuto(
   const textOnly = models.filter((m) => isTextGenerationModel(m));
   const nonBlocked = textOnly.filter((m) => {
     const h = byId.get(m.id);
-    if (!h || !isModelHealthOnCooldown(h, nowMs)) return true;
+    if (!h) return true;
     return h.status !== 'paid_only' && h.status !== 'unavailable';
   });
   const pool = nonBlocked.length > 0 ? nonBlocked : textOnly;
+
+  const isRecentlyUnstable = (h: AiModelHealthEntry | undefined): boolean => {
+    const code = String(h?.last_error_code || '').trim().toUpperCase();
+    return (
+      code === '503' ||
+      code === '502' ||
+      code === '504' ||
+      code === '500' ||
+      code === 'TIMEOUT' ||
+      code === 'EMPTY_RESPONSE'
+    );
+  };
 
   return [...pool].sort((a, b) => {
     const ha = byId.get(a.id);
@@ -1126,6 +1165,10 @@ export function rankModelsForAuto(
     const coolA = isModelHealthOnCooldown(ha, nowMs) ? 1 : 0;
     const coolB = isModelHealthOnCooldown(hb, nowMs) ? 1 : 0;
     if (coolA !== coolB) return coolA - coolB;
+
+    const unstableA = isRecentlyUnstable(ha) ? 1 : 0;
+    const unstableB = isRecentlyUnstable(hb) ? 1 : 0;
+    if (unstableA !== unstableB) return unstableA - unstableB;
 
     // Tier strictly precedes sticky winners so slower Tier 2 models (e.g. Helium)
     // never hijack routine Tier 0 flash-lite routing/chat prompts across tiers.
@@ -1725,12 +1768,7 @@ async function invokeGeminiChat(
 ): Promise<{
   text: string;
   latencyMs: number;
-  usage?: {
-    inputTokens?: number;
-    outputTokens?: number;
-    thoughtTokens?: number;
-    totalTokens?: number;
-  };
+  usage?: AiChatResponse['usage'];
 }> {
   if (!profile.apiKey) {
     throw new Error(
@@ -1739,7 +1777,7 @@ async function invokeGeminiChat(
   }
 
   const taskType: AiTaskType = opts.taskType ?? 'general';
-  const timeoutMs = getAttemptTimeoutMs(taskType, isAutoAttempt, opts.timeoutMs);
+  const timeoutMs = getAttemptTimeoutMs(taskType, isAutoAttempt, opts.timeoutMs, profile.model);
   const gemini4 = isGemini4Model(profile.model);
   const controller = new AbortController();
   let callerAborted = Boolean(opts.signal?.aborted);
@@ -1842,6 +1880,21 @@ async function invokeGeminiChat(
       : 'OMIT';
     let includeTemp = !gemini4;
 
+    let attemptCalls = 1;
+    let retriedTokens = 0;
+    const sumRawUsageTokens = (payload: GeminiRawResponsePayload | null | undefined): number => {
+      const um = payload?.usageMetadata;
+      if (!um) return 0;
+      if (typeof um.totalTokenCount === 'number' && Number.isFinite(um.totalTokenCount)) {
+        return Math.max(0, um.totalTokenCount);
+      }
+      return (
+        Math.max(0, um.promptTokenCount ?? 0) +
+        Math.max(0, um.candidatesTokenCount ?? 0) +
+        Math.max(0, um.thoughtsTokenCount ?? 0)
+      );
+    };
+
     let { res, rawText } = await sendRequest({
       maxTokens: currentMaxTokens,
       useJsonMime,
@@ -1882,6 +1935,7 @@ async function invokeGeminiChat(
         break;
       }
 
+      attemptCalls++;
       ({ res, rawText } = await sendRequest({
         maxTokens: currentMaxTokens,
         useJsonMime,
@@ -1904,6 +1958,8 @@ async function invokeGeminiChat(
 
     // Retry once with a higher output budget when thinking tokens starve visible text
     if (!info.visibleText && info.finishReason === 'MAX_TOKENS') {
+      retriedTokens += sumRawUsageTokens(data);
+      attemptCalls++;
       currentMaxTokens = Math.max(2048, (currentMaxTokens || 512) * 2);
       const retry = await sendRequest({
         maxTokens: currentMaxTokens,
@@ -1926,6 +1982,8 @@ async function invokeGeminiChat(
     // If responseMimeType: 'application/json' still yielded empty visible text (and not blocked),
     // fall back once to plain-text JSON prompting.
     if (!info.visibleText && useJsonMime && !jsonFallbackUsed && !info.blockReason) {
+      retriedTokens += sumRawUsageTokens(data);
+      attemptCalls++;
       useJsonMime = false;
       appendJsonReminder = true;
       const fallbackMax = Math.max(2048, currentMaxTokens || 1024);
@@ -1960,15 +2018,27 @@ async function invokeGeminiChat(
     }
 
     const latencyMs = Math.max(0, Date.now() - startedAt);
+    const um = data.usageMetadata;
+    const derivedStage: AiCallStage =
+      opts.stage ??
+      (taskType === 'routing' ? 'stage1' : taskType === 'stage2' ? 'stage2' : 'summary');
     return {
       text: info.visibleText,
       latencyMs,
-      usage: data.usageMetadata
+      usage: um
         ? {
-            inputTokens: data.usageMetadata.promptTokenCount,
-            outputTokens: data.usageMetadata.candidatesTokenCount,
-            thoughtTokens: data.usageMetadata.thoughtsTokenCount,
-            totalTokens: data.usageMetadata.totalTokenCount,
+            inputTokens: um.promptTokenCount ?? 0,
+            cachedTokens: um.cachedContentTokenCount ?? 0,
+            outputTokens: um.candidatesTokenCount ?? 0,
+            thoughtTokens: um.thoughtsTokenCount ?? 0,
+            totalTokens:
+              um.totalTokenCount ??
+              (um.promptTokenCount ?? 0) +
+                (um.candidatesTokenCount ?? 0) +
+                (um.thoughtsTokenCount ?? 0),
+            retriedTokens,
+            calls: attemptCalls,
+            stage: derivedStage,
           }
         : undefined,
     };
@@ -2022,7 +2092,6 @@ export async function generateWithAutoFailover(
   const taskType: AiTaskType = opts.taskType ?? 'general';
   const isAutoMode = opts.autoFailover ?? (cfg.modelMode === 'auto');
   const canFailover = isAutoMode || Boolean(opts.autoFallback);
-  const maxSwitches = Math.max(1, opts.maxModelSwitches ?? DEFAULT_MAX_MODEL_SWITCHES);
 
   if (!cfg.chat.apiKey) {
     throw new Error(
@@ -2059,8 +2128,24 @@ export async function generateWithAutoFailover(
     candidates = [cfg.chat.model];
   }
 
-  // Cap distinct models tried per request
+  const excludedSet = new Set(
+    (opts.excludedModels ?? [])
+      .map((id) => String(id || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (excludedSet.size > 0 && canFailover) {
+    const filtered = candidates.filter((id) => !excludedSet.has(id.toLowerCase()));
+    if (filtered.length > 0) {
+      candidates = filtered;
+    }
+  }
+
+  const maxSwitches =
+    opts.maxModelSwitches !== undefined
+      ? Math.max(1, opts.maxModelSwitches)
+      : Math.max(DEFAULT_MAX_MODEL_SWITCHES, candidates.length);
   const tried = new Set<string>();
+  const triedLower = new Set<string>();
   const plan = candidates.slice(0, canFailover ? maxSwitches : 1);
   const failoverFrom: string[] = [];
   let lastErr: unknown;
@@ -2068,8 +2153,9 @@ export async function generateWithAutoFailover(
   const tryCandidates = async (modelList: string[]): Promise<AiChatResponse | null> => {
     for (let i = 0; i < modelList.length; i++) {
       const modelId = modelList[i];
-      if (tried.has(modelId)) continue;
+      if (tried.has(modelId) || triedLower.has(modelId.toLowerCase())) continue;
       tried.add(modelId);
+      triedLower.add(modelId.toLowerCase());
 
       const profile: AiChatProfile = { ...cfg.chat, model: modelId };
       const effectiveMode: AiModelMode = isAutoMode ? 'auto' : 'manual';
@@ -2155,7 +2241,7 @@ export async function generateWithAutoFailover(
             statusCode: cls.errorCode,
             timeoutSec:
               cls.kind === 'timeout'
-                ? Math.round(getAttemptTimeoutMs(taskType, true, opts.timeoutMs) / 1000)
+                ? Math.round(getAttemptTimeoutMs(taskType, true, opts.timeoutMs, modelId) / 1000)
                 : undefined,
           });
           continue;
@@ -2169,17 +2255,19 @@ export async function generateWithAutoFailover(
   if (firstPass) return firstPass;
 
   // If in auto mode and every cached model failed, try one live cache refresh for newly available models
-  if (isAutoMode && tried.size < maxSwitches) {
+  if (isAutoMode && (opts.maxModelSwitches === undefined || tried.size < maxSwitches)) {
     try {
       const refreshed = await getCachedOrFetchTextModels(cfg.chat.apiKey, {
         fetchImpl,
         baseUrl: cfg.chat.baseUrl,
         forceRefresh: true,
       });
+      const remainingBudget =
+        opts.maxModelSwitches === undefined ? Infinity : Math.max(0, maxSwitches - tried.size);
       const freshRanked = rankModelsForAuto(refreshed, taskType)
         .map((m) => m.id)
-        .filter((id) => !tried.has(id))
-        .slice(0, maxSwitches - tried.size);
+        .filter((id) => !tried.has(id) && !triedLower.has(id.toLowerCase()) && !excludedSet.has(id.toLowerCase()))
+        .slice(0, remainingBudget);
       if (freshRanked.length > 0) {
         opts.onFailover?.({
           failedModel: failoverFrom[failoverFrom.length - 1] || cfg.chat.model,

@@ -219,30 +219,66 @@ export async function executeAwayAction(
 
   let eventHandler: ((event: NewMessageEvent) => void) | null = null;
   let eventBuilder: NewMessage | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let pollInFlight = false;
+  const seenMsgKeys = new Set<string>();
   let queue: Promise<void> = Promise.resolve();
 
-  const handleIncomingEvent = async (event: NewMessageEvent, activeClient: TelegramClient) => {
+  const handleIncomingMessage = async (
+    msg: Api.Message,
+    activeClient: TelegramClient,
+    meta: {
+      isPrivate: boolean;
+      isChannel: boolean;
+      isGroup: boolean;
+      senderHint?: AwayUserLike | null;
+      inputPeerHint?: Api.TypeEntityLike;
+    }
+  ) => {
     if (stopping) return;
-    const msg = event.message;
     if (!(msg instanceof Api.Message)) return;
 
-    let sender: AwayUserLike | null = null;
-    try {
-      const rawSender = msg.sender || (await msg.getSender());
-      if (rawSender && typeof rawSender === 'object') {
-        sender = rawSender as unknown as AwayUserLike;
+    const peerKey =
+      msg.peerId instanceof Api.PeerUser
+        ? String(msg.peerId.userId)
+        : msg.peerId instanceof Api.PeerChannel
+          ? `ch:${String(msg.peerId.channelId)}`
+          : msg.peerId instanceof Api.PeerChat
+            ? `g:${String(msg.peerId.chatId)}`
+            : 'unknown';
+    const dedupeKey = `${peerKey}:${msg.id}`;
+    if (seenMsgKeys.has(dedupeKey)) return;
+    seenMsgKeys.add(dedupeKey);
+
+    let sender: AwayUserLike | null = meta.senderHint ?? null;
+    if (!sender) {
+      try {
+        const rawSender = msg.sender || (await msg.getSender());
+        if (rawSender && typeof rawSender === 'object') {
+          sender = rawSender as unknown as AwayUserLike;
+        }
+      } catch {
+        sender = null;
       }
-    } catch {
-      sender = null;
+    }
+    if (!sender && meta.isPrivate && msg.peerId instanceof Api.PeerUser) {
+      try {
+        const ent = await activeClient.getEntity(msg.peerId);
+        if (ent && typeof ent === 'object') {
+          sender = ent as unknown as AwayUserLike;
+        }
+      } catch {
+        sender = null;
+      }
     }
 
     const uid = sender?.id !== undefined && sender?.id !== null ? String(sender.id).trim() : '';
     const existingCooldown = uid ? db.getAwayCooldown(uid) : null;
 
     const decision = evaluateAwayIncomingEvent({
-      isPrivate: Boolean(event.isPrivate),
-      isChannel: Boolean(event.isChannel),
-      isGroup: Boolean(event.isGroup),
+      isPrivate: meta.isPrivate,
+      isChannel: meta.isChannel,
+      isGroup: meta.isGroup,
       out: Boolean(msg.out),
       sender,
       excludeSet,
@@ -267,7 +303,8 @@ export async function executeAwayAction(
     const incomingPreview = truncatePreview(String(msg.message || ''), 120);
 
     try {
-      const inputChat = await msg.getInputChat().catch(() => undefined);
+      const inputChat =
+        meta.inputPeerHint ?? (await msg.getInputChat().catch(() => undefined));
       const targetPeer: Api.TypeEntityLike =
         inputChat ??
         (recipient.username
@@ -343,11 +380,94 @@ export async function executeAwayAction(
   try {
     eventBuilder = new NewMessage({ incoming: true });
     eventHandler = (event: NewMessageEvent) => {
+      const msg = event.message;
+      if (!(msg instanceof Api.Message)) return;
       queue = queue
-        .then(() => handleIncomingEvent(event, client))
+        .then(() =>
+          handleIncomingMessage(msg, client, {
+            isPrivate: Boolean(event.isPrivate),
+            isChannel: Boolean(event.isChannel),
+            isGroup: Boolean(event.isGroup),
+          })
+        )
         .catch(() => {});
     };
     client.addEventHandler(eventHandler, eventBuilder);
+
+    // Prime Telegram's MTProto update stream so real-time DM pushes start immediately on fresh sessions.
+    await client.getMe(true).catch(() => {});
+    let diffState: { pts: number; date: number; qts: number } | null = null;
+    try {
+      const st = await client.invoke(new Api.updates.GetState());
+      diffState = { pts: st.pts, date: st.date, qts: st.qts };
+    } catch {
+      diffState = null;
+    }
+
+    // Fallback GetDifference poll ensures incoming DMs trigger auto-replies within ~2.5s
+    // even when Telegram delays or drops real-time push frames.
+    if (diffState) {
+      pollTimer = setInterval(async () => {
+        if (pollInFlight || stopping || !diffState || !client.connected) return;
+        pollInFlight = true;
+        try {
+          const diff = await client.invoke(
+            new Api.updates.GetDifference({
+              pts: diffState.pts,
+              date: diffState.date,
+              qts: diffState.qts,
+            })
+          );
+          if (diff instanceof Api.updates.DifferenceTooLong) {
+            const fresh = await client.invoke(new Api.updates.GetState());
+            diffState.pts = fresh.pts;
+            diffState.date = fresh.date;
+            diffState.qts = fresh.qts;
+            return;
+          }
+          if (diff instanceof Api.updates.Difference || diff instanceof Api.updates.DifferenceSlice) {
+            const usersById = new Map<string, AwayUserLike>();
+            const inputPeerById = new Map<string, Api.InputPeerUser>();
+            for (const u of diff.users) {
+              if (u instanceof Api.User) {
+                const idStr = String(u.id);
+                usersById.set(idStr, u as unknown as AwayUserLike);
+                if (u.accessHash !== undefined) {
+                  inputPeerById.set(
+                    idStr,
+                    new Api.InputPeerUser({ userId: u.id, accessHash: u.accessHash })
+                  );
+                }
+              }
+            }
+            for (const m of diff.newMessages) {
+              if (!(m instanceof Api.Message) || m.out) continue;
+              if (!(m.peerId instanceof Api.PeerUser)) continue;
+              const uid = String(m.peerId.userId);
+              queue = queue
+                .then(() =>
+                  handleIncomingMessage(m, client, {
+                    isPrivate: true,
+                    isChannel: false,
+                    isGroup: false,
+                    senderHint: usersById.get(uid) ?? null,
+                    inputPeerHint: inputPeerById.get(uid),
+                  })
+                )
+                .catch(() => {});
+            }
+            const nextState =
+              diff instanceof Api.updates.Difference ? diff.state : diff.intermediateState;
+            diffState = { pts: nextState.pts, date: nextState.date, qts: nextState.qts };
+          }
+        } catch {
+          // Transient poll errors retry cleanly on the next tick.
+        } finally {
+          pollInFlight = false;
+        }
+      }, 2500);
+      pollTimer.unref();
+    }
 
     if (globalOpts.json) {
       process.stdout.write(
@@ -374,6 +494,7 @@ export async function executeAwayAction(
     await donePromise;
     await queue;
   } finally {
+    if (pollTimer) clearInterval(pollTimer);
     if (untilTimer) clearInterval(untilTimer);
     if (eventHandler && eventBuilder) {
       try {

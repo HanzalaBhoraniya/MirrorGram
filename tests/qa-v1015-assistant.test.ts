@@ -161,7 +161,7 @@ test('Action registry includes all power-user tools and preserves Windows paths 
 });
 
 test('Stage-2 budgets, direct_reply limit, and prompt injections are configured cleanly', () => {
-  assert.equal(MAX_LLM_CALLS_PER_TURN, 12);
+  assert.equal(MAX_LLM_CALLS_PER_TURN, 6);
   assert.equal(DEFAULT_MAX_AGENT_TURNS_V2, 12);
   assert.equal(DEFAULT_MAX_READ_TOOLS_PER_TURN, 8);
 

@@ -309,7 +309,7 @@ describe('chat operator contract', () => {
   });
 
   it('enforces MAX_LLM_CALLS_PER_TURN and surfaces failover activeModel', async () => {
-    assert.equal(MAX_LLM_CALLS_PER_TURN, 12);
+    assert.equal(MAX_LLM_CALLS_PER_TURN, 6);
     let stage2Calls = 0;
 
     const res = await runTwoStageAgentLoop({
@@ -325,7 +325,12 @@ describe('chat operator contract', () => {
         stage2Calls++;
         return {
           ...makeFakeResp(
-            '{"type":"call_tool","tool":"channel.list","args":{},"thought_summary":"inspect"}',
+            JSON.stringify({
+              type: 'call_tool',
+              tool: 'channel.list',
+              args: { query: `step_${stage2Calls}` },
+              thought_summary: 'inspect',
+            }),
             'gemini-3.1-flash-lite',
             100
           ),

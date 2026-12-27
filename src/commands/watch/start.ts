@@ -12,7 +12,10 @@ import {
   MAX_THUMBNAIL_BYTES,
 } from '../../../server/imageValidation.ts';
 import { jobManager } from '../../../server/jobManager.ts';
-import { findWorkingAccountForChannel } from '../../../server/telegramClient.ts';
+import {
+  findWorkingAccountForChannel,
+  resolveChannelForAccount,
+} from '../../../server/telegramClient.ts';
 import {
   evaluateAiWatchFilter,
   resolveAiConfig,
@@ -346,6 +349,9 @@ export async function executeWatchAction(
   });
 
   let reconnectTimer: ReturnType<typeof setInterval> | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let pollInFlight = false;
+  let lastSeenChannelId = 0;
   let readerClient: TelegramClient | null = null;
   let eventHandler: ((event: NewMessageEvent) => void) | null = null;
   let eventBuilder: NewMessage | null = null;
@@ -432,7 +438,7 @@ export async function executeWatchAction(
           lastMirroredId = Math.max(lastMirroredId, endId);
           db.flush();
           if (globalOpts.json) {
-            process.stderr.write(
+            process.stdout.write(
               `${JSON.stringify({
                 event: 'mirrored',
                 start_id: startId,
@@ -467,16 +473,15 @@ export async function executeWatchAction(
     readerClient = reader.client;
 
     const targetRawChannelId = String(rawChannelIdFromMarked(Number(sourceRecord.channel_id)));
-    eventBuilder = new NewMessage({});
-    eventHandler = (event: NewMessageEvent) => {
+    const handleWatchMessage = (msg: Api.Message) => {
       try {
         if (abortController.signal.aborted) return;
-        const msg = event.message;
         if (!(msg instanceof Api.Message)) return;
         if (!(msg.peerId instanceof Api.PeerChannel)) return;
         if (String(msg.peerId.channelId) !== targetRawChannelId) return;
         if (seenIds.has(msg.id)) return;
         seenIds.add(msg.id);
+        if (msg.id > lastSeenChannelId) lastSeenChannelId = msg.id;
 
         const meta = extractFilterableFromTelegramMessage(msg);
         const decision = evaluateWatchIncomingMessage(meta, filter, {
@@ -536,7 +541,80 @@ export async function executeWatchAction(
       }
     };
 
+    eventBuilder = new NewMessage({});
+    eventHandler = (event: NewMessageEvent) => {
+      try {
+        const msg = event.message;
+        if (!(msg instanceof Api.Message)) return;
+        if (!(msg.peerId instanceof Api.PeerChannel)) return;
+        if (String(msg.peerId.channelId) !== targetRawChannelId) return;
+        handleWatchMessage(msg);
+      } catch (err) {
+        errorCount++;
+        const msgText = err instanceof Error ? err.message : String(err);
+        writeLog(globalOpts, 'error', `Watch event handler error: ${msgText}`);
+      }
+    };
+
     readerClient.addEventHandler(eventHandler, eventBuilder);
+
+    // Prime Telegram's MTProto update stream so real-time pushes begin immediately on fresh sessions.
+    await readerClient.getMe(true).catch(() => {});
+    await readerClient.invoke(new Api.updates.GetState()).catch(() => {});
+
+    // Resolve the source InputPeerChannel and establish a baseline message ID for reliable fallback polling
+    // (guarantees live mirroring within ~2.5s even when Telegram throttles channel push updates).
+    let sourceInputPeer: Api.InputPeerChannel | null = null;
+    try {
+      const resolvedSrc = await resolveChannelForAccount(readerClient, reader.account, sourceRecord);
+      sourceInputPeer = resolvedSrc.peer;
+      const baseline = await readerClient.invoke(
+        new Api.messages.GetHistory({
+          peer: sourceInputPeer,
+          limit: 1,
+        })
+      );
+      if ('messages' in baseline && Array.isArray(baseline.messages)) {
+        for (const m of baseline.messages) {
+          if (m instanceof Api.Message && m.id > lastSeenChannelId) {
+            lastSeenChannelId = m.id;
+            seenIds.add(m.id);
+          }
+        }
+      }
+    } catch {
+      sourceInputPeer = null;
+    }
+
+    if (sourceInputPeer) {
+      const pollPeer = sourceInputPeer;
+      pollTimer = setInterval(async () => {
+        if (pollInFlight || abortController.signal.aborted || !readerClient?.connected) return;
+        pollInFlight = true;
+        try {
+          const hist = await readerClient.invoke(
+            new Api.messages.GetHistory({
+              peer: pollPeer,
+              limit: 20,
+              minId: lastSeenChannelId,
+            })
+          );
+          if ('messages' in hist && Array.isArray(hist.messages) && hist.messages.length > 0) {
+            const incoming = hist.messages
+              .filter((m): m is Api.Message => m instanceof Api.Message && m.id > lastSeenChannelId)
+              .sort((a, b) => a.id - b.id);
+            for (const m of incoming) {
+              handleWatchMessage(m);
+            }
+          }
+        } catch {
+          // Transient poll errors are retried on the next tick; reconnect loop handles dropped sockets.
+        } finally {
+          pollInFlight = false;
+        }
+      }, 2500);
+      pollTimer.unref();
+    }
 
     // Reconnect resilience loop
     reconnectTimer = setInterval(async () => {
@@ -545,6 +623,7 @@ export async function executeWatchAction(
         try {
           writeLog(globalOpts, 'warn', 'Telegram watch connection dropped — attempting reconnect...');
           await readerClient.connect();
+          await readerClient.invoke(new Api.updates.GetState()).catch(() => {});
           reconnectCount++;
           writeLog(globalOpts, 'success', 'Telegram watch listener reconnected.');
         } catch (err) {
@@ -558,17 +637,36 @@ export async function executeWatchAction(
     }, 15000);
     reconnectTimer.unref();
 
-    writeLog(
-      globalOpts,
-      'success',
-      `Watching ${c.bold(sourceRecord.title)} → ${c.bold(destRecord.title)}${
-        topicId ? ` (Topic #${topicId})` : ''
-      }. Press Ctrl+C to stop cleanly.`
-    );
+    if (globalOpts.json) {
+      process.stdout.write(
+        `${JSON.stringify({
+          event: 'ready',
+          ok: true,
+          daemon: 'watch',
+          source_id: String(sourceRecord.channel_id),
+          source_title: sourceRecord.title,
+          dest_id: String(destRecord.channel_id),
+          dest_title: destRecord.title,
+          topic_id: topicId ?? null,
+          mode,
+          baseline_id: lastSeenChannelId,
+          timestamp: new Date().toISOString(),
+        })}\n`
+      );
+    } else {
+      writeLog(
+        globalOpts,
+        'success',
+        `Watching ${c.bold(sourceRecord.title)} → ${c.bold(destRecord.title)}${
+          topicId ? ` (Topic #${topicId})` : ''
+        }. Press Ctrl+C to stop cleanly.`
+      );
+    }
 
     await shutdownPromise;
     await queue;
   } finally {
+    if (pollTimer) clearInterval(pollTimer);
     if (reconnectTimer) clearInterval(reconnectTimer);
     if (readerClient && eventHandler && eventBuilder) {
       try {

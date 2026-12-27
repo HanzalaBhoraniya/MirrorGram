@@ -5,6 +5,7 @@ import { accountDisplayName, findWorkingAccountForChannel } from '../../server/t
 import { parseStructuredLogLine } from '../commands/audit/logs.ts';
 import { runDownloadWithOptions } from '../commands/download/run.ts';
 import { getCachedGeminiStatus, resolveAiConfig } from './ai_client.ts';
+import { APP_CONTROLS, formatAppControlSlashCommand } from './app_controls.ts';
 import { db } from './db.ts';
 import {
   buildDownloadPreflight,
@@ -20,20 +21,24 @@ import { extractFilterableFromTelegramMessage } from './filters.ts';
 import type { GlobalCliOptions } from './output.ts';
 import { resolveChannelTarget } from './resolver.ts';
 import {
+  archivePeersInAccount,
+  auditDialogsInAccount,
   deleteMessagesInPeer,
   editMessageInPeer,
   forwardMessagesBetweenPeers,
   joinChatOrInvite,
   leaveChatPeer,
   listMembersInPeer,
+  mutePeersInAccount,
   pinMessageInPeer,
   reactToMessageInPeer,
   readMessagesInPeer,
   resolvePeerRecord,
+  scanMessageRangeInPeer,
   searchMessagesInPeer,
   sendMessageToPeer,
   setDialogUnreadFlag,
-  setPeerFolderId,
+  setPeersFolderId,
 } from './tg_primitives.ts';
 import { runSelfUpdate } from './updater.ts';
 
@@ -58,6 +63,7 @@ export const ACTION_DOMAINS = [
   'schedule',
   'note',
   'group',
+  'app',
 ] as const;
 
 export type ActionDomain = (typeof ACTION_DOMAINS)[number];
@@ -167,26 +173,27 @@ export interface DomainSummaryInfo {
 }
 
 export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
-  { domain: 'channel', summary: 'List saved channels and connected Telegram accounts (account.list), import (dialogs or manual ID/@username/link), create backup/list channels, permissions, repair ONE saved channel (does NOT update MirrorGram CLI)', status: 'core' },
-  { domain: 'chat', summary: 'Resolve DM/group/channel/"me", members, unread flag, archive/folders, join, leave', status: 'core' },
-  { domain: 'msg', summary: 'Search, read, send, forward/copy, edit, pin, react, delete messages', status: 'core' },
-  { domain: 'backup', summary: 'Forward/relay backups (--relay-only for noforwards), Forum Topics, catch-up sync (backup.sync), audit cursors/uncertain transfers (backup.audit)', status: 'core' },
-  { domain: 'download', summary: 'Search videos, preflight range/disk, download ranges or filtered media', status: 'core' },
-  { domain: 'catalog', summary: 'Build A4 Photo Book / Visual Catalog PDFs and image list channels', status: 'core' },
-  { domain: 'rebrand', summary: 'Enable/disable rebrand engine, configure caption swaps/footer/cover mode, and preview HTML caption rules', status: 'core' },
-  { domain: 'export', summary: 'Export channel history to JSON, NDJSON, Markdown, or HTML', status: 'core' },
-  { domain: 'watch', summary: 'Start real-time live mirroring daemon', status: 'core' },
-  { domain: 'audit', summary: 'Verify SQLite integrity (audit.db_verify), inspect redacted logs (audit.logs), and run full system diagnostics (audit.doctor)', status: 'core' },
-  { domain: 'update', summary: 'Check GitHub Releases and apply MirrorGram CLI self-update', status: 'core' },
-  { domain: 'inbox', summary: 'Read/list unread DMs/chats (inbox.unread), bulk mark-read (inbox.mark_read), mute/unmute', status: 'core' },
-  { domain: 'launch', summary: 'Preflight-check group rules, slowmode, permissions, mod bots', status: 'core' },
-  { domain: 'ai', summary: 'Gemini status (ai.status), index channel archive (ai.index), Q&A over indexed messages (ai.ask), unread/channel digest (ai.digest), and audio transcription (ai.transcribe)', status: 'core' },
-  { domain: 'clean', summary: 'Bulk delete own messages, service notices, or dead-account DMs (dry-run preview mandatory)', status: 'core' },
-  { domain: 'broadcast', summary: 'Paced DM campaigns to contact groups (dry-run preview mandatory)', status: 'core' },
-  { domain: 'away', summary: 'Cooldown-protected DM auto-responder', status: 'core' },
-  { domain: 'schedule', summary: 'List (schedule.list), add (schedule.add), or remove/cancel (schedule.remove) scheduled messages', status: 'core' },
-  { domain: 'note', summary: 'Save a quick note or file to Saved Messages (me), optionally specifying account', status: 'core' },
-  { domain: 'group', summary: 'Create, list, show, add members to, or remove members from saved contact groups for broadcasts', status: 'core' },
+  { domain: 'channel', summary: 'Saved tele_manager.db channels (list/import/create/perms/repair; does NOT update MirrorGram CLI) & accounts(account.list); unimported dialogs=>chat.audit_dialogs', status: 'core' },
+  { domain: 'chat', summary: 'Audit noisy/inactive joined dialogs(chat.audit_dialogs), archive/folder/leave, resolve, members, unread, join', status: 'core' },
+  { domain: 'msg', summary: 'Search, read, scan_range, send, forward, edit, pin, react, delete msgs', status: 'core' },
+  { domain: 'backup', summary: 'Relay/forward backups(--relay-only), topics, sync, audit', status: 'core' },
+  { domain: 'download', summary: 'Search videos, preflight range/disk, download media', status: 'core' },
+  { domain: 'catalog', summary: 'A4 PDF photo books/catalogs & list channels', status: 'core' },
+  { domain: 'rebrand', summary: 'Caption swaps/footer/cover mode & preview', status: 'core' },
+  { domain: 'export', summary: 'Export history (JSON/NDJSON/MD/HTML)', status: 'core' },
+  { domain: 'watch', summary: 'Live mirroring daemon', status: 'core' },
+  { domain: 'audit', summary: 'DB verify, logs, doctor diagnostics', status: 'core' },
+  { domain: 'update', summary: 'Check/apply MirrorGram CLI updates', status: 'core' },
+  { domain: 'inbox', summary: 'Unread DMs/chats, mark_read, mute/unmute dialogs', status: 'core' },
+  { domain: 'launch', summary: 'Group rules/slowmode/perms/mod-bot preflight', status: 'core' },
+  { domain: 'ai', summary: 'Gemini status, index, ask, digest, transcribe', status: 'core' },
+  { domain: 'clean', summary: 'Delete msgs INSIDE one chat (service/regex/own). Does NOT find, mute, archive, or leave channels.', status: 'core' },
+  { domain: 'broadcast', summary: 'Paced DM campaigns (dry-run first)', status: 'core' },
+  { domain: 'away', summary: 'DM auto-responder', status: 'core' },
+  { domain: 'schedule', summary: 'List/add/remove scheduled msgs', status: 'core' },
+  { domain: 'note', summary: 'Save note/file to Saved Messages', status: 'core' },
+  { domain: 'group', summary: 'Broadcast contact groups CRUD', status: 'core' },
+  { domain: 'app', summary: 'UI controls: mode(ask|smart|turbo), model, auto, status, tokens, theme, copy, clear, compact, clear-history, manual, help, exit', status: 'core' },
 ];
 
 const SHELL_META_RE = /[;&|`$<>]|\$\(|[\r\n\0]/;
@@ -2602,29 +2609,45 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'inbox',
     riskTier: 'confirm',
     status: 'core',
-    summary: 'Mute or unmute inactive chats or a specific chat.',
+    summary: 'Mute or unmute one chat, multiple dialogs (peers), or inactive chats safely via notifications settings.',
     paramsSchema: {
       type: 'object',
       properties: {
         inactive: { type: 'string', description: 'Mute chats inactive longer than duration (e.g. 30d, 12h)' },
         chat: { type: 'string', description: 'Specific chat title, ID, @username, or t.me link' },
+        peers: { type: 'array', items: { type: 'string' }, description: 'Batch list of dialog IDs, @usernames, or titles to mute/unmute' },
         unmute: { type: 'boolean', description: 'Unmute instead of muting' },
+        account: { type: 'string', description: 'Optional account selector' },
       },
       additionalProperties: false,
     },
-    validate: buildValidator({
-      inactive: { type: 'string', pattern: SAFE_DURATION_RE, patternHint: 'e.g. 30d, 12h' },
-      chat: { type: 'string', maxLen: 200 },
-      unmute: { type: 'boolean' },
-    }),
+    validate: (raw) => {
+      if (raw && typeof raw === 'object' && 'peers' in (raw as Record<string, unknown>)) {
+        const rawPeers = (raw as Record<string, unknown>).peers;
+        if (Array.isArray(rawPeers) && rawPeers.filter((x) => typeof x === 'string' && x.trim().length > 0).length === 0) {
+          return { ok: false, error: 'Argument "peers" cannot be empty.' };
+        }
+      }
+      return buildValidator({
+        inactive: { type: 'string', pattern: SAFE_DURATION_RE, patternHint: 'e.g. 30d, 12h' },
+        chat: { type: 'string', maxLen: 200 },
+        peers: { type: 'string[]', maxItems: 50, maxLen: 200 },
+        unmute: { type: 'boolean' },
+        account: { type: 'string', maxLen: 100 },
+      })(raw);
+    },
     buildCommand: (p) =>
       formatFlagPairs('mirrorgram inbox mute', [
         optFlag('--inactive', p.inactive),
         optFlag('-c', p.chat),
+        Array.isArray(p.peers) ? optFlag('--peers', p.peers.join(',')) : optFlag('--peers', p.peers),
         boolFlag('--unmute', p.unmute),
         '--dry-run',
       ]),
     run: async (params, ctx) => {
+      if (Array.isArray(params.peers) && params.peers.length > 0) {
+        return mutePeersInAccount(params, ctx.pool, ctx.dryRun);
+      }
       const argv = ['inbox', 'mute'];
       pushFlag(argv, '--inactive', params.inactive);
       pushFlag(argv, '-c', params.chat);
@@ -2858,13 +2881,14 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'msg',
     riskTier: 'read',
     status: 'core',
-    summary: 'Fetch and display text/media metadata of specific message IDs or latest N (<=25) messages from a peer. Read-only. Does NOT mark chats as read (use inbox.mark_read for that).',
+    summary: 'Fetch text/media metadata (including real filename and type:"sticker") of specific message IDs, fromId onward, or latest N (<=25) messages. For scanning >25 messages or finding course/DONE-sticker boundaries, use msg.scan_range ONCE instead of looping msg.read. Read-only.',
     paramsSchema: {
       type: 'object',
       properties: {
         peer: { type: 'string', description: 'Peer ID, @username, title, or "me"' },
         ids: { type: 'array', items: { type: 'number' }, description: 'Specific message IDs (max 25)' },
-        limit: { type: 'number', description: 'Latest N messages when ids omitted (1-25)', default: 10, minimum: 1, maximum: 25 },
+        fromId: { type: 'number', description: 'Optional starting message ID to read forward from (inclusive)', minimum: 1 },
+        limit: { type: 'number', description: 'Max messages when ids omitted (1-25)', default: 10, minimum: 1, maximum: 25 },
         account: { type: 'string', description: 'Optional account selector' },
       },
       required: ['peer'],
@@ -2878,6 +2902,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     validate: buildValidator({
       peer: { type: 'string', required: true, maxLen: 200 },
       ids: { type: 'int[]', min: 1, maxItems: 25 },
+      fromId: { type: 'int', min: 1 },
       limit: { type: 'int', min: 1, max: 25 },
       account: { type: 'string', maxLen: 100 },
     }),
@@ -2885,9 +2910,56 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       formatFlagPairs('mirrorgram msg read', [
         optFlag('-p', p.peer),
         Array.isArray(p.ids) ? optFlag('--ids', p.ids.join(',')) : optFlag('--ids', p.ids),
+        optFlag('--from-id', p.fromId),
         optFlag('--limit', p.limit),
       ]),
     run: async (params, ctx) => readMessagesInPeer(params, ctx.pool),
+  },
+  {
+    name: 'msg.scan_range',
+    domain: 'msg',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Deterministically scan up to 500 messages from fromId (chunked internally with FloodWait pacing) and return compact summary, countsByType, headItems/tailItems, and boundaryCandidates (stickers, DONE markers, title changes, gaps, empty slots). Use ONCE instead of repeated msg.read calls.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Peer ID, @username, title, or "me"' },
+        fromId: { type: 'number', description: 'Starting message ID (inclusive)', minimum: 1 },
+        toId: { type: 'number', description: 'Optional ending message ID (inclusive)', minimum: 1 },
+        direction: { type: 'string', enum: ['forward', 'backward'], description: 'Scan direction from fromId', default: 'forward' },
+        maxMessages: { type: 'number', description: 'Max messages to fetch (1-500)', default: 250, minimum: 1, maximum: 500 },
+        stopOn: { type: 'array', items: { type: 'string' }, description: 'Optional stop markers e.g. ["sticker","done","gap"]' },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      required: ['peer', 'fromId'],
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      peer: { type: 'string', description: 'Resolved peer ID' },
+      title: { type: 'string', description: 'Peer title' },
+      totalFetched: { type: 'number', description: 'Messages inspected in scan range' },
+      boundaryIds: { type: 'number[]', description: 'Detected boundary candidate message IDs' },
+    },
+    validate: buildValidator({
+      peer: { type: 'string', required: true, maxLen: 200 },
+      fromId: { type: 'int', required: true, min: 1 },
+      toId: { type: 'int', min: 1 },
+      direction: { type: 'string', enumValues: ['forward', 'backward'], maxLen: 16 },
+      maxMessages: { type: 'int', min: 1, max: 500 },
+      stopOn: { type: 'string[]', maxItems: 10, maxLen: 30 },
+      account: { type: 'string', maxLen: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram msg scan-range', [
+        optFlag('-p', p.peer),
+        optFlag('--from', p.fromId),
+        optFlag('--to', p.toId),
+        optFlag('--direction', p.direction),
+        optFlag('--max', p.maxMessages),
+        Array.isArray(p.stopOn) ? optFlag('--stop-on', p.stopOn.join(',')) : optFlag('--stop-on', p.stopOn),
+      ]),
+    run: async (params, ctx) => scanMessageRangeInPeer(params, ctx.pool),
   },
   {
     name: 'member.list',
@@ -3170,36 +3242,149 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     run: async (params, ctx) => setDialogUnreadFlag(params, ctx.pool, ctx.dryRun),
   },
   {
+    name: 'chat.audit_dialogs',
+    domain: 'chat',
+    riskTier: 'read',
+    status: 'core',
+    summary: 'Audit live joined Telegram dialogs (messages.getDialogs) to find noisy, spammy, high-unread, unmuted, or inactive channels/groups/bots/DMs in 1 call. Read-only. Marks isSavedInDb so joined dialogs are never confused with locally saved MirrorGram backup channels.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        account: { type: 'string', description: 'Optional account selector' },
+        filter: { type: 'string', enum: ['all', 'channels', 'groups', 'bots', 'dms'], description: 'Dialog category filter', default: 'channels' },
+        sortBy: { type: 'string', enum: ['noise', 'unread', 'activity', 'inactive'], description: 'Ranking metric', default: 'noise' },
+        includeArchived: { type: 'boolean', description: 'Include archived dialogs (folderId=1)', default: false },
+        unmutedOnly: { type: 'boolean', description: 'Only include unmuted dialogs', default: false },
+        minUnread: { type: 'number', description: 'Optional minimum unread count', minimum: 0 },
+        sampleActivity: { type: 'boolean', description: 'Peek recent post timestamps on top candidates to estimate posts/day', default: true },
+        limit: { type: 'number', description: 'Max dialogs returned (1-100)', default: 25, minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      totalScanned: { type: 'number', description: 'Total joined dialogs scanned' },
+      unmutedNoisyCount: { type: 'number', description: 'Unmuted noisy dialogs count' },
+      highUnreadCount: { type: 'number', description: 'Dialogs with >=50 unread' },
+      inactiveCount: { type: 'number', description: 'Dialogs inactive >=30 days' },
+      archivedCount: { type: 'number', description: 'Archived dialogs count' },
+    },
+    validate: buildValidator({
+      account: { type: 'string', maxLen: 100 },
+      filter: { type: 'string', enumValues: ['all', 'channels', 'groups', 'bots', 'dms'], maxLen: 16 },
+      sortBy: { type: 'string', enumValues: ['noise', 'unread', 'activity', 'inactive'], maxLen: 16 },
+      includeArchived: { type: 'boolean' },
+      unmutedOnly: { type: 'boolean' },
+      minUnread: { type: 'int', min: 0, max: 1_000_000 },
+      sampleActivity: { type: 'boolean' },
+      limit: { type: 'int', min: 1, max: 100 },
+    }),
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram chat audit-dialogs', [
+        optFlag('--filter', p.filter),
+        optFlag('--sort', p.sortBy),
+        boolFlag('--include-archived', p.includeArchived),
+        boolFlag('--unmuted-only', p.unmutedOnly),
+        optFlag('--min-unread', p.minUnread),
+        optFlag('--limit', p.limit),
+      ]),
+    run: async (params, ctx) => auditDialogsInAccount(params, ctx.pool),
+  },
+  {
+    name: 'chat.archive',
+    domain: 'chat',
+    riskTier: 'confirm',
+    status: 'core',
+    summary: 'Archive (folderId: 1) or unarchive (folderId: 0) one or more dialogs via folders.editPeerFolders.',
+    paramsSchema: {
+      type: 'object',
+      properties: {
+        peer: { type: 'string', description: 'Single peer ID, @username, or title' },
+        peers: { type: 'array', items: { type: 'string' }, description: 'Batch list of peer IDs, @usernames, or titles' },
+        archive: { type: 'boolean', description: 'true=archive (folderId 1), false=unarchive (folderId 0)', default: true },
+        account: { type: 'string', description: 'Optional account selector' },
+      },
+      additionalProperties: false,
+    },
+    outputsSchema: {
+      folder_id: { type: 'number', description: 'Assigned folder ID (1 or 0)' },
+      updated: { type: 'number', description: 'Number of dialogs updated' },
+    },
+    validate: (raw) => {
+      const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+      const hasPeersKey = 'peers' in obj;
+      const validPeersArr = Array.isArray(obj.peers)
+        ? obj.peers.filter((x) => typeof x === 'string' && x.trim().length > 0)
+        : [];
+      const hasPeer = typeof obj.peer === 'string' && obj.peer.trim().length > 0;
+      if (hasPeersKey && Array.isArray(obj.peers) && validPeersArr.length === 0) {
+        return { ok: false, error: 'Argument "peers" cannot be empty.' };
+      }
+      if (!hasPeer && validPeersArr.length === 0) {
+        return { ok: false, error: 'Provide either "peer" or a non-empty "peers" array.' };
+      }
+      return buildValidator({
+        peer: { type: 'string', maxLen: 200 },
+        peers: { type: 'string[]', maxItems: 50, maxLen: 200 },
+        archive: { type: 'boolean' },
+        account: { type: 'string', maxLen: 100 },
+      })(raw);
+    },
+    buildCommand: (p) =>
+      formatFlagPairs('mirrorgram chat archive', [
+        optFlag('-p', p.peer),
+        Array.isArray(p.peers) ? optFlag('--peers', p.peers.join(',')) : optFlag('--peers', p.peers),
+        p.archive === false ? '--unarchive' : '--archive',
+        '--dry-run',
+      ]),
+    run: async (params, ctx) => archivePeersInAccount(params, ctx.pool, ctx.dryRun),
+  },
+  {
     name: 'chat.folder',
     domain: 'chat',
     riskTier: 'confirm',
     status: 'core',
-    summary: 'Archive/unarchive (folder_id: 1 or 0) or move a peer to a Telegram folder ID.',
+    summary: 'Archive/unarchive (folder_id: 1 or 0) or move one or more peers to a Telegram folder ID.',
     paramsSchema: {
       type: 'object',
       properties: {
         peer: { type: 'string', description: 'Peer ID, @username, or title' },
+        peers: { type: 'array', items: { type: 'string' }, description: 'Batch list of peer IDs, @usernames, or titles' },
         folder_id: { type: 'number', description: '0=main/unarchive, 1=archive', default: 1, minimum: 0, maximum: 255 },
         account: { type: 'string', description: 'Optional account selector' },
       },
-      required: ['peer', 'folder_id'],
+      required: ['folder_id'],
       additionalProperties: false,
     },
     outputsSchema: {
-      peer: { type: 'string', description: 'Resolved peer ID' },
       folder_id: { type: 'number', description: 'Assigned folder ID' },
+      updated: { type: 'number', description: 'Number of dialogs updated' },
     },
-    validate: buildValidator({
-      peer: { type: 'string', required: true, maxLen: 200 },
-      folder_id: { type: 'int', required: true, min: 0, max: 255 },
-      account: { type: 'string', maxLen: 100 },
-    }),
+    validate: (raw) => {
+      const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+      const validPeersArr = Array.isArray(obj.peers)
+        ? obj.peers.filter((x) => typeof x === 'string' && x.trim().length > 0)
+        : [];
+      const hasPeer = typeof obj.peer === 'string' && obj.peer.trim().length > 0;
+      if ('peers' in obj && Array.isArray(obj.peers) && validPeersArr.length === 0) {
+        return { ok: false, error: 'Argument "peers" cannot be empty.' };
+      }
+      if (!hasPeer && validPeersArr.length === 0) {
+        return { ok: false, error: 'Provide either "peer" or a non-empty "peers" array.' };
+      }
+      return buildValidator({
+        peer: { type: 'string', maxLen: 200 },
+        peers: { type: 'string[]', maxItems: 50, maxLen: 200 },
+        folder_id: { type: 'int', required: true, min: 0, max: 255 },
+        account: { type: 'string', maxLen: 100 },
+      })(raw);
+    },
     buildCommand: (p) =>
       formatFlagPairs('mirrorgram chat folder', [
         optFlag('-p', p.peer),
+        Array.isArray(p.peers) ? optFlag('--peers', p.peers.join(',')) : optFlag('--peers', p.peers),
         optFlag('--folder-id', p.folder_id),
       ]),
-    run: async (params, ctx) => setPeerFolderId(params, ctx.pool, ctx.dryRun),
+    run: async (params, ctx) => setPeersFolderId(params, ctx.pool, ctx.dryRun),
   },
   {
     name: 'chat.join',
@@ -3309,7 +3494,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'chat',
     riskTier: 'destructive',
     status: 'core',
-    summary: 'Leave a Telegram channel or group. Dry-run preview mandatory; ignores -y in AI mode.',
+    summary: 'Leave a Telegram channel or group. Dry-run preview mandatory in ask/smart (lists exact title + ID and notes if saved in local DB); ignores -y in AI mode.',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -3331,6 +3516,21 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       formatFlagPairs('mirrorgram chat leave', [optFlag('-p', p.peer), '--dry-run']),
     run: async (params, ctx) => leaveChatPeer(params, ctx.pool, ctx.dryRun),
   },
+  ...APP_CONTROLS.map<AgentActionDef>((ctrl) => ({
+    name: `app.${ctrl.id}`,
+    domain: 'app',
+    riskTier: ctrl.permissionPolicy === 'auto_safe' ? 'read' : 'confirm',
+    status: 'core',
+    summary: ctrl.summary,
+    paramsSchema: ctrl.paramsSchema,
+    validate: ctrl.validate,
+    buildCommand: (p) => `mirrorgram do ${quoteCliArg(formatAppControlSlashCommand(ctrl.id, p))}`,
+    run: async () => ({
+      ok: false,
+      controlId: ctrl.id,
+      error: `App control "app.${ctrl.id}" must execute via the active session app-control dispatcher.`,
+    }),
+  })),
 ];
 
 // Structurally guard every registered action's buildCommand() against empty/placeholder required args

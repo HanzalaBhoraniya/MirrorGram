@@ -19,6 +19,7 @@ import {
   type AiFailoverEvent,
   type ResolvedAiConfig,
 } from './ai_client.ts';
+import { buildCompactAppControlsSummary } from './app_controls.ts';
 import { CREATOR_NAME, REPO_URL } from './progress.ts';
 
 export interface AssistantRuntimeMeta {
@@ -158,18 +159,26 @@ export function buildStage1SystemPrompt(
 
   const lines = [
     buildAssistantIdentityPrefix(runtime?.version),
-    'MirrorGram Stage-1 Operator Router. Pick<=3 domains or handoff. JSON only, no fences.',
-    'Schema:{"domains":["..."],"handoff":"topic|null","direct_reply":"text|null"}',
+    'Stage-1 Router. Strict JSON only (no fences): {"domains":["..."],"handoff":"topic|null","direct_reply":"text|null"}. Max 3 domains.',
     `Handoff(empty domains):${handoffKeys.join(',')}`,
-    'Rules: Pick a domain whenever a registered domain handles the task (add/import/create/list/repair channel=>channel; list/show connected or saved Telegram accounts=>channel (account.list), NEVER auth.vault; login/OTP/2FA/api_hash/encrypt/decrypt/vault-password/master-key/session-export/logout/Gemini key=>handoff; update/upgrade/newer version/release of mirrorgram CLI=>update). For imperative action requests or follow-ups, NEVER deflect with vague terminal advice ("you can run the X command in your terminal", "channel configuration command", "interactive CLI setup")—ALWAYS route to the real domain. Reserve empty domains+direct_reply strictly for informational/overview/"how does X work"/"what can you do"/creator/model/unsupported questions. If NO domain fits, return domains: []—NEVER force-map onto the closest-sounding unrelated domain. Never claim live runtime states without a tool. "read/show/check messages I got"/"who messaged me"/"DMs"=>inbox (read-only inbox.unread, NEVER mark-read unless asked to clear badges).',
+    'Rules:',
+    '- Saved channel ops or list Telegram accounts(account.list)=>channel (NEVER auth.vault).',
+    '- Find noisy/messy/high-unread/inactive joined channels or "clean up"/"clearn up"/declutter account=>chat,inbox (NEVER clean).',
+    '- Delete msgs INSIDE one chat=>clean.',
+    '- Read/check incoming DMs or unreads=>inbox (NEVER mark_read unless asked).',
+    '- Login/OTP/2FA/api_hash/vault/logout/Gemini key=>handoff.',
+    '- MirrorGram CLI update/upgrade/newer version=>update.',
+    '- UI/mode/model/theme/tokens/compact/clear/copy/status/manual/help/exit=>app. MirrorGram HAS ask/smart/turbo modes; NEVER claim listed controls are unrecognized or that MirrorGram "automatically optimizes speeds".',
+    '- Imperative tasks: ALWAYS pick domain; NEVER deflect ("channel configuration command", "run in terminal").',
+    '- Pure capability checks, yes/no confirmations, memory recall ("do you remember that post?"), creator/info/unsupported: return domains:[] + concise direct_reply (NO Stage 2).',
+    '- NEVER force-map onto the closest-sounding unrelated domain or claim live state without a tool.',
     'Domains:',
     ...domainLines,
+    `[APP CONTROLS] ${buildCompactAppControlsSummary()}`,
   ];
   if (options.includeInventory) {
     lines.push(`[INSTALLED FEATURES] ${buildCompactFeatureInventory()}`);
-    lines.push(
-      'Anti-hallucination: Never claim a feature listed in [INSTALLED FEATURES] is missing.'
-    );
+    lines.push('Never claim a feature in [INSTALLED FEATURES] or [APP CONTROLS] is missing.');
   }
   if (rtLine) lines.push(rtLine);
   return lines.join('\n');
@@ -363,14 +372,17 @@ const LOCAL_NAME_ORIGIN_RE =
 const LOCAL_CASUAL_REACTION_RE =
   /^(?:ha+h*a*|he+h*e*|lol+|lmao+|rofl|nice+|cool+|awesome+|great+|good|sweet+|wow+|neat|op|lit|sick|fire|okay+|ok+|kk+|alright|hm+|hmm+|uh+|yep|yup|yeah|yes\s+cool|thanks?(?:\s+(?:a\s+lot|so\s+much|bro|man|buddy))?|thank\s+you(?:\s+(?:so\s+much|a\s+lot))?|thx|ty)[!.?\s]*$/i;
 
+const LOCAL_ALIVE_PING_RE =
+  /^(?:(?:hey|hi|hello|yo|sup)[,\s]+)*(?:are\s+(?:you|u)\s+alive|r\s+u\s+alive|you\s+there|u\s+there|still\s+there|ping|wake\s+up)[!.?\s]*$/i;
+
 const LOCAL_GREETING_RE =
-  /^(?:hi+|hello+|hey+|yo+|good\s+(?:morning|afternoon|evening)|bye+|exit|quit|help|examples?)[!.?\s]*$/i;
+  /^(?:hi+|hello+|hey+|yo+|sup+|good\s+(?:morning|afternoon|evening)|bye+|exit|quit|help|examples?)[!.?\s]*$/i;
 
 const REAL_ACTION_TARGET_GUARD_RE =
-  /\b(?:list|show|get|fetch|find|search|read)\s+(?:my\s+|all\s+|recent\s+|last\s+)?(?:channels?|chats?|messages?|videos?|unread|logs?|accounts?|members?|folders?|files?|pdfs?|backups?|groups?)\b/i;
+  /\b(?:list|show|get|fetch|find|search|read|check|audit)\s+(?:my\s+|all\s+|recent\s+|last\s+)?(?:channels?|chats?|messages?|videos?|unreads?|logs?|accounts?|members?|folders?|files?|pdfs?|backups?|groups?|dialogs?)\b/i;
 
 const REAL_MUTATION_GUARD_RE =
-  /\b(?:download|backup|relay|forward|send|delete|export|pin|unpin|react|edit|leave|join|mute|unmute|clean|schedule|transcribe|digest|index|sync)\b/i;
+  /\b(?:download|backup|relay|forward|send|delete|export|pin|unpin|react|edit|leave|join|mute|unmute|archive|clean|clearn|cleen|declutter|schedule|transcribe|digest|index|sync)\b/i;
 
 const LOCAL_CAPABILITIES_PHRASE_RE =
   /\b(?:mind[\s-]?blowing\s+powers?|super\s*powers?|your\s+(?:powers?|features?|capabilities|tools|commands|skills)|list\s+(?:me\s+)?(?:some\s+|all\s+|your\s+)?(?:mind[\s-]?blowing\s+)?(?:powers?|features?|capabilities|tools)|all\s+(?:your\s+)?features?|what\s+(?:things\s+)?(?:can\s+you|you\s+can)\s+do|what\s+do\s+you\s+do|what\s+tools\s+(?:do\s+you|you)\s+have|what\s+are\s+your\s+(?:features|capabilities|powers|tools)|show\s+(?:me\s+)?(?:all\s+)?(?:your\s+)?(?:features|capabilities|powers)|how\s+can\s+you\s+help)\b/i;
@@ -393,7 +405,8 @@ function buildCapabilitiesSummaryText(): string {
     '  • Core Pipelines: backup/relay (including noforwards), watch live mirroring, parallel video/media download, export (JSON/NDJSON/MD/HTML), catalog PDFs & list channels, HTML caption rebrand',
     '  • Atomic Tools: chat.resolve, msg.search/read/send/forward/edit/pin/react/delete, member.list, unread flag, archive/folders, join & leave',
     '  • Automation & AI: broadcast campaigns, inbox triage, clean hygiene, schedule/notes, away auto-responder, AI digest/ask/transcribe/index, update check/apply & doctor diagnostics',
-    'Try: "resolve Rahul and search his PDFs", "list my channels", or "download videos #10-#30 into ./videos".',
+    `  • App Controls: ${buildCompactAppControlsSummary()}`,
+    'Try: "resolve Rahul and search his PDFs", "switch to turbo mode", or "download videos #10-#30 into ./videos".',
   ].join('\n');
 }
 
@@ -465,7 +478,16 @@ export function detectLocalGreetingOrHelp(
     return 'Glad you like it! Let me know what you want to run next.';
   }
 
-  // 6. Greetings, goodbye & bare help
+  // 6. Alive / presence pings (0 tok · local, guarded against trailing action commands)
+  if (
+    LOCAL_ALIVE_PING_RE.test(text) &&
+    !REAL_ACTION_TARGET_GUARD_RE.test(text) &&
+    !REAL_MUTATION_GUARD_RE.test(text)
+  ) {
+    return "Yes, I'm online and ready! What would you like to do?";
+  }
+
+  // 7. Greetings, goodbye & bare help
   if (!LOCAL_GREETING_RE.test(text)) return null;
   if (/^(?:bye+|exit|quit)[!.?\s]*$/i.test(text)) {
     return 'All set—see you next time!';
@@ -575,9 +597,10 @@ export async function runStage1DomainRouter(options: {
         messages,
         config,
         taskType: 'routing',
+        stage: 'stage1',
         jsonMode: true,
         temperature: 0,
-        maxTokens: 256,
+        maxTokens: 384,
         onFailover: options.onFailover,
       }));
 
@@ -621,11 +644,35 @@ export async function runStage1DomainRouter(options: {
   throw new Error(lastErr || 'Stage 1 router failed.');
 }
 
+function formatCompactParamType(prop: {
+  type: string;
+  enum?: readonly string[];
+  items?: { type: string };
+}): string {
+  if (prop.enum && prop.enum.length > 0) {
+    return prop.enum.length <= 6 ? prop.enum.join('|') : `${prop.type}`;
+  }
+  if (prop.type === 'array') {
+    const it = prop.items?.type === 'number' ? 'num' : prop.items?.type === 'string' ? 'str' : 'any';
+    return `${it}[]`;
+  }
+  if (prop.type === 'number') return 'num';
+  if (prop.type === 'boolean') return 'bool';
+  if (prop.type === 'string') return 'str';
+  return prop.type;
+}
+
 function formatActionSchemaLine(action: AgentActionDef): string {
-  const badge = action.riskTier === 'destructive' ? ' [destructive]' : '';
+  const badge = action.riskTier === 'destructive' ? '[!]' : '';
+  const req = new Set(action.paramsSchema.required ?? []);
+  const props = Object.entries(action.paramsSchema.properties ?? {}).map(([k, p]) => {
+    const mark = req.has(k) ? '*' : '?';
+    return `${k}${mark}:${formatCompactParamType(p)}`;
+  });
+  const paramStr = props.length > 0 ? `{${props.join(',')}}` : '{}';
   const outKeys = action.outputsSchema ? Object.keys(action.outputsSchema) : [];
-  const outPart = outKeys.length > 0 ? ` | outputs=${outKeys.join(',')}` : '';
-  return `- ${action.name}${badge}: ${action.summary} | schema=${JSON.stringify(action.paramsSchema)}${outPart}`;
+  const outPart = outKeys.length > 0 ? ` =>${outKeys.join(',')}` : '';
+  return `- ${action.name}${badge}(${paramStr})${outPart}: ${action.summary}`;
 }
 
 const PASSIVE_DEFLECTION_PATTERNS: readonly RegExp[] = [
@@ -670,9 +717,52 @@ export function isImperativeActionRequest(text: string): boolean {
  * Builds a concrete, tool-backed ask_user picker fallback if Stage 2 repeatedly deflects
  * an imperative request into passive chatbot prose.
  */
+export const ACCOUNT_DECLUTTER_FOLLOW_UP_OPTIONS: readonly string[] = [
+  'Mute selected noisy channels',
+  'Archive selected noisy channels',
+  'Move them to a folder',
+  'Leave selected channels (preview first)',
+];
+
+const IN_CHAT_MESSAGE_CLEAN_RE =
+  /\b(?:service\s+(?:messages?|notices?)|join\s*\/\s*leave|pin\s+notices?|my\s+(?:own\s+)?messages?|dead[\s-]?account\s+dms?|deleted[\s-]?accounts?|older\s+than\s+\d+\s*[dwm]|regex|bulk\s+delete\s+my\s+messages)\b/i;
+
+const ACCOUNT_DECLUTTER_SUBJECT_RE =
+  /\b(?:messy|noisy|spammy|spam|cluttered|clutter|high[\s-]?unread|high[\s-]?volume|keep(?:s)?\s+posting|posting\s+posts|too\s+many\s+posts|inactive\s+channels?|declutter|organize\s+(?:my|the)\s+(?:account|channels?|dialogs?|chats?)|(?:clean|clearn|cleen|tidy)\s+up\s+(?:my|the)\s+(?:account|telegram|dialogs?|channels?))\b/i;
+
+/**
+ * Detects account-level channel/dialog hygiene & declutter requests (tolerating typos like "clearn up"),
+ * while explicitly excluding in-chat message deletion requests meant for `clean.*`.
+ */
+export function isAccountDeclutterIntent(text: string): boolean {
+  const clean = String(text || '').trim();
+  if (!clean) return false;
+  if (IN_CHAT_MESSAGE_CLEAN_RE.test(clean)) return false;
+  if (ACCOUNT_DECLUTTER_SUBJECT_RE.test(clean)) return true;
+  if (
+    /\b(?:find|audit|list|show|identify|spot|check)\b/i.test(clean) &&
+    /\b(?:channels?|groups?|dialogs?|chats?)\b/i.test(clean) &&
+    /\b(?:clean|clearn|cleen|tidy|declutter|noise|noisy|spam|messy|posting|inactive|unread)\b/i.test(clean)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function buildDomainActionPicker(domains: readonly ActionDomain[]): Stage2AskUserDecision | null {
   if (!domains || domains.length === 0) return null;
   const primary = domains[0];
+  if (primary === 'chat') {
+    return {
+      type: 'ask_user',
+      question: 'How would you like to inspect or organize your account chats?',
+      options: [
+        'Audit noisy/high-unread joined channels (chat.audit_dialogs)',
+        ...ACCOUNT_DECLUTTER_FOLLOW_UP_OPTIONS,
+      ],
+      allow_custom: true,
+    };
+  }
   if (primary === 'channel') {
     return {
       type: 'ask_user',
@@ -731,7 +821,7 @@ export function buildDomainActionPicker(domains: readonly ActionDomain[]): Stage
 }
 
 const CLI_QUICK_REFERENCE = [
-  'auth login|logout|vault --status|status (NEVER "account login")',
+  'auth login|logout|vault --status|auth status (NEVER "account login")',
   'backup run -s <src> -d <dst> [--relay-only] [--rebrand] [--range <r>] (use --relay-only for protected/noforwards channels, NEVER "--protected")',
   'backup audit | backup sync | channel list|import|create|repair|permissions',
   'download -s <src> --dir <dir> [--from <id>] [--to <id>] [--accounts all]',
@@ -752,14 +842,24 @@ export function buildStage2SystemPrompt(
 ): string {
   const scoped = getScopedActionsForDomains(domains);
 
-  const readLines = scoped.readTools.map(formatActionSchemaLine);
-  const planLines = scoped.planActions.map(formatActionSchemaLine);
+  const sortedReadTools = [...scoped.readTools].sort((a, b) => a.name.localeCompare(b.name));
+  const sortedPlanActions = [...scoped.planActions].sort((a, b) => a.name.localeCompare(b.name));
+  const readLines = sortedReadTools.map(formatActionSchemaLine);
+  const planLines = sortedPlanActions.map(formatActionSchemaLine);
   const rtLine = formatRuntimeLine(options.runtime);
 
+  // Prefix-cache friendly ordering: static instructions & sorted schemas FIRST, volatile context LAST.
   const lines = [
     buildAssistantIdentityPrefix(options.runtime?.version),
-    'MirrorGram AI Operator — you execute MirrorGram directly, NEVER act as a passive help-doc chatbot. Strict JSON only, no prose/fences.',
-    'Rules: 1)Never invent IDs/counts/sizes/names. 2)Inspect state with call_tool before confirm_plan. 3)No arbitrary shell/code. 4)Secrets/login/vault/API key=>handoff. 5)For imperative tasks or follow-ups, you MUST call a tool, ask_user, confirm_plan, or handoff—NEVER reply "you can run the X command in your terminal", "channel configuration command", or "interactive CLI setup". 6)Reserve direct_reply for informational/overview/"how does X work"/unsupported questions OR summarizing completed read-only tool results. 7)Reserve ask_user for real missing params or safety choices (target, range, folder, import vs create). 8)Pipe prior-step outputs via "$step<N>.<outputKey>". 9)Read/show incoming or unread messages=>inbox.unread (type="dm" for people/DMs) or msg.read—NEVER inbox.mark_read unless asked to clear badges. 10)NEVER pass empty strings ("") or placeholders ("<channel>","TBD","null") for required args—call ask_user instead. 11)For multi-part read-only status reports/checks, ALWAYS call read tools via call_tool (NEVER put read-only tools inside confirm_plan), then synthesize all TOOL_RESULTs into one clear direct_reply. Never claim live runtime states without a tool.',
+    'MirrorGram AI Operator — NEVER act as a passive help-doc chatbot. Strict JSON only (no fences).',
+    'Rules:',
+    '- Never invent IDs/counts/sizes/names or run arbitrary shell/code; inspect via call_tool first.',
+    '- Secrets/login/vault/API key=>handoff. NEVER pass empty strings ("") or placeholders—call ask_user.',
+    '- Multi-part read checks: call read tools, then synthesize one direct_reply (never put read tools in confirm_plan).',
+    '- Imperative tasks: call tool, ask_user, confirm_plan, or handoff; pipe via "$step<N>.<out>".',
+    '- Course/series end or scan from #X: call msg.scan_range ONCE—NEVER crawl forward with repeated msg.read calls.',
+    '- DISCOVER FIRST for account cleanup: call chat.audit_dialogs before asking, then offer mute/archive/folder/leave.',
+    '- UI controls (ask/smart/turbo mode, model, /auto, theme, tokens, compact, clear, copy, status, manual, help, exit)=>app.*.',
     'Shapes:',
     '{"type":"call_tool","tool":"<read>","args":{},"thought_summary":"short"}',
     '{"type":"direct_reply","message":"..."}',
@@ -768,28 +868,23 @@ export function buildStage2SystemPrompt(
     '{"type":"handoff","command":"mirrorgram auth login|auth vault --status|auth logout|ai setup|ai model","reason":"..."}',
     '{"type":"abort","reason":"..."}',
     `[CLI QUICK REFERENCE] ${CLI_QUICK_REFERENCE}`,
+    `[APP CONTROLS] ${buildCompactAppControlsSummary()}`,
+    `READ(max ${DEFAULT_MAX_READ_TOOLS_PER_TURN}/turn; *required ?optional):`,
+    ...(readLines.length > 0 ? readLines : ['(none)']),
+    'ACTIONS(confirm_plan only; [!]=destructive):',
+    ...(planLines.length > 0 ? planLines : ['(none)']),
   ];
 
+  if (options.includeInventory) {
+    lines.push(`[INSTALLED FEATURES] ${buildCompactFeatureInventory()}`);
+    lines.push('Anti-hallucination: Never claim a feature in [INSTALLED FEATURES] is missing.');
+  }
   if (options.connectedContext && options.connectedContext.trim()) {
     lines.push(`[CONNECTED CONTEXT]\n${options.connectedContext.trim()}`);
   }
   if (options.pinnedAccount && options.pinnedAccount.trim()) {
     lines.push(
       `[PINNED ACCOUNT] Always pass account="${options.pinnedAccount.trim()}" to account-scoped tools.`
-    );
-  }
-
-  lines.push(
-    `READ TOOLS(max ${DEFAULT_MAX_READ_TOOLS_PER_TURN}/turn; may lead confirm_plan):`,
-    ...(readLines.length > 0 ? readLines : ['(none)']),
-    'ACTION TOOLS(confirm_plan only):',
-    ...(planLines.length > 0 ? planLines : ['(none)'])
-  );
-
-  if (options.includeInventory) {
-    lines.push(`[INSTALLED FEATURES] ${buildCompactFeatureInventory()}`);
-    lines.push(
-      'Anti-hallucination: Never claim a feature listed in [INSTALLED FEATURES] is missing.'
     );
   }
   if (rtLine) lines.push(rtLine);
@@ -802,9 +897,16 @@ function sanitizeHandoffCommand(rawCmd: string): string | null {
   return ALLOWED_HANDOFF_COMMANDS.has(clean) ? clean : null;
 }
 
+export function stripDryRunFlag(cmd: string): string {
+  return String(cmd || '')
+    .replace(/\s+--dry-run(?=\s|$)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export function validateStage2Decision(
   raw: unknown,
-  options: { scopedNames?: Set<string> } = {}
+  options: { scopedNames?: Set<string>; dryRun?: boolean } = {}
 ): Stage2Decision {
   if (!isPlainObject(raw)) {
     throw new Error('Assistant decision must be a JSON object.');
@@ -823,7 +925,7 @@ export function validateStage2Decision(
     if (options.scopedNames && !options.scopedNames.has(action.name)) {
       throw new Error(`Tool "${action.name}" is outside the selected domain scope.`);
     }
-    if (action.riskTier !== 'read') {
+    if (action.riskTier !== 'read' && action.domain !== 'app') {
       throw new Error(
         `Tool "${action.name}" has riskTier="${action.riskTier}" and cannot auto-run via call_tool. Propose it inside confirm_plan instead.`
       );
@@ -924,13 +1026,14 @@ export function validateStage2Decision(
             .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
             .map((w) => redactText(w.trim()))
         : [];
-      const eqCmd = action.buildCommand(validated.params);
-      if (/(?:^|\s)(?:""|'')(?=\s|$)/.test(eqCmd)) {
+      const rawEqCmd = action.buildCommand(validated.params);
+      if (/(?:^|\s)(?:""|'')(?=\s|$)/.test(rawEqCmd)) {
         throw new Stage2ValidationError(
           `Refused broken command preview with empty argument for "${action.name}".`,
           { toolName: action.name, isMissingParam: true }
         );
       }
+      const eqCmd = options.dryRun === false ? stripDryRunFlag(rawEqCmd) : rawEqCmd;
       steps.push({
         tool: action.name,
         domain: action.domain,
@@ -1034,7 +1137,7 @@ export function validatePlanStepReferences(
 
 export function parseStage2DecisionText(
   text: string,
-  options: { scopedNames?: Set<string> } = {}
+  options: { scopedNames?: Set<string>; dryRun?: boolean } = {}
 ): Stage2Decision {
   const cleaned = stripJsonFence(text);
   let parsed: unknown;

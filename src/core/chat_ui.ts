@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import readline from 'readline';
 import { redactText } from '../../server/paths.ts';
+import { APP_CONTROLS } from './app_controls.ts';
 import type { AiFailoverEvent } from './ai_client.ts';
 import { formatExecutionModeLabel, type ExecutionMode } from './execution_mode.ts';
 import {
@@ -46,20 +47,10 @@ export interface SlashCommandDef {
   description: string;
 }
 
-export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
-  { command: '/clear', description: 'Reset in-session memory (0 tok · local)' },
-  { command: '/mode', description: 'Permission mode: ask, smart, or turbo (Shift+Tab)' },
-  { command: '/copy', description: 'Copy last CLI command to clipboard' },
-  { command: '/model', description: 'Pick Gemini model or view health pool' },
-  { command: '/auto', description: 'Switch to Auto-Select & live failover' },
-  { command: '/status', description: 'Show Gemini live status, health & usage' },
-  { command: '/theme', description: 'Theme: auto, dark, light, high-contrast' },
-  { command: '/compact', description: 'Toggle compact layout density' },
-  { command: '/clear-history', description: 'Wipe saved cross-session prompt history' },
-  { command: '/manual', description: 'Open the manual command menu' },
-  { command: '/help', description: 'Show shortcuts & example prompts (0 tok)' },
-  { command: '/exit', description: 'Leave AI Assistant cleanly' },
-] as const;
+export const SLASH_COMMANDS: readonly SlashCommandDef[] = APP_CONTROLS.map((ctrl) => ({
+  command: ctrl.slashCommand,
+  description: ctrl.slashDescription,
+}));
 
 export type ChatThemeMode = 'auto' | 'dark' | 'light' | 'high-contrast';
 
@@ -520,7 +511,25 @@ export function formatCompactToolCall(toolName: string, args: Record<string, unk
     } else if (typeof v === 'number' || typeof v === 'boolean') {
       parts.push(`${k}: ${String(v)}`);
     } else if (Array.isArray(v)) {
-      parts.push(`${k}: [${v.length}]`);
+      const isIdKey = /^ids?$/i.test(k);
+      const numItems = v.filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+      if (v.length === 0) {
+        parts.push(`${k}: []`);
+      } else if (v.length === 1 && numItems.length === 1) {
+        parts.push(`${k}: [${isIdKey ? `#${numItems[0]}` : String(numItems[0])}]`);
+      } else if (numItems.length === v.length) {
+        const min = Math.min(...numItems);
+        const max = Math.max(...numItems);
+        if (min === max) {
+          parts.push(`${k}: ${v.length} (${isIdKey ? `#${min}` : String(min)})`);
+        } else {
+          parts.push(
+            `${k}: ${v.length} (${isIdKey ? `#${min}..#${max}` : `${min}..${max}`})`
+          );
+        }
+      } else {
+        parts.push(`${k}: [${v.length} items]`);
+      }
     } else {
       parts.push(`${k}: {...}`);
     }
@@ -712,28 +721,79 @@ function styleExecutionModeBadge(mode: ExecutionMode | undefined, theme: ChatRen
   return { plain, styled: plain };
 }
 
+export function formatCompactTokenCount(tokens: number): string {
+  const n = Math.max(0, Math.round(Number.isFinite(tokens) ? tokens : 0));
+  if (n >= 10_000) {
+    return `~${(n / 1000).toFixed(1)}k tok`;
+  }
+  return `~${n} tok`;
+}
+
+function statusDisplayWidth(text: string): number {
+  const plain = stripAnsiText(text);
+  // Count wide emoji glyphs (e.g. ⚡) as 2 columns conservatively so Windows Terminal never clips the right edge.
+  const wideMatches = plain.match(/[\u26A1\u2600-\u26FF\u2700-\u27BF]/g);
+  return plain.length + (wideMatches ? wideMatches.length : 0);
+}
+
 export function renderStatusStripLine(
   meta: ChatStatusMeta,
   cols: number,
   theme: ChatRenderTheme,
   hint?: string
 ): string {
-  const width = Math.max(20, clampCols(cols) - 1);
-  const tokStr = `~${meta.sessionTokens} tok`;
+  const safeCols = clampCols(cols);
+  const width = Math.max(20, safeCols - 1);
+  const tokStr = formatCompactTokenCount(meta.sessionTokens);
   const localStr = meta.localSavedCount > 0 ? ` (${meta.localSavedCount} local)` : '';
+  const localShort = meta.localSavedCount > 0 ? ` (${meta.localSavedCount}L)` : '';
   const sep = ` ${theme.gSep} `;
   const modelModeLabel = meta.modelMode === 'auto' ? 'Auto' : 'Manual';
   const execBadge = styleExecutionModeBadge(meta.executionMode, theme);
   const execPlainPrefix = execBadge.plain ? `${execBadge.plain}${sep}` : '';
   const execStyledPrefix = execBadge.styled ? `${execBadge.styled}${sep}` : '';
+  const shortModel =
+    meta.modelId.length > 18 ? `${meta.modelId.slice(0, 17)}${theme.gEllipsis}` : meta.modelId;
 
-  // Keep token counter completely unclipped whenever it fits in the row budget.
   const fullLeft = hint ? trunc(hint, Math.max(10, Math.floor(width * 0.55)), theme) : '? for shortcuts';
   const candidateRights: Array<{ plain: string; styled: string }> = [
-    {
-      plain: `${execPlainPrefix}${modelModeLabel}${sep}${meta.modelId}${sep}${tokStr}${localStr}`,
-      styled: `${execStyledPrefix}${modelModeLabel}${sep}${meta.modelId}${sep}${tokStr}${localStr}`,
-    },
+    ...(safeCols >= 64
+      ? [
+          {
+            plain: `${execPlainPrefix}${modelModeLabel}${sep}${meta.modelId}${sep}${tokStr}${localStr}`,
+            styled: `${execStyledPrefix}${modelModeLabel}${sep}${meta.modelId}${sep}${tokStr}${localStr}`,
+          },
+          {
+            plain: `${execPlainPrefix}${meta.modelId}${sep}${tokStr}${localStr}`,
+            styled: `${execStyledPrefix}${meta.modelId}${sep}${tokStr}${localStr}`,
+          },
+          {
+            plain: `${execPlainPrefix}${shortModel}${sep}${tokStr}${localStr}`,
+            styled: `${execStyledPrefix}${shortModel}${sep}${tokStr}${localStr}`,
+          },
+          {
+            plain: `${execPlainPrefix}${tokStr}${localStr}`,
+            styled: `${execStyledPrefix}${tokStr}${localStr}`,
+          },
+          {
+            plain: `${tokStr}${localStr}`,
+            styled: `${tokStr}${localStr}`,
+          },
+        ]
+      : [
+          {
+            plain: `${execPlainPrefix}${shortModel}${sep}${tokStr}${localShort}`,
+            styled: `${execStyledPrefix}${shortModel}${sep}${tokStr}${localShort}`,
+          },
+          {
+            plain: `${execPlainPrefix}${tokStr}${localShort}`,
+            styled: `${execStyledPrefix}${tokStr}${localShort}`,
+          },
+          {
+            plain: `${tokStr}${localShort}`,
+            styled: `${tokStr}${localShort}`,
+          },
+        ]),
     {
       plain: `${execPlainPrefix}${meta.modelId}${sep}${tokStr}`,
       styled: `${execStyledPrefix}${meta.modelId}${sep}${tokStr}`,
@@ -741,10 +801,6 @@ export function renderStatusStripLine(
     {
       plain: `${execPlainPrefix}${tokStr}`,
       styled: `${execStyledPrefix}${tokStr}`,
-    },
-    {
-      plain: `${meta.modelId}${sep}${tokStr}`,
-      styled: `${meta.modelId}${sep}${tokStr}`,
     },
     {
       plain: tokStr,
@@ -755,9 +811,9 @@ export function renderStatusStripLine(
   let leftPlain = fullLeft;
 
   const pickBestFit = (left: string): { plain: string; styled: string } | null => {
-    const leftLen = visibleLength(left);
+    const leftLen = statusDisplayWidth(left);
     for (const r of candidateRights) {
-      if (leftLen + 1 + visibleLength(r.plain) <= width) {
+      if (leftLen + 1 + statusDisplayWidth(r.plain) <= width) {
         return r;
       }
     }
@@ -766,20 +822,20 @@ export function renderStatusStripLine(
 
   let matched = pickBestFit(leftPlain);
   if (matched === null) {
-    // Prefer shortening the left hint over clipping the token counter.
-    const maxLeftForTok = width - 1 - visibleLength(tokStr);
+    // Prefer shortening or dropping the left hint over clipping the token counter or closing paren.
+    const maxLeftForTok = width - 1 - statusDisplayWidth(tokStr);
     if (maxLeftForTok >= 4) {
       leftPlain = trunc(fullLeft, maxLeftForTok, theme);
       matched = pickBestFit(leftPlain);
-    } else if (visibleLength(tokStr) <= width) {
+    } else if (statusDisplayWidth(tokStr) <= width) {
       return `${theme.cDim}${tokStr}${theme.cReset}`;
     } else {
-      return `${theme.cDim}${trunc(fullLeft, width, theme)}${theme.cReset}`;
+      return `${theme.cDim}${trunc(tokStr, width, theme)}${theme.cReset}`;
     }
   }
 
   const chosen = matched ?? { plain: tokStr, styled: tokStr };
-  const gap = Math.max(1, width - visibleLength(leftPlain) - visibleLength(chosen.plain));
+  const gap = Math.max(1, width - statusDisplayWidth(leftPlain) - statusDisplayWidth(chosen.plain));
   return `${theme.cDim}${leftPlain}${' '.repeat(gap)}${chosen.styled}${theme.cReset}`;
 }
 
@@ -971,7 +1027,7 @@ export function buildShortcutsCardLines(columns: number, theme: ChatRenderTheme)
     'Keyboard Shortcuts & Commands',
     '  Enter           Submit prompt or execute highlighted /command',
     '  Shift+Enter     Insert newline (desktop) · Ctrl+J or \\ + Enter everywhere',
-    '  /               Commands: /mode /clear /copy /model /auto /status /theme /compact /clear-history /manual /help /exit',
+    `  /               Commands: ${SLASH_COMMANDS.map((c) => c.command).join(' ')}`,
     '  Shift+Tab       Cycle permission mode: ask → smart → turbo',
     '  @               Autocomplete saved channels (0 tok, local DB)',
     '  Tab             Complete /command, @channel, folder path, or ghost suggestion',
@@ -1640,6 +1696,14 @@ export class ChatUI implements AgentChatUiAdapter {
     return copyToClipboard(text, this.caps, this.stdout);
   }
 
+  clearScreen(): void {
+    this.clearActiveBlock();
+    if (this.isInteractiveTty) {
+      this.write(`${ESC}[2J${ESC}[H`);
+    }
+    this.printHeader();
+  }
+
   private write(chunk: string): void {
     this.stdout.write(chunk);
   }
@@ -2203,9 +2267,7 @@ export class ChatUI implements AgentChatUiAdapter {
           return;
         }
         if (action.kind === 'clear_screen') {
-          this.clearActiveBlock();
-          this.write(`${ESC}[2J${ESC}[H`);
-          this.printHeader();
+          this.clearScreen();
           draw();
           return;
         }

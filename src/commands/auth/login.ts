@@ -378,13 +378,10 @@ export function registerAuthLoginCommand(authCmd: Command): void {
             onClearQr,
             onPasswordRequired: async (hint) => {
               onClearQr();
-              p.log.info(
-                hint
-                  ? `Two-step verification (2FA) password is required (hint: ${c.dim(hint)}).`
-                  : 'Two-step verification (2FA) password is required.'
-              );
               const pwdInput = await p.password({
-                message: 'Enter your Telegram 2FA cloud password:',
+                message: hint
+                  ? `Enter your Telegram 2FA cloud password (hint: ${hint}):`
+                  : 'Enter your Telegram 2FA cloud password:',
                 validate: (v) => (String(v || '').length > 0 ? undefined : 'Password cannot be empty.'),
               });
               if (p.isCancel(pwdInput)) {
@@ -567,7 +564,6 @@ export function registerAuthLoginCommand(authCmd: Command): void {
         );
 
         if (result.needsPassword) {
-          p.log.info('Two-step verification (2FA) password is required.');
           const pwdInput = await p.password({
             message: 'Enter your Telegram 2FA cloud password:',
             validate: (v) => (String(v || '').length > 0 ? undefined : 'Password cannot be empty.'),

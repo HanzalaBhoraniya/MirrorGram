@@ -7,6 +7,7 @@ import {
   type ActionDomain,
 } from './action_registry.ts';
 import {
+  ACCOUNT_DECLUTTER_FOLLOW_UP_OPTIONS,
   DEFAULT_MAX_AGENT_TURNS_V2,
   DEFAULT_MAX_READ_TOOLS_PER_TURN,
   Stage2ValidationError,
@@ -16,12 +17,14 @@ import {
   detectDeterministicHandoff,
   detectLocalGreetingOrHelp,
   detectLocalReadOnlyOneLiner,
+  isAccountDeclutterIntent,
   isExploratoryOrMetaQuestion,
   isImperativeActionRequest,
   isPassiveDeflectionReply,
   parseStage2DecisionText,
   resolveHandoffTarget,
   runStage1DomainRouter,
+  stripDryRunFlag,
   type AssistantRuntimeMeta,
   type Stage1RouteResult,
   type Stage2AskUserDecision,
@@ -40,6 +43,14 @@ import {
 } from './ai_client.ts';
 import type { AgentChatUiAdapter } from './chat_ui.ts';
 import { db } from './db.ts';
+import {
+  formatAppControlSlashCommand,
+  matchDirectAppControlIntent,
+  requiresAppControlConfirmation,
+  type AppControlDispatcher,
+  type AppControlExecutionResult,
+  type AppControlId,
+} from './app_controls.ts';
 import { shouldConfirmPlan, type ExecutionMode } from './execution_mode.ts';
 import {
   MissingPrerequisiteError,
@@ -50,7 +61,9 @@ import {
   matchLocalActionIntent,
 } from './prerequisites.ts';
 
-export const MAX_LLM_CALLS_PER_TURN = 12;
+export const MAX_LLM_CALLS_PER_TURN = 6;
+export const SOFT_TOKENS_WARNING_PER_TURN = 10_000;
+export const MAX_TOKENS_PER_TURN = 15_000;
 
 export const ALLOWED_READ_ONLY_TOOLS = [
   'list_channels',
@@ -344,10 +357,30 @@ const UNUSED_METADATA_KEYS = new Set([
   'replyMarkup',
   'entities',
   'media_raw',
+  'mediaRaw',
   'peer',
   'inputEntity',
   'fileReference',
   'file_reference',
+  'thumb',
+  'thumbs',
+  'thumbnail',
+  'strippedThumb',
+  'dcId',
+  'dc_id',
+  'documentId',
+  'document_id',
+  'account',
+  'channel_account',
+  'accountName',
+  'mimeType',
+  'mime_type',
+  'replyTo',
+  'editDate',
+  'edit_date',
+  'reactions',
+  'groupedId',
+  'grouped_id',
 ]);
 
 const CAPTION_KEYS = new Set(['caption', 'text', 'message', 'description', 'preview', 'snippet']);
@@ -393,6 +426,39 @@ export function compactToolResultForLlm(value: unknown, depth = 0): unknown {
   return String(value);
 }
 
+export function estimateTokensFromText(text: string): number {
+  const clean = String(text || '');
+  if (!clean) return 0;
+  return Math.ceil(clean.length / 4);
+}
+
+export function measurePromptBreakdown(messages: readonly AiChatMessage[]): {
+  systemTokens: number;
+  userTokens: number;
+  toolResultTokens: number;
+  totalTokens: number;
+} {
+  let systemTokens = 0;
+  let userTokens = 0;
+  let toolResultTokens = 0;
+  for (const msg of messages) {
+    const est = estimateTokensFromText(msg.content);
+    if (msg.role === 'system') {
+      systemTokens += est;
+    } else if (msg.role === 'user' && msg.content.startsWith('TOOL_RESULT (')) {
+      toolResultTokens += est;
+    } else {
+      userTokens += est;
+    }
+  }
+  return {
+    systemTokens,
+    userTokens,
+    toolResultTokens,
+    totalTokens: systemTokens + userTokens + toolResultTokens,
+  };
+}
+
 function summarizeOldToolResult(content: string): string {
   const m = content.match(/^TOOL_RESULT \(([^)]+)\):\s*(.*)$/s);
   if (!m) return content.slice(0, 160);
@@ -401,39 +467,111 @@ function summarizeOldToolResult(content: string): string {
   const ids = Array.from(body.matchAll(/"(?:id|channel_id|msg_id|msgId|account_id)"\s*:\s*"?(-?\d+)"?/g))
     .slice(0, 6)
     .map((x) => x[1]);
-  const totalMatch = body.match(/"total"\s*:\s*(\d+)/);
+  const totalMatch = body.match(/"(?:total|totalFetched|count)"\s*:\s*(\d+)/);
+  const typeMatch = body.match(/"type"\s*:\s*"([^"]{1,24})"/);
+  const titleMatch = body.match(/"(?:filename|title|preview|caption|text)"\s*:\s*"([^"]{1,48})"/);
   const countPart = totalMatch ? ` total=${totalMatch[1]}` : '';
+  const countsMatch = body.match(/"countsByType"\s*:\s*(\{[^}]*\})/);
+  const countsPart = countsMatch ? ` counts=${countsMatch[1]}` : '';
+  const boundaryMatch = body.match(/"boundaryCandidates"\s*:\s*(\[[^\]]{0,200}\])/);
+  const boundaryPart = boundaryMatch ? ` boundaries=${boundaryMatch[1]}` : '';
+  if (ids.length === 1 && !totalMatch && (typeMatch || titleMatch)) {
+    const label = [typeMatch?.[1], titleMatch ? `"${titleMatch[1]}"` : ''].filter(Boolean).join(' ');
+    return `TOOL_RESULT (${toolName}): ${toolName}(#${ids[0]}) -> ${label}`;
+  }
   const idPart = ids.length > 0 ? ` ids=[${ids.join(',')}]` : '';
-  return `TOOL_RESULT (${toolName}): [summary${countPart}${idPart}]`;
+  return `TOOL_RESULT (${toolName}): [summary${countPart}${idPart}${countsPart}${boundaryPart}]`;
 }
 
 /**
- * Keeps system prompt + original user request + last `maxTurns` turn pairs.
- * Older bulky TOOL_RESULT JSON payloads are collapsed to compact 1-line summaries
- * retaining resolved IDs/counts to stay well inside free-tier token budgets.
+ * Keeps system prompt + original user request + full compact output for the latest 2
+ * TOOL_RESULT messages. Earlier TOOL_RESULT JSON payloads are collapsed to 1-line
+ * summaries retaining resolved IDs/counts/boundary candidates to keep token usage lean.
  */
 export function pruneAgentHistory(
   messages: AiChatMessage[],
-  maxTurns = 4
+  maxTurns = 4,
+  keepFullToolResults = 2
 ): AiChatMessage[] {
-  const keepRecentCount = Math.max(2, maxTurns * 2);
-  if (messages.length <= 2 + keepRecentCount) {
-    return messages;
+  const toolResultIndices: number[] = [];
+  for (let i = 2; i < messages.length; i++) {
+    if (messages[i].role === 'user' && messages[i].content.startsWith('TOOL_RESULT (')) {
+      toolResultIndices.push(i);
+    }
   }
-  const head = messages.slice(0, 2);
-  const middle = messages.slice(2, messages.length - keepRecentCount).map((msg) => {
+  const keepFullSet = new Set(
+    keepFullToolResults > 0 ? toolResultIndices.slice(-keepFullToolResults) : []
+  );
+
+  const condensed = messages.map((msg, idx) => {
+    if (idx >= 2 && msg.role === 'user' && msg.content.startsWith('TOOL_RESULT (')) {
+      if (!keepFullSet.has(idx)) {
+        return { role: 'user' as const, content: summarizeOldToolResult(msg.content) };
+      }
+    }
+    return msg;
+  });
+
+  const keepRecentCount = Math.max(2, maxTurns * 2);
+  if (condensed.length <= 2 + keepRecentCount) {
+    return condensed;
+  }
+  const head = condensed.slice(0, 2);
+  const middle = condensed.slice(2, condensed.length - keepRecentCount).map((msg) => {
     if (msg.role === 'user' && msg.content.startsWith('TOOL_RESULT (')) {
-      return { role: 'user' as const, content: summarizeOldToolResult(msg.content) };
+      return msg;
     }
     if (msg.content.length > 260) {
       return { role: msg.role, content: `${msg.content.slice(0, 250)}...` };
     }
     return msg;
   });
-  const tail = messages.slice(messages.length - keepRecentCount);
-  // Keep only the compact recent window plus summarized older actions
+  const tail = condensed.slice(condensed.length - keepRecentCount);
   const compactMiddle = middle.slice(-4);
   return [...head, ...compactMiddle, ...tail];
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    const mapped = value.map(canonicalizeValue);
+    if (mapped.every((x) => typeof x === 'number' && Number.isFinite(x))) {
+      return [...(mapped as number[])].sort((a, b) => a - b);
+    }
+    if (mapped.every((x) => typeof x === 'string')) {
+      return [...(mapped as string[])].sort();
+    }
+    return mapped;
+  }
+  if (value && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v === undefined) continue;
+      sorted[key] = canonicalizeValue(v);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function buildCanonicalToolCallKey(
+  toolName: string,
+  args: Record<string, unknown>
+): string {
+  return `${toolName}:${JSON.stringify(canonicalizeValue(args || {}))}`;
+}
+
+function buildPartialFindingsSummary(history: TwoStageLoopResult['history']): string {
+  const lines: string[] = [];
+  for (const entry of history) {
+    if (entry.decision.type !== 'call_tool' || entry.toolResult === undefined) continue;
+    const raw = serializeToolResultForLlm(entry.toolResult);
+    const compact = raw.length > 240 ? `${raw.slice(0, 237)}...` : raw;
+    lines.push(`- ${entry.decision.tool}: ${compact}`);
+  }
+  if (lines.length === 0) return 'No tool results were gathered before stopping.';
+  const recent = lines.slice(-6);
+  return `Partial findings gathered so far (${lines.length} tool call(s)):\n${recent.join('\n')}`;
 }
 
 function serializeToolResultForLlm(result: unknown): string {
@@ -850,9 +988,12 @@ export async function runAgentErrorRecovery(options: {
 
 export interface AgentLoopUsageTotals {
   promptTokens: number;
+  cachedTokens?: number;
   outputTokens: number;
   thoughtTokens: number;
   totalTokens: number;
+  retriedTokens?: number;
+  calls?: number;
 }
 
 export interface TwoStageLoopResult {
@@ -877,10 +1018,13 @@ export interface TwoStageLoopResult {
   localToolName?: string;
   localToolResult?: unknown;
   localFastPath?: boolean;
+  appControl?: AppControlExecutionResult;
   missingPrerequisite?: MissingPrerequisiteError;
   reason?: string;
+  partialSummary?: string;
   turnsUsed: number;
   toolCallsMade: number;
+  llmCallsMade?: number;
   usage?: AgentLoopUsageTotals;
   activeModel?: string;
   failoverFrom?: string;
@@ -928,6 +1072,15 @@ function summarizeLocalToolForMemory(toolName: string, value: unknown): string {
         ? raw.length
         : 0;
     return `Listed ${count} connected Telegram account(s).`;
+  }
+  if (toolName === 'chat.audit_dialogs' && value && typeof value === 'object') {
+    const r = value as {
+      totalScanned?: number;
+      unmutedNoisyCount?: number;
+      summaryLines?: string[];
+    };
+    const head = Array.isArray(r.summaryLines) ? r.summaryLines.slice(0, 5).join('\n') : '';
+    return `Audited ${r.totalScanned ?? 0} joined dialogs (${r.unmutedNoisyCount ?? 0} unmuted noisy).${head ? `\n${head}` : ''}`;
   }
   return `Ran ${toolName} locally.`;
 }
@@ -986,9 +1139,12 @@ export async function runTwoStageAgentLoop(options: {
     userRequest?: string;
   }) => MissingPrerequisiteError | null;
   ui?: AgentChatUiAdapter;
+  onAppControl?: AppControlDispatcher;
   nonInteractive?: boolean;
   connectedContext?: string;
   pinnedAccount?: string;
+  initialToolCalls?: number;
+  initialLlmCalls?: number;
 }): Promise<TwoStageLoopResult> {
   const prereqCheck = options.checkPrerequisites ?? checkPrerequisitesForDomainOrAction;
   const rawRequest = String(options.userRequest || '').trim();
@@ -1049,9 +1205,12 @@ export async function runTwoStageAgentLoop(options: {
 
   const usage: AgentLoopUsageTotals = {
     promptTokens: 0,
+    cachedTokens: 0,
     outputTokens: 0,
     thoughtTokens: 0,
     totalTokens: 0,
+    retriedTokens: 0,
+    calls: 0,
   };
   const runtimeMeta: AssistantRuntimeMeta = {
     activeModel: options.config.chat.model,
@@ -1060,6 +1219,7 @@ export async function runTwoStageAgentLoop(options: {
   let activeModel: string | undefined = runtimeMeta.activeModel;
   let failoverFrom: string | undefined;
   let stage2SystemRef: AiChatMessage | null = null;
+  let softTokenWarningEmitted = false;
 
   const trackResponse = (resp: AiChatResponse) => {
     if (resp.model && resp.model !== activeModel) {
@@ -1076,13 +1236,118 @@ export async function runTwoStageAgentLoop(options: {
     if (resp.failoverFrom && resp.failoverFrom.length > 0 && !failoverFrom) {
       failoverFrom = resp.failoverFrom[0];
     }
+    usage.calls = (usage.calls ?? 0) + (resp.usage?.calls ?? 1);
     if (resp.usage) {
       usage.promptTokens += resp.usage.inputTokens ?? 0;
+      usage.cachedTokens = (usage.cachedTokens ?? 0) + (resp.usage.cachedTokens ?? 0);
       usage.outputTokens += resp.usage.outputTokens ?? 0;
       usage.thoughtTokens += resp.usage.thoughtTokens ?? 0;
       usage.totalTokens += resp.usage.totalTokens ?? 0;
+      usage.retriedTokens = (usage.retriedTokens ?? 0) + (resp.usage.retriedTokens ?? 0);
     }
   };
+
+  const runInner = async (): Promise<TwoStageLoopResult> => {
+
+  // Zero-token fast path 0.5: Direct user-input App Controls (raw user text ONLY — never Telegram/tool data)
+  const directControl = usedFollowUp ? null : matchDirectAppControlIntent(rawRequest);
+  if (directControl && options.onAppControl) {
+    const currentMode: ExecutionMode = options.executionMode ?? 'ask';
+    const eqCmd = formatAppControlSlashCommand(directControl.id, directControl.params);
+    const mustConfirm =
+      directControl.requiresConfirmation ||
+      requiresAppControlConfirmation(directControl.id, directControl.params, currentMode, 'direct_user');
+
+    if (mustConfirm) {
+      const confirmDecision: Stage2ConfirmPlanDecision = {
+        type: 'confirm_plan',
+        summary: directControl.summary,
+        steps: [
+          {
+            tool: `app.${directControl.id}`,
+            domain: 'app',
+            riskTier: 'confirm',
+            status: 'core',
+            params: directControl.params,
+            equivalent_command: eqCmd,
+            warnings:
+              directControl.id === 'clear-history'
+                ? ['This permanently wipes saved prompt history.']
+                : [],
+          },
+        ],
+        notes: [],
+      };
+      if (options.nonInteractive || options.dryRun) {
+        return {
+          status: options.dryRun ? 'dry_run_plan' : 'needs_confirmation',
+          domains: ['app'],
+          plan: confirmDecision,
+          localFastPath: true,
+          reason: directControl.summary,
+          turnsUsed: 0,
+          toolCallsMade: 0,
+          usage,
+          activeModel,
+          history: [{ step: 1, decision: confirmDecision, confirmed: false }],
+        };
+      }
+      const confirmChoice = await options.confirmPlan(confirmDecision);
+      if (confirmChoice !== true && confirmChoice !== 'run') {
+        recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+        return {
+          status: 'cancelled',
+          domains: ['app'],
+          localFastPath: true,
+          reason: `Cancelled ${eqCmd}.`,
+          turnsUsed: 0,
+          toolCallsMade: 0,
+          usage,
+          activeModel,
+          history: [{ step: 1, decision: confirmDecision, confirmed: false }],
+        };
+      }
+      const execRes = await options.onAppControl(directControl.id, directControl.params, {
+        source: 'llm_confirmed',
+        interactive: !options.nonInteractive,
+      });
+      recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+      options.sessionMemory?.recordTurn(options.userRequest, execRes.message);
+      return {
+        status: execRes.ok ? 'direct_reply' : 'error',
+        domains: ['app'],
+        directReply: execRes.message,
+        appControl: execRes,
+        localFastPath: true,
+        turnsUsed: 0,
+        toolCallsMade: 0,
+        usage,
+        activeModel,
+        history: [{ step: 1, decision: confirmDecision, confirmed: true }],
+      };
+    }
+
+    const execRes = await options.onAppControl(directControl.id, directControl.params, {
+      source: 'direct_user',
+      interactive: !options.nonInteractive,
+    });
+    recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+    if (directControl.id !== 'clear') {
+      options.sessionMemory?.recordTurn(options.userRequest, execRes.message);
+    }
+    return {
+      status: execRes.ok ? 'direct_reply' : 'error',
+      domains: ['app'],
+      directReply: execRes.message,
+      appControl: execRes,
+      localFastPath: true,
+      turnsUsed: 0,
+      toolCallsMade: 0,
+      usage,
+      activeModel,
+      history: [],
+    };
+  }
 
   // Zero-token fast path 1: Greetings, small talk, creator/model identity, help & capabilities
   const localGreeting = usedFollowUp
@@ -1102,6 +1367,137 @@ export async function runTwoStageAgentLoop(options: {
       activeModel,
       history: [],
     };
+  }
+
+  // Zero-token / discover-first fast path 1.5: Account hygiene & noisy channel audit
+  if (!usedFollowUp && isAccountDeclutterIntent(effectiveRequest)) {
+    const auditDomains: ActionDomain[] = ['chat', 'inbox'];
+    if (!options.dryRun || options.checkPrerequisites) {
+      const missingErr = prereqCheck({
+        domains: auditDomains,
+        tool: 'chat.audit_dialogs',
+        userRequest: effectiveRequest,
+      });
+      if (missingErr) {
+        recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+        return buildMissingPrereqResult(missingErr, auditDomains, 0, 0, [], true);
+      }
+    }
+    const wantsInactive = /\binactive|dormant|quiet|dead\b/i.test(effectiveRequest);
+    const wantsAll = /\b(groups?|bots?|dms?)\b/i.test(effectiveRequest);
+    const auditArgs: Record<string, unknown> = {
+      filter: wantsAll ? 'all' : 'channels',
+      sortBy: wantsInactive ? 'inactive' : 'noise',
+      includeArchived: false,
+      unmutedOnly: false,
+      sampleActivity: true,
+      limit: 25,
+    };
+    if (options.pinnedAccount && options.pinnedAccount.trim()) {
+      auditArgs.account = options.pinnedAccount.trim();
+    }
+    options.sessionMemory?.setLastIntent({
+      request: effectiveRequest,
+      domains: auditDomains,
+      actionLabel: 'audit joined dialogs',
+    });
+    options.onThought?.('Auditing live joined dialogs to find noisy channels first', 'chat.audit_dialogs');
+    options.ui?.onToolStart?.('chat.audit_dialogs', auditArgs);
+    try {
+      const auditOut = await options.runReadTool('chat.audit_dialogs', auditArgs);
+      options.ui?.onToolEnd?.('chat.audit_dialogs', auditOut);
+      options.sessionMemory?.updateFactsFromToolResult('chat.audit_dialogs', auditArgs, auditOut);
+      const summaryForMemory = summarizeLocalToolForMemory('chat.audit_dialogs', auditOut);
+      options.sessionMemory?.recordTurn(options.userRequest, summaryForMemory);
+      recordAiUsageSafe({ modelId: 'local', localSavedRequests: 1 });
+
+      const r = (auditOut && typeof auditOut === 'object'
+        ? auditOut
+        : {}) as {
+        totalScanned?: number;
+        unmutedNoisyCount?: number;
+        highUnreadCount?: number;
+        inactiveCount?: number;
+        archivedCount?: number;
+        summaryLines?: string[];
+      };
+      const lines = Array.isArray(r.summaryLines) ? r.summaryLines.slice(0, 12) : [];
+      const header = `Scanned ${r.totalScanned ?? 0} joined dialogs (${r.unmutedNoisyCount ?? 0} unmuted noisy, ${r.highUnreadCount ?? 0} high-unread, ${r.inactiveCount ?? 0} inactive, ${r.archivedCount ?? 0} archived).`;
+      const question =
+        lines.length > 0
+          ? `${header}\n\n${lines.join('\n')}\n\nHow would you like to clean up these channels?`
+          : `${header} No noisy channels matched the filter. What would you like to do next?`;
+      const askDecision: Stage2AskUserDecision = {
+        type: 'ask_user',
+        question,
+        options: [...ACCOUNT_DECLUTTER_FOLLOW_UP_OPTIONS],
+        allow_custom: true,
+      };
+      const auditDecision: Stage2Decision = {
+        type: 'call_tool',
+        tool: 'chat.audit_dialogs',
+        args: auditArgs,
+        thought_summary: 'Auditing live joined dialogs first',
+      };
+      const auditHistory: TwoStageLoopResult['history'] = [
+        { step: 1, decision: auditDecision, toolResult: auditOut },
+        { step: 2, decision: askDecision },
+      ];
+      if (options.nonInteractive) {
+        return {
+          status: 'needs_input',
+          domains: auditDomains,
+          needsInput: askDecision,
+          localFastPath: true,
+          turnsUsed: 1,
+          toolCallsMade: 1,
+          usage,
+          activeModel,
+          history: auditHistory,
+        };
+      }
+      const userReply = await options.askUser(askDecision);
+      if (!userReply) {
+        return {
+          status: 'cancelled',
+          domains: auditDomains,
+          reason: 'Account cleanup cancelled.',
+          localFastPath: true,
+          turnsUsed: 1,
+          toolCallsMade: 1,
+          usage,
+          activeModel,
+          history: auditHistory,
+        };
+      }
+      return {
+        status: 'direct_reply',
+        domains: auditDomains,
+        directReply: `Selected "${userReply}". Specify which numbered channel(s) from the audit list above (e.g. #1, #2, or "all shown") and I will prepare the plan.`,
+        localFastPath: true,
+        turnsUsed: 1,
+        toolCallsMade: 1,
+        usage,
+        activeModel,
+        history: [...auditHistory, { step: 3, decision: askDecision, userReply }],
+      };
+    } catch (err) {
+      const prereqErr = isMissingPrerequisiteError(err, 'run chat.audit_dialogs');
+      if (prereqErr) {
+        return buildMissingPrereqResult(prereqErr, auditDomains, 0, 1, [], true);
+      }
+      const msg = redactText(err instanceof Error ? err.message : String(err));
+      return {
+        status: 'error',
+        domains: auditDomains,
+        reason: msg,
+        turnsUsed: 0,
+        toolCallsMade: 1,
+        usage,
+        activeModel,
+        history: [],
+      };
+    }
   }
 
   // Zero-token fast path 2: Credential/account/API-key handoff
@@ -1199,7 +1595,7 @@ export async function runTwoStageAgentLoop(options: {
     }
   }
 
-  let llmCalls = 0;
+  let llmCalls = Math.max(0, options.initialLlmCalls ?? 0);
 
   // Stage 1: tiny domain picker (reuse inherited domains on affirmative follow-ups to save tokens)
   let route: Stage1RouteResult;
@@ -1316,9 +1712,10 @@ export async function runTwoStageAgentLoop(options: {
         messages,
         config,
         taskType: 'stage2',
+        stage: 'stage2',
         jsonMode: true,
         temperature: 0.1,
-        maxTokens: 2048,
+        maxTokens: 1024,
         onFailover: handleFailover,
       }));
 
@@ -1348,21 +1745,50 @@ export async function runTwoStageAgentLoop(options: {
 
   const history: TwoStageLoopResult['history'] = [];
   let turnsUsed = 0;
-  let toolCallsMade = 0;
+  let toolCallsMade = Math.max(0, options.initialToolCalls ?? 0);
   let consecutiveReadTools = 0;
+  let consecutiveStagnantCalls = 0;
   let schemaRetryUsed = false;
   let deflectionRetryUsed = false;
   let deflectionFallbackUsed = false;
   const seenReadToolCalls = new Map<string, string>();
 
   while (turnsUsed < maxTurns) {
+    if (usage.totalTokens >= MAX_TOKENS_PER_TURN) {
+      return {
+        status: 'max_turns',
+        domains: route.domains,
+        reason: `Reached per-turn token budget (${MAX_TOKENS_PER_TURN.toLocaleString('en-US')} tok).`,
+        partialSummary: buildPartialFindingsSummary(history),
+        turnsUsed,
+        toolCallsMade,
+        llmCallsMade: llmCalls,
+        usage,
+        activeModel,
+        failoverFrom,
+        history,
+      };
+    }
+    if (!softTokenWarningEmitted && usage.totalTokens >= SOFT_TOKENS_WARNING_PER_TURN) {
+      softTokenWarningEmitted = true;
+      options.onThought?.(
+        `Approaching per-turn token budget (${usage.totalTokens.toLocaleString('en-US')}/${MAX_TOKENS_PER_TURN.toLocaleString('en-US')} tok) — summarizing soon`,
+        'budget'
+      );
+      messages.push({
+        role: 'user',
+        content: `BUDGET NOTE: Turn is at ${usage.totalTokens} tokens (cap ${MAX_TOKENS_PER_TURN}). Wrap up with direct_reply, ask_user, or confirm_plan now.`,
+      });
+    }
     if (llmCalls >= MAX_LLM_CALLS_PER_TURN) {
       return {
         status: 'max_turns',
         domains: route.domains,
         reason: `Reached per-turn model call limit (${MAX_LLM_CALLS_PER_TURN}).`,
+        partialSummary: buildPartialFindingsSummary(history),
         turnsUsed,
         toolCallsMade,
+        llmCallsMade: llmCalls,
         usage,
         activeModel,
         failoverFrom,
@@ -1467,6 +1893,7 @@ export async function runTwoStageAgentLoop(options: {
 
       decision = parseStage2DecisionText(aiResp.text, {
         scopedNames: scoped.allAllowedNames,
+        dryRun: Boolean(options.dryRun),
       });
       schemaRetryUsed = false;
     } catch (err) {
@@ -1553,6 +1980,134 @@ export async function runTwoStageAgentLoop(options: {
       }
 
       const actionDef = getActionByName(decision.tool);
+      if (actionDef && actionDef.domain === 'app') {
+        const controlId = actionDef.name.slice('app.'.length) as AppControlId;
+        const currentMode: ExecutionMode = options.executionMode ?? 'ask';
+        const needsConfirm = requiresAppControlConfirmation(
+          controlId,
+          decision.args,
+          currentMode,
+          'llm_auto'
+        );
+        const eqCmd = formatAppControlSlashCommand(controlId, decision.args);
+
+        if (needsConfirm) {
+          const guardedPlan: Stage2ConfirmPlanDecision = {
+            type: 'confirm_plan',
+            summary: `Confirm UI change: ${eqCmd}`,
+            steps: [
+              {
+                tool: actionDef.name,
+                domain: 'app',
+                riskTier: 'confirm',
+                status: 'core',
+                params: decision.args,
+                equivalent_command: eqCmd,
+                warnings: [
+                  'Security: AI cannot escalate permission mode or run sensitive session actions silently. Confirm to proceed.',
+                ],
+              },
+            ],
+            notes: [],
+          };
+          if (options.nonInteractive || options.dryRun) {
+            history.push({ step: history.length + 1, decision: guardedPlan, confirmed: false });
+            return {
+              status: options.dryRun ? 'dry_run_plan' : 'needs_confirmation',
+              domains: route.domains,
+              plan: guardedPlan,
+              reason: guardedPlan.summary,
+              turnsUsed,
+              toolCallsMade,
+              usage,
+              activeModel,
+              failoverFrom,
+              history,
+            };
+          }
+          const choice = await options.confirmPlan(guardedPlan);
+          if (choice !== true && choice !== 'run') {
+            history.push({ step: history.length + 1, decision: guardedPlan, confirmed: false });
+            return {
+              status: 'cancelled',
+              domains: route.domains,
+              reason: `Blocked silent ${eqCmd}; cancelled by user.`,
+              turnsUsed,
+              toolCallsMade,
+              usage,
+              activeModel,
+              failoverFrom,
+              history,
+            };
+          }
+          if (!options.onAppControl) {
+            return {
+              status: 'error',
+              domains: route.domains,
+              reason: `App control dispatcher unavailable for ${eqCmd}.`,
+              turnsUsed,
+              toolCallsMade,
+              usage,
+              activeModel,
+              failoverFrom,
+              history,
+            };
+          }
+          const confirmedRes = await options.onAppControl(controlId, decision.args, {
+            source: 'llm_confirmed',
+            interactive: !options.nonInteractive,
+          });
+          options.sessionMemory?.recordTurn(options.userRequest, confirmedRes.message);
+          history.push({ step: history.length + 1, decision: guardedPlan, confirmed: true, toolResult: confirmedRes });
+          return {
+            status: confirmedRes.ok ? 'direct_reply' : 'error',
+            domains: route.domains,
+            directReply: confirmedRes.message,
+            appControl: confirmedRes,
+            turnsUsed,
+            toolCallsMade: toolCallsMade + 1,
+            usage,
+            activeModel,
+            failoverFrom,
+            history,
+          };
+        }
+
+        if (!options.onAppControl) {
+          return {
+            status: 'error',
+            domains: route.domains,
+            reason: `App control dispatcher unavailable for ${eqCmd}.`,
+            turnsUsed,
+            toolCallsMade,
+            usage,
+            activeModel,
+            failoverFrom,
+            history,
+          };
+        }
+        const autoRes = await options.onAppControl(controlId, decision.args, {
+          source: 'llm_auto',
+          interactive: !options.nonInteractive,
+        });
+        if (controlId !== 'clear') {
+          options.sessionMemory?.recordTurn(options.userRequest, autoRes.message);
+        }
+        history.push({ step: history.length + 1, decision, toolResult: autoRes });
+        return {
+          status: autoRes.ok ? 'direct_reply' : 'error',
+          domains: route.domains,
+          directReply: autoRes.message,
+          appControl: autoRes,
+          turnsUsed,
+          toolCallsMade: toolCallsMade + 1,
+          usage,
+          activeModel,
+          failoverFrom,
+          history,
+        };
+      }
+
       if (!actionDef || actionDef.riskTier !== 'read') {
         return {
           status: 'error',
@@ -1581,24 +2136,33 @@ export async function runTwoStageAgentLoop(options: {
         options.pinnedAccount
       );
       const effectiveArgs = pinnedRead.args;
-      const canonicalArgs = JSON.stringify(
-        Object.keys(effectiveArgs || {})
-          .sort()
-          .reduce<Record<string, unknown>>((acc, key) => {
-            acc[key] = effectiveArgs[key];
-            return acc;
-          }, {})
-      );
-      const readCallKey = `${decision.tool}:${canonicalArgs}`;
+      const readCallKey = buildCanonicalToolCallKey(decision.tool, effectiveArgs);
       const priorSummary = seenReadToolCalls.get(readCallKey);
       if (priorSummary !== undefined) {
+        consecutiveStagnantCalls++;
+        if (consecutiveStagnantCalls >= 2) {
+          return {
+            status: 'max_turns',
+            domains: route.domains,
+            reason: `Stopped repeating ${decision.tool} with identical arguments (${consecutiveStagnantCalls} consecutive stagnant calls).`,
+            partialSummary: buildPartialFindingsSummary(history),
+            turnsUsed,
+            toolCallsMade,
+            llmCallsMade: llmCalls,
+            usage,
+            activeModel,
+            failoverFrom,
+            history,
+          };
+        }
         messages.push({
           role: 'user',
-          content: `TOOL_RESULT (${decision.tool}, ALREADY_RAN): You already executed this exact call in this turn. Previous result: ${priorSummary}. Do NOT call it again — respond now with direct_reply, confirm_plan, ask_user, or abort.`,
+          content: `TOOL_RESULT (${decision.tool}, ALREADY_RAN): Already executed with identical arguments; use the previous result or pick a different tool/range (e.g. msg.scan_range for bulk scanning). Previous result: ${priorSummary}.`,
         });
         continue;
       }
 
+      consecutiveStagnantCalls = 0;
       consecutiveReadTools++;
       toolCallsMade++;
       options.onThought?.(decision.thought_summary, decision.tool);
@@ -1794,7 +2358,8 @@ export async function runTwoStageAgentLoop(options: {
         const pinned = applyPinnedAccountToArgs(step.tool, step.params, options.pinnedAccount);
         if (!pinned.changed) return step;
         const actionDef = getActionByName(step.tool);
-        const eqCmd = actionDef ? actionDef.buildCommand(pinned.args) : step.equivalent_command;
+        const rawEqCmd = actionDef ? actionDef.buildCommand(pinned.args) : step.equivalent_command;
+        const eqCmd = options.dryRun ? rawEqCmd : stripDryRunFlag(rawEqCmd);
         return {
           ...step,
           params: pinned.args,
@@ -1907,7 +2472,40 @@ export async function runTwoStageAgentLoop(options: {
       }
 
       const mode: ExecutionMode = options.executionMode ?? 'ask';
-      if (!shouldConfirmPlan(planDecision, mode)) {
+      const hasGuardedAppStep = planDecision.steps.some((step) => {
+        if (step.domain !== 'app') return false;
+        const ctrlId = step.tool.slice('app.'.length) as AppControlId;
+        return requiresAppControlConfirmation(ctrlId, step.params, mode, 'llm_auto');
+      });
+      const allAppSteps =
+        planDecision.steps.length > 0 && planDecision.steps.every((s) => s.domain === 'app');
+
+      if (!hasGuardedAppStep && !shouldConfirmPlan(planDecision, mode)) {
+        if (allAppSteps && options.onAppControl) {
+          let lastCtrlRes: AppControlExecutionResult | undefined;
+          for (const step of planDecision.steps) {
+            const ctrlId = step.tool.slice('app.'.length) as AppControlId;
+            lastCtrlRes = await options.onAppControl(ctrlId, step.params, {
+              source: 'llm_auto',
+              interactive: !options.nonInteractive,
+            });
+          }
+          if (lastCtrlRes) {
+            options.sessionMemory?.recordTurn(options.userRequest, lastCtrlRes.message);
+            return {
+              status: lastCtrlRes.ok ? 'direct_reply' : 'error',
+              domains: route.domains,
+              directReply: lastCtrlRes.message,
+              appControl: lastCtrlRes,
+              turnsUsed,
+              toolCallsMade,
+              usage,
+              activeModel,
+              failoverFrom,
+              history,
+            };
+          }
+        }
         history.push({ step: history.length + 1, decision: planDecision, confirmed: true });
         options.sessionMemory?.recordTurn(
           options.userRequest,
@@ -1981,6 +2579,31 @@ export async function runTwoStageAgentLoop(options: {
           history,
         };
       }
+      if (allAppSteps && options.onAppControl) {
+        let lastCtrlRes: AppControlExecutionResult | undefined;
+        for (const step of planDecision.steps) {
+          const ctrlId = step.tool.slice('app.'.length) as AppControlId;
+          lastCtrlRes = await options.onAppControl(ctrlId, step.params, {
+            source: 'llm_confirmed',
+            interactive: !options.nonInteractive,
+          });
+        }
+        if (lastCtrlRes) {
+          options.sessionMemory?.recordTurn(options.userRequest, lastCtrlRes.message);
+          return {
+            status: lastCtrlRes.ok ? 'direct_reply' : 'error',
+            domains: route.domains,
+            directReply: lastCtrlRes.message,
+            appControl: lastCtrlRes,
+            turnsUsed,
+            toolCallsMade,
+            usage,
+            activeModel,
+            failoverFrom,
+            history,
+          };
+        }
+      }
       options.sessionMemory?.recordTurn(
         options.userRequest,
         `Confirmed plan: ${planDecision.summary}`
@@ -2044,5 +2667,23 @@ export async function runTwoStageAgentLoop(options: {
     failoverFrom,
     history,
   };
+  };
+
+  const result = await runInner();
+  if (result.appControl?.controlId !== 'clear') {
+    options.sessionMemory?.recordTokenTurn({
+      inTokens: usage.promptTokens,
+      cachedTokens: usage.cachedTokens ?? 0,
+      thinkTokens: usage.thoughtTokens,
+      outTokens: usage.outputTokens,
+      totalTokens: usage.totalTokens,
+      retriedTokens: usage.retriedTokens ?? 0,
+      calls: usage.calls ?? 0,
+      model: result.activeModel ?? activeModel,
+      label: result.localFastPath ? 'local' : result.status,
+      localFastPath: result.localFastPath,
+    });
+  }
+  return result;
 }
 

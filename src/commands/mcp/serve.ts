@@ -514,6 +514,116 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
   };
 }
 
+function writeJsonLine(output: NodeJS.WritableStream, payload: JsonRpcResponse): Promise<void> {
+  const line = `${JSON.stringify(payload)}\n`;
+  return new Promise<void>((resolve) => {
+    try {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const result = output.write(line, done);
+      if (result === true && output === process.stdout) {
+        // Still allow the write callback to fire on the next tick when supported.
+        return;
+      }
+      // Fallback for simple mock streams that do not invoke the write callback
+      if (output.write.length < 2) {
+        done();
+      }
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function runMcpStdioLoop(
+  input: NodeJS.ReadableStream,
+  output: NodeJS.WritableStream,
+  handler: (req: JsonRpcRequest) => Promise<JsonRpcResponse | null>,
+  options: { onError?: (err: unknown) => void; onShutdown?: () => Promise<void> | void } = {}
+): Promise<void> {
+  const rl = readline.createInterface({
+    input,
+    crlfDelay: Infinity,
+  });
+
+  await new Promise<void>((resolve) => {
+    let pending = Promise.resolve();
+    const inFlight = new Set<Promise<void>>();
+    let finished = false;
+
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      void pending
+        .then(() => Promise.allSettled([...inFlight]))
+        .then(async () => {
+          try {
+            await options.onShutdown?.();
+          } catch {
+            // Non-fatal shutdown hook failure
+          }
+          resolve();
+        });
+    };
+
+    rl.on('line', (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      const task = pending
+        .then(async () => {
+          let req: JsonRpcRequest;
+          try {
+            req = JSON.parse(trimmed) as JsonRpcRequest;
+          } catch {
+            const parseErr: JsonRpcResponse = {
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: -32700, message: 'Parse error: invalid JSON line.' },
+            };
+            await writeJsonLine(output, parseErr);
+            return;
+          }
+
+          if (!req || typeof req !== 'object' || typeof req.method !== 'string') {
+            const invErr: JsonRpcResponse = {
+              jsonrpc: '2.0',
+              id: req?.id ?? null,
+              error: { code: -32600, message: 'Invalid Request.' },
+            };
+            await writeJsonLine(output, invErr);
+            return;
+          }
+
+          const resp = await handler(req);
+          if (resp) {
+            await writeJsonLine(output, resp);
+          }
+        })
+        .catch((err) => {
+          if (options.onError) {
+            options.onError(err);
+          } else {
+            process.stderr.write(
+              `[mirrorgram mcp] Internal error: ${err instanceof Error ? err.message : String(err)}\n`
+            );
+          }
+        });
+
+      inFlight.add(task);
+      pending = task.finally(() => {
+        inFlight.delete(task);
+      });
+    });
+
+    rl.on('close', finish);
+    input.on('end', () => setImmediate(finish));
+  });
+}
+
 export async function executeMcpServe(
   cmdOpts: { allowSend?: boolean; account?: string },
   command: Command
@@ -559,55 +669,5 @@ export async function executeMcpServe(
     `[mirrorgram mcp] Stdio JSON-RPC 2.0 server ready (allowSend=${Boolean(cmdOpts.allowSend)})\n`
   );
 
-  const rl = readline.createInterface({
-    input: process.stdin,
-    crlfDelay: Infinity,
-  });
-
-  await new Promise<void>((resolve) => {
-    let pending = Promise.resolve();
-    rl.on('line', (line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return;
-      pending = pending
-        .then(async () => {
-          let req: JsonRpcRequest;
-          try {
-            req = JSON.parse(trimmed) as JsonRpcRequest;
-          } catch {
-            const parseErr: JsonRpcResponse = {
-              jsonrpc: '2.0',
-              id: null,
-              error: { code: -32700, message: 'Parse error: invalid JSON line.' },
-            };
-            process.stdout.write(`${JSON.stringify(parseErr)}\n`);
-            return;
-          }
-
-          if (!req || typeof req !== 'object' || typeof req.method !== 'string') {
-            const invErr: JsonRpcResponse = {
-              jsonrpc: '2.0',
-              id: req?.id ?? null,
-              error: { code: -32600, message: 'Invalid Request.' },
-            };
-            process.stdout.write(`${JSON.stringify(invErr)}\n`);
-            return;
-          }
-
-          const resp = await handler(req);
-          if (resp) {
-            process.stdout.write(`${JSON.stringify(resp)}\n`);
-          }
-        })
-        .catch((err) => {
-          process.stderr.write(
-            `[mirrorgram mcp] Internal error: ${err instanceof Error ? err.message : String(err)}\n`
-          );
-        });
-    });
-
-    rl.on('close', () => {
-      void pending.then(() => resolve());
-    });
-  });
+  await runMcpStdioLoop(process.stdin, process.stdout, handler);
 }

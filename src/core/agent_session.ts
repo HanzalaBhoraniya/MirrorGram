@@ -30,6 +30,20 @@ export const MAX_SESSION_EXCHANGES = 6;
 export const MAX_SESSION_TOKENS = 450;
 export const MAX_USER_TURN_CHARS = 180;
 export const MAX_ASSISTANT_TURN_CHARS = 220;
+export const MAX_TOKEN_TURNS = 10;
+
+export interface TurnTokenBreakdown {
+  inTokens: number;
+  cachedTokens: number;
+  thinkTokens: number;
+  outTokens: number;
+  totalTokens: number;
+  retriedTokens: number;
+  calls: number;
+  model?: string;
+  label?: string;
+  localFastPath?: boolean;
+}
 
 export interface SessionMemoryTurn {
   role: 'user' | 'assistant';
@@ -107,6 +121,7 @@ export class SessionMemory {
   private _facts: SessionFacts = {};
   private _pendingIntent: PendingIntent | null = null;
   private _lastIntent: LastIntent | null = null;
+  private _tokenTurns: TurnTokenBreakdown[] = [];
 
   get turns(): readonly SessionMemoryTurn[] {
     return this._turns;
@@ -114,6 +129,95 @@ export class SessionMemory {
 
   get facts(): Readonly<SessionFacts> {
     return this._facts;
+  }
+
+  get tokenTurns(): readonly TurnTokenBreakdown[] {
+    return this._tokenTurns;
+  }
+
+  recordTokenTurn(entry: Partial<TurnTokenBreakdown>): void {
+    const clean: TurnTokenBreakdown = {
+      inTokens: Math.max(0, Math.round(Number(entry.inTokens) || 0)),
+      cachedTokens: Math.max(0, Math.round(Number(entry.cachedTokens) || 0)),
+      thinkTokens: Math.max(0, Math.round(Number(entry.thinkTokens) || 0)),
+      outTokens: Math.max(0, Math.round(Number(entry.outTokens) || 0)),
+      totalTokens: Math.max(0, Math.round(Number(entry.totalTokens) || 0)),
+      retriedTokens: Math.max(0, Math.round(Number(entry.retriedTokens) || 0)),
+      calls: Math.max(0, Math.round(Number(entry.calls) || 0)),
+      ...(entry.model ? { model: sanitizeAndClamp(String(entry.model), 64) } : {}),
+      ...(entry.label ? { label: sanitizeAndClamp(String(entry.label), 48) } : {}),
+      ...(entry.localFastPath ? { localFastPath: true } : {}),
+    };
+    this._tokenTurns.push(clean);
+    if (this._tokenTurns.length > MAX_TOKEN_TURNS) {
+      this._tokenTurns.splice(0, this._tokenTurns.length - MAX_TOKEN_TURNS);
+    }
+  }
+
+  getLastTokenTurn(): TurnTokenBreakdown | null {
+    if (this._tokenTurns.length === 0) return null;
+    return { ...this._tokenTurns[this._tokenTurns.length - 1] };
+  }
+
+  getTokenTotals(): TurnTokenBreakdown {
+    return this._tokenTurns.reduce<TurnTokenBreakdown>(
+      (acc, t) => ({
+        inTokens: acc.inTokens + t.inTokens,
+        cachedTokens: acc.cachedTokens + t.cachedTokens,
+        thinkTokens: acc.thinkTokens + t.thinkTokens,
+        outTokens: acc.outTokens + t.outTokens,
+        totalTokens: acc.totalTokens + t.totalTokens,
+        retriedTokens: acc.retriedTokens + t.retriedTokens,
+        calls: acc.calls + t.calls,
+      }),
+      {
+        inTokens: 0,
+        cachedTokens: 0,
+        thinkTokens: 0,
+        outTokens: 0,
+        totalTokens: 0,
+        retriedTokens: 0,
+        calls: 0,
+      }
+    );
+  }
+
+  formatTokensReport(sessionOverride?: { sessionTokens?: number; localSavedCount?: number }): string {
+    const fmt = (n: number) => Math.max(0, Math.round(n)).toLocaleString('en-US');
+    const formatLine = (prefix: string, t: TurnTokenBreakdown): string => {
+      const retryPart = t.retriedTokens > 0 ? ` (+${fmt(t.retriedTokens)} retried)` : '';
+      return `${prefix}: ${fmt(t.totalTokens)} tok (in: ${fmt(t.inTokens)} · cached: ${fmt(t.cachedTokens)} · think: ${fmt(t.thinkTokens)} · out: ${fmt(t.outTokens)} · calls: ${t.calls})${retryPart}`;
+    };
+
+    const last = this.getLastTokenTurn();
+    const totals = this.getTokenTotals();
+    const lines: string[] = [];
+
+    if (!last) {
+      const totalSess = sessionOverride?.sessionTokens ?? 0;
+      const localPart =
+        sessionOverride?.localSavedCount && sessionOverride.localSavedCount > 0
+          ? ` (${sessionOverride.localSavedCount} local)`
+          : '';
+      lines.push(
+        `Last turn: 0 tok (in: 0 · cached: 0 · think: 0 · out: 0 · calls: 0)`
+      );
+      lines.push(
+        `Session total: ${fmt(totalSess)} tok${localPart} · no LLM turns recorded yet.`
+      );
+      return lines.join('\n');
+    }
+
+    lines.push(formatLine('Last turn', last));
+    const localSuffix =
+      sessionOverride?.localSavedCount && sessionOverride.localSavedCount > 0
+        ? ` · ${sessionOverride.localSavedCount} local`
+        : '';
+    lines.push(
+      formatLine(`Session (last ${this._tokenTurns.length} turn${this._tokenTurns.length === 1 ? '' : 's'})`, totals) +
+        localSuffix
+    );
+    return lines.join('\n');
   }
 
   setPendingIntent(intent: PendingIntent): void {
@@ -169,6 +273,7 @@ export class SessionMemory {
     this._facts = {};
     this._pendingIntent = null;
     this._lastIntent = null;
+    this._tokenTurns = [];
   }
 
   estimatedTokens(): number {

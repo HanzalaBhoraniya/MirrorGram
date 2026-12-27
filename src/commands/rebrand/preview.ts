@@ -101,6 +101,10 @@ function applyTextRewrites(text: string, rules: RebrandRules): string {
     );
   }
 
+  if (out !== text) {
+    out = out.replace(/[ \t]{2,}/g, ' ');
+  }
+
   return out;
 }
 
@@ -318,6 +322,23 @@ export function previewRebrandHtml(
   }
 
   let formatted = outTokens.join('');
+
+  if (formatted !== original) {
+    // Collapse consecutive horizontal spaces introduced across stripped tokens/tags
+    // without touching attributes inside HTML tags or newlines.
+    formatted = formatted.replace(/((?:^|<\/?[a-zA-Z][^>]*>)[^<]*)/g, (seg) => {
+      if (!seg) return seg;
+      const tagEnd = seg.startsWith('<') ? seg.indexOf('>') : -1;
+      if (tagEnd >= 0) {
+        return seg.slice(0, tagEnd + 1) + seg.slice(tagEnd + 1).replace(/[ \t]{2,}/g, ' ');
+      }
+      return seg.replace(/[ \t]{2,}/g, ' ');
+    });
+    // Also collapse a trailing space right before a closing tag followed by a space (e.g. "</b>  ")
+    formatted = formatted.replace(/([ \t])(<\/[a-zA-Z][^>]*>)[ \t]+/g, '$1$2');
+    // And collapse a space right after an opening/closing tag when preceded by a space (e.g. "</b>  🔥")
+    formatted = formatted.replace(/(<\/[a-zA-Z][^>]*>)[ \t]{2,}/g, '$1 ');
+  }
 
   if (r.clean_orphan_labels) {
     formatted = formatted

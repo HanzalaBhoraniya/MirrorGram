@@ -48,6 +48,15 @@ import {
   type ExecutionMode,
 } from '../../core/execution_mode.ts';
 import {
+  VALID_CHAT_THEMES,
+  getAppControlBySlash,
+  normalizeChatThemeOption,
+  resolveFuzzyModelAlias,
+  type AppControlDispatcher,
+  type AppControlExecutionResult,
+  type AppControlId,
+} from '../../core/app_controls.ts';
+import {
   formatPreflightCard,
   type DownloadPreflightResult,
 } from '../../core/download_preflight.ts';
@@ -121,7 +130,46 @@ export interface AgentRequestOutcome {
     | 'missing_prerequisite'
     | 'max_turns';
   reason?: string;
+  partialSummary?: string;
+  toolCallsMade?: number;
+  llmCallsMade?: number;
   missingPrerequisite?: MissingPrerequisiteError;
+  exit?: boolean;
+  manual?: boolean;
+}
+
+export function isCallLimitError(outcome: Pick<AgentRequestOutcome, 'status' | 'reason'>): boolean {
+  if (outcome.status === 'max_turns') return true;
+  const msg = String(outcome.reason || '');
+  return /per-turn model call limit|per-turn token budget|stopped repeating .* identical arguments/i.test(msg);
+}
+
+export function buildErrorRecoveryOptions(
+  outcome: Pick<AgentRequestOutcome, 'status' | 'reason'>
+): {
+  options: string[];
+  ids: Array<'partial' | 'scan_range' | 'cancel' | 'retry' | 'switch_auto' | 'change_model' | 'manual'>;
+} {
+  if (isCallLimitError(outcome)) {
+    return {
+      options: [
+        'Answer with what I found so far',
+        'Run a broader scan (msg.scan_range)',
+        'Cancel turn',
+      ],
+      ids: ['partial', 'scan_range', 'cancel'],
+    };
+  }
+  return {
+    options: [
+      'Retry',
+      'Switch to Auto mode',
+      'Change model',
+      'Open Manual menu',
+      'Cancel turn',
+    ],
+    ids: ['retry', 'switch_auto', 'change_model', 'manual', 'cancel'],
+  };
 }
 
 /**
@@ -853,8 +901,13 @@ async function runSingleAgentRequest(params: {
   c: Colorizer;
   chatUi?: ChatUI;
   pinnedAccount?: string;
+  initialToolCalls?: number;
+  initialLlmCalls?: number;
+  excludedModels?: readonly string[];
+  onAppControl?: AppControlDispatcher;
   onTurnUsage?: (info: { tokens: number; localFastPath: boolean }) => void;
   onEquivalentCommand?: (cmd: string) => void;
+  onAssistantReply?: (text: string) => void;
   onActiveModelChange?: (modelId: string) => void;
 }): Promise<AgentRequestOutcome> {
   const {
@@ -868,8 +921,13 @@ async function runSingleAgentRequest(params: {
     c,
     chatUi,
     pinnedAccount,
+    initialToolCalls,
+    initialLlmCalls,
+    excludedModels,
+    onAppControl,
     onTurnUsage,
     onEquivalentCommand,
+    onAssistantReply,
     onActiveModelChange,
   } = params;
   const executionMode: ExecutionMode = params.executionMode ?? 'ask';
@@ -964,6 +1022,9 @@ async function runSingleAgentRequest(params: {
     dryRun: globalOpts.dryRun,
     maxTurns,
     pinnedAccount,
+    initialToolCalls,
+    initialLlmCalls,
+    onAppControl,
     nonInteractive: Boolean(globalOpts.json || (!interactive && !chatUi)),
     ui: chatUi
       ? {
@@ -981,9 +1042,11 @@ async function runSingleAgentRequest(params: {
             messages,
             config,
             taskType: 'routing',
+            stage: 'stage1',
             jsonMode: true,
             temperature: 0,
-            maxTokens: 256,
+            maxTokens: 384,
+            excludedModels,
             signal,
             onFailover,
           })
@@ -998,9 +1061,11 @@ async function runSingleAgentRequest(params: {
             messages,
             config,
             taskType: 'stage2',
+            stage: 'stage2',
             jsonMode: true,
             temperature: 0.1,
-            maxTokens: 2048,
+            maxTokens: 1024,
+            excludedModels,
             signal,
             onFailover,
           })
@@ -1041,6 +1106,9 @@ async function runSingleAgentRequest(params: {
           allowCustom: decision.allow_custom,
         });
         if (picked.type === 'cancelled') return null;
+        if (picked.type === 'custom' && picked.value.trim()) {
+          chatUi.onUserMessage(picked.value);
+        }
         return picked.value;
       }
       return askUserInteractive(decision, globalOpts);
@@ -1199,6 +1267,10 @@ async function runSingleAgentRequest(params: {
   }
 
   if (result.status === 'direct_reply') {
+    const replyText = result.directReply || 'No matching MirrorGram action found.';
+    if (result.appControl?.controlId !== 'copy') {
+      onAssistantReply?.(replyText);
+    }
     if (globalOpts.json) {
       emitJson({
         ok: true,
@@ -1206,14 +1278,30 @@ async function runSingleAgentRequest(params: {
         status: 'direct_reply',
         local_fast_path: Boolean(result.localFastPath),
         tokens: result.usage?.totalTokens ?? 0,
-        message: result.directReply,
+        message: replyText,
+        ...(result.appControl
+          ? {
+              app_control: result.appControl.controlId,
+              ...(result.appControl.mode ? { mode: result.appControl.mode } : {}),
+              ...(result.appControl.exit ? { exit: true } : {}),
+              ...(result.appControl.manual ? { manual: true } : {}),
+            }
+          : {}),
       });
     } else if (chatUi) {
-      chatUi.onAssistantMessage(result.directReply || 'No matching MirrorGram action found.', {
-        localFastPath: result.localFastPath,
-        totalTokens: result.usage?.totalTokens,
-      });
-    } else {
+      // Avoid double-printing when an app control already rendered its own UI card/screen
+      const alreadyRenderedCard =
+        result.appControl?.controlId === 'help' ||
+        result.appControl?.controlId === 'status' ||
+        result.appControl?.clearScreen ||
+        result.appControl?.manual;
+      if (!alreadyRenderedCard) {
+        chatUi.onAssistantMessage(replyText, {
+          localFastPath: result.localFastPath,
+          totalTokens: result.usage?.totalTokens,
+        });
+      }
+    } else if (!result.appControl?.manual) {
       process.stdout.write(`${result.directReply || 'No matching MirrorGram action found.'}\n`);
       emitTurnFooter({
         localFastPath: result.localFastPath,
@@ -1222,7 +1310,11 @@ async function runSingleAgentRequest(params: {
         failoverFrom: result.failoverFrom,
       });
     }
-    return { status: 'direct_reply' };
+    return {
+      status: 'direct_reply',
+      exit: Boolean(result.appControl?.exit),
+      manual: Boolean(result.appControl?.manual),
+    };
   }
 
   if (result.status === 'missing_prerequisite' && result.missingPrerequisite) {
@@ -1384,7 +1476,13 @@ async function runSingleAgentRequest(params: {
       return { status: result.status, reason };
     }
     if (interactive) {
-      return { status: 'error', reason };
+      return {
+        status: result.status === 'max_turns' ? 'max_turns' : 'error',
+        reason,
+        partialSummary: result.partialSummary,
+        toolCallsMade: result.toolCallsMade,
+        llmCallsMade: result.llmCallsMade,
+      };
     }
     throw new CliExitError(reason);
   }
@@ -1637,12 +1735,376 @@ export async function executeAgentAction(
       : `Switched to Auto mode${nextLabel}.`;
   };
 
+  const buildSharedAppControlDispatcher = (opts: {
+    chatUi?: ChatUI;
+    getLastCommand: () => string;
+    getLastReply: () => string;
+    resetSessionStats: () => void;
+  }): AppControlDispatcher => {
+    const ui = opts.chatUi;
+    return async (controlId: AppControlId, ctrlParams: Record<string, unknown>, ctx): Promise<AppControlExecutionResult> => {
+      switch (controlId) {
+        case 'exit':
+          return { ok: true, controlId, message: 'Goodbye.', exit: true };
+
+        case 'help':
+          if (ui) {
+            ui.printShortcutsCard();
+          }
+          return {
+            ok: true,
+            controlId,
+            message: 'Keyboard Shortcuts & Commands shown. Type / for commands or Shift+Tab to cycle ask/smart/turbo.',
+          };
+
+        case 'clear': {
+          sessionMemory.clear();
+          opts.resetSessionStats();
+          const wantScreen = Boolean(ctrlParams.clearScreen);
+          if (wantScreen && ui) {
+            ui.clearScreen();
+          }
+          return {
+            ok: true,
+            controlId,
+            clearScreen: wantScreen,
+            message: wantScreen ? 'Screen cleared and session memory reset.' : 'Session memory cleared.',
+          };
+        }
+
+        case 'clear-history': {
+          try {
+            const removed = db.clearPromptHistory();
+            ui?.clearPromptHistoryMemory();
+            return {
+              ok: true,
+              controlId,
+              message: `Cleared ${removed} saved prompt history item${removed === 1 ? '' : 's'}.`,
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              controlId,
+              message: err instanceof Error ? err.message : String(err),
+            };
+          }
+        }
+
+        case 'copy': {
+          const target = typeof ctrlParams.target === 'string' ? ctrlParams.target : 'command';
+          const lastCmd = opts.getLastCommand();
+          const lastReply = opts.getLastReply();
+          const textToCopy =
+            target === 'reply'
+              ? lastReply || lastCmd
+              : target === 'auto'
+                ? lastCmd || lastReply
+                : lastCmd;
+          if (!textToCopy) {
+            return {
+              ok: true,
+              controlId,
+              message:
+                target === 'reply'
+                  ? 'No assistant reply yet in this session.'
+                  : 'No CLI command generated yet in this session.',
+            };
+          }
+          if (ui) {
+            const cp = ui.copyText(textToCopy);
+            return {
+              ok: true,
+              controlId,
+              message: cp.ok
+                ? `Copied: ${textToCopy.slice(0, 140)}`
+                : `Value: ${textToCopy.slice(0, 140)}`,
+            };
+          }
+          return { ok: true, controlId, message: textToCopy };
+        }
+
+        case 'theme': {
+          if (ctrlParams.list) {
+            return {
+              ok: true,
+              controlId,
+              message: `Available themes: ${VALID_CHAT_THEMES.join(', ')}${ui ? ` (current: ${ui.themeMode})` : ''}.`,
+            };
+          }
+          const rawTheme = typeof ctrlParams.theme === 'string' ? ctrlParams.theme : '';
+          let nextTheme: ChatThemeMode;
+          if (!rawTheme) {
+            const order: ChatThemeMode[] = ['auto', 'dark', 'light', 'high-contrast'];
+            const currentTheme: ChatThemeMode = ui ? ui.themeMode : 'auto';
+            nextTheme = order[(order.indexOf(currentTheme) + 1) % order.length];
+          } else {
+            const norm = normalizeChatThemeOption(rawTheme);
+            if (!norm) {
+              return {
+                ok: false,
+                controlId,
+                message: `Usage: /theme [${VALID_CHAT_THEMES.join('|')}]`,
+              };
+            }
+            nextTheme = norm;
+          }
+          ui?.setTheme(nextTheme);
+          if (!globalOpts.dryRun) {
+            try {
+              db.setAiSetting(UI_THEME_SETTING_KEY, nextTheme);
+            } catch {
+              // Non-fatal
+            }
+          }
+          return { ok: true, controlId, message: `Theme set to: ${nextTheme}` };
+        }
+
+        case 'mode': {
+          const requested = typeof ctrlParams.mode === 'string' ? ctrlParams.mode.trim().toLowerCase() : '';
+          if (!requested) {
+            if (ctx.source === 'slash' && ui) {
+              const picked = await ui.askChoice({
+                title: `Permission mode (current: ${formatExecutionModeLabel(executionMode, true)})`,
+                options: [
+                  'Ask — Prompt for local handoffs, changes & deletes (default)',
+                  'Smart — Auto-run local handoffs & safe changes; confirm sends/deletes',
+                  'Turbo — Run all actions, sends & deletes without asking',
+                ],
+                allowCustom: false,
+                defaultIndex: executionMode === 'smart' ? 1 : executionMode === 'turbo' ? 2 : 0,
+              });
+              if (picked.type !== 'selected') {
+                return {
+                  ok: true,
+                  controlId,
+                  mode: executionMode,
+                  message: `Permission mode unchanged: ${formatExecutionModeLabel(executionMode, true)}`,
+                };
+              }
+              const nextPicked: ExecutionMode =
+                picked.index === 1 ? 'smart' : picked.index === 2 ? 'turbo' : 'ask';
+              executionMode = nextPicked;
+              if (!globalOpts.dryRun) {
+                try {
+                  db.setAiSetting(UI_EXECUTION_MODE_SETTING_KEY, nextPicked);
+                  if (nextPicked === 'turbo') db.setAiSetting(UI_TURBO_NOTICE_SETTING_KEY, '1');
+                } catch {
+                  // Non-fatal
+                }
+              }
+              const msg =
+                nextPicked === 'turbo'
+                  ? `Permission mode set to: ${formatExecutionModeLabel(nextPicked, true)}\n${TURBO_MODE_NOTICE}`
+                  : `Permission mode set to: ${formatExecutionModeLabel(nextPicked, true)}`;
+              return { ok: true, controlId, mode: nextPicked, message: msg };
+            }
+            return {
+              ok: true,
+              controlId,
+              mode: executionMode,
+              message: `Current permission mode: ${formatExecutionModeLabel(executionMode, true)}`,
+            };
+          }
+          if (!isValidExecutionModeArg(requested)) {
+            return { ok: false, controlId, message: 'Usage: /mode [ask|smart|turbo]' };
+          }
+          executionMode = requested;
+          if (!globalOpts.dryRun) {
+            try {
+              db.setAiSetting(UI_EXECUTION_MODE_SETTING_KEY, requested);
+              if (requested === 'turbo') db.setAiSetting(UI_TURBO_NOTICE_SETTING_KEY, '1');
+            } catch {
+              // Non-fatal
+            }
+          }
+          const modeLabel = formatExecutionModeLabel(requested, true);
+          return {
+            ok: true,
+            controlId,
+            mode: requested,
+            message:
+              requested === 'turbo'
+                ? `Permission mode set to: ${modeLabel}\n${TURBO_MODE_NOTICE}`
+                : `Permission mode set to: ${modeLabel}`,
+          };
+        }
+
+        case 'compact': {
+          if (ui) {
+            const next = !ui.isCompact;
+            ui.setCompact(next);
+            if (!globalOpts.dryRun) {
+              try {
+                db.setAiSetting(UI_COMPACT_SETTING_KEY, next ? '1' : '0');
+              } catch {
+                // Non-fatal
+              }
+            }
+            return {
+              ok: true,
+              controlId,
+              message: next ? 'Compact density enabled.' : 'Standard density enabled.',
+            };
+          }
+          const current = sessionMemory.turns.length;
+          if (current > 2) {
+            const kept = sessionMemory.turns.slice(-2);
+            sessionMemory.clear();
+            for (let i = 0; i + 1 < kept.length; i += 2) {
+              sessionMemory.recordTurn(kept[i].text, kept[i + 1].text);
+            }
+          }
+          return {
+            ok: true,
+            controlId,
+            message: 'Compact mode enabled and session context trimmed.',
+          };
+        }
+
+        case 'manual':
+          pendingManualRedirect = true;
+          return {
+            ok: true,
+            controlId,
+            manual: true,
+            message: 'Opening the Manual command launcher...',
+          };
+
+        case 'auto': {
+          try {
+            const msg = await switchToAutoMode();
+            return { ok: true, controlId, message: msg };
+          } catch (err) {
+            return {
+              ok: false,
+              controlId,
+              message: err instanceof Error ? err.message : String(err),
+            };
+          }
+        }
+
+        case 'model': {
+          const requestedModel =
+            typeof ctrlParams.model === 'string' ? ctrlParams.model.trim() : '';
+          if (requestedModel) {
+            let models = readCachedTextModels().models;
+            if (models.length === 0) {
+              try {
+                models = await getCachedOrFetchTextModels(activeAiConfig.chat.apiKey, {
+                  baseUrl: activeAiConfig.chat.baseUrl,
+                });
+              } catch {
+                models = [];
+              }
+            }
+            const matchedId = resolveFuzzyModelAlias(requestedModel, models);
+            if (matchedId) {
+              setAiModelMode('manual');
+              db.setAiSetting('ai.model', matchedId);
+              activeAiConfig = resolveAiConfig({
+                configPath: globalOpts.configPath,
+                ignoreConfig: globalOpts.ignoreConfig,
+              });
+              return {
+                ok: true,
+                controlId,
+                message: `Active model set to: ${matchedId} (Manual mode). Use /auto to switch back to Auto.`,
+              };
+            }
+            if (!ui) {
+              return {
+                ok: false,
+                controlId,
+                message: `No cached model matched "${requestedModel}". Run \`mirrorgram ai model --list\` to view available models.`,
+              };
+            }
+          }
+          if (!ui) {
+            return {
+              ok: true,
+              controlId,
+              message: `Active model: ${activeAiConfig.modelMode === 'auto' ? `Auto · ${activeAiConfig.chat.model}` : activeAiConfig.chat.model}. Pass a model name or run \`mirrorgram ai model\` to pick interactively.`,
+            };
+          }
+          try {
+            await ui.withSuspendedRawMode(() =>
+              runChangeGeminiModel({ globalOpts, interactive: true, c })
+            );
+            activeAiConfig = resolveAiConfig({
+              configPath: globalOpts.configPath,
+              ignoreConfig: globalOpts.ignoreConfig,
+            });
+            return {
+              ok: true,
+              controlId,
+              message: `Active model: ${activeAiConfig.modelMode === 'auto' ? `Auto · ${activeAiConfig.chat.model}` : activeAiConfig.chat.model}`,
+            };
+          } catch (err) {
+            if (err instanceof CliCancelledError) {
+              return { ok: true, controlId, message: 'Model selection cancelled.' };
+            }
+            return {
+              ok: false,
+              controlId,
+              message: err instanceof Error ? err.message : String(err),
+            };
+          }
+        }
+
+        case 'status': {
+          if (ui) {
+            try {
+              await ui.withSuspendedRawMode(() =>
+                runGeminiStatusCheck({ cached: false, globalOpts, interactive: false, c })
+              );
+              return { ok: true, controlId, message: 'Displayed live Gemini status.' };
+            } catch (err) {
+              return {
+                ok: false,
+                controlId,
+                message: err instanceof Error ? err.message : String(err),
+              };
+            }
+          }
+          const accountsCount = (() => {
+            try { return db.listAccountsRaw().length; } catch { return 0; }
+          })();
+          const channelsCount = (() => {
+            try { return db.listChannelsRaw().length; } catch { return 0; }
+          })();
+          return {
+            ok: true,
+            controlId,
+            message: [
+              `Version: v${readAssistantVersion()}`,
+              `Permission mode: ${formatExecutionModeLabel(executionMode, true)}`,
+              `Active model: ${activeAiConfig.modelMode === 'auto' ? `Auto · ${activeAiConfig.chat.model}` : activeAiConfig.chat.model}`,
+              `Tokens this session: ${sessionTokens} (${localSavedCount} local)`,
+              `Accounts: ${accountsCount} · Channels: ${channelsCount}`,
+            ].join('\n'),
+          };
+        }
+        case 'tokens': {
+          return {
+            ok: true,
+            controlId,
+            message: sessionMemory.formatTokensReport({
+              sessionTokens,
+              localSavedCount,
+            }),
+          };
+        }
+      }
+    };
+  };
+
   if (useChatUi) {
     const historyEnabled = cmdOpts.history !== false;
     let savedTheme: ChatThemeMode = 'auto';
     let savedCompact: boolean | undefined;
     let initialHistory: string[] = [];
     let lastEquivalentCommand = '';
+    let lastAssistantReply = '';
 
     try {
       savedTheme = normalizeThemeMode(db.getAiSetting(UI_THEME_SETTING_KEY));
@@ -1697,6 +2159,16 @@ export async function executeAgentAction(
       }),
     });
 
+    const executeAppControl = buildSharedAppControlDispatcher({
+      chatUi,
+      getLastCommand: () => lastEquivalentCommand,
+      getLastReply: () => lastAssistantReply,
+      resetSessionStats: () => {
+        sessionTokens = 0;
+        localSavedCount = 0;
+      },
+    });
+
     try {
       chatUi.printHeader();
       if (executionMode === 'turbo') {
@@ -1724,148 +2196,38 @@ export async function executeAgentAction(
         if (input.type === 'slash') {
           const cmd = input.command.toLowerCase();
           const argText = input.raw.slice(input.command.length).trim();
-          if (cmd === '/exit' || cmd === '/quit') {
-            chatUi.onStatus('Goodbye.');
-            break;
-          }
-          if (cmd === '/help') {
-            chatUi.printShortcutsCard();
+          const control = getAppControlBySlash(cmd);
+          if (!control) {
+            chatUi.onStatus(`Unknown command "${cmd}". Type /help for available commands.`);
             continue;
           }
-          if (cmd === '/clear') {
-            sessionMemory.clear();
-            sessionTokens = 0;
-            localSavedCount = 0;
-            chatUi.onAssistantMessage('Session memory cleared.', {
+          const ctrlParams: Record<string, unknown> = {};
+          if (argText) {
+            if (control.id === 'mode') ctrlParams.mode = argText;
+            else if (control.id === 'theme') ctrlParams.theme = argText;
+            else if (control.id === 'model') ctrlParams.model = argText;
+          }
+          const res = await executeAppControl(control.id, ctrlParams, {
+            source: 'slash',
+            interactive: true,
+          });
+          if (res.exit) {
+            chatUi.onStatus(res.message);
+            break;
+          }
+          if (res.manual) {
+            break;
+          }
+          if (!res.ok) {
+            chatUi.onError(res.message);
+          } else if (control.id === 'clear') {
+            chatUi.onAssistantMessage(res.message, {
               localFastPath: true,
               totalTokens: 0,
             });
-            continue;
+          } else if (control.id !== 'help' && control.id !== 'status') {
+            chatUi.onStatus(res.message);
           }
-          if (cmd === '/clear-history') {
-            try {
-              const removed = db.clearPromptHistory();
-              chatUi.clearPromptHistoryMemory();
-              chatUi.onStatus(`Cleared ${removed} saved prompt history item${removed === 1 ? '' : 's'}.`);
-            } catch (err) {
-              chatUi.onError(err instanceof Error ? err.message : String(err));
-            }
-            continue;
-          }
-          if (cmd === '/copy') {
-            if (!lastEquivalentCommand) {
-              chatUi.onStatus('No CLI command generated yet in this session.');
-              continue;
-            }
-            const cp = chatUi.copyText(lastEquivalentCommand);
-            chatUi.onStatus(
-              cp.ok
-                ? `Copied command: ${lastEquivalentCommand}`
-                : `Command: ${lastEquivalentCommand}`
-            );
-            continue;
-          }
-          if (cmd === '/theme') {
-            const requested = argText.toLowerCase();
-            if (!requested) {
-              const order: ChatThemeMode[] = ['auto', 'dark', 'light', 'high-contrast'];
-              const next = order[(order.indexOf(chatUi.themeMode) + 1) % order.length];
-              chatUi.setTheme(next);
-              try { db.setAiSetting(UI_THEME_SETTING_KEY, next); } catch { /* ignore */ }
-              chatUi.onStatus(`Theme set to: ${next}`);
-              continue;
-            }
-            if (requested === 'auto' || requested === 'dark' || requested === 'light' || requested === 'high-contrast') {
-              chatUi.setTheme(requested);
-              try { db.setAiSetting(UI_THEME_SETTING_KEY, requested); } catch { /* ignore */ }
-              chatUi.onStatus(`Theme set to: ${requested}`);
-              continue;
-            }
-            chatUi.onStatus('Usage: /theme [auto|dark|light|high-contrast]');
-            continue;
-          }
-          if (cmd === '/mode') {
-            const requested = argText.toLowerCase();
-            let nextMode: ExecutionMode | null = null;
-            if (!requested) {
-              const picked = await chatUi.askChoice({
-                title: `Permission mode (current: ${formatExecutionModeLabel(executionMode, true)})`,
-                options: [
-                  'Ask — Prompt for local handoffs, changes & deletes (default)',
-                  'Smart — Auto-run local handoffs & safe changes; confirm sends/deletes',
-                  'Turbo — Run all actions, sends & deletes without asking',
-                ],
-                allowCustom: false,
-                defaultIndex: executionMode === 'smart' ? 1 : executionMode === 'turbo' ? 2 : 0,
-              });
-              if (picked.type === 'selected') {
-                nextMode = picked.index === 1 ? 'smart' : picked.index === 2 ? 'turbo' : 'ask';
-              }
-            } else if (isValidExecutionModeArg(requested)) {
-              nextMode = requested;
-            } else {
-              chatUi.onStatus('Usage: /mode [ask|smart|turbo]');
-            }
-            if (nextMode) {
-              executionMode = nextMode;
-              try { db.setAiSetting(UI_EXECUTION_MODE_SETTING_KEY, nextMode); } catch { /* ignore */ }
-              chatUi.onStatus(`Permission mode set to: ${formatExecutionModeLabel(nextMode, true)}`);
-              if (nextMode === 'turbo') {
-                showOneTimeTurboNotice(globalOpts, c, chatUi);
-              }
-            }
-            continue;
-          }
-          if (cmd === '/compact') {
-            const next = !chatUi.isCompact;
-            chatUi.setCompact(next);
-            try { db.setAiSetting(UI_COMPACT_SETTING_KEY, next ? '1' : '0'); } catch { /* ignore */ }
-            chatUi.onStatus(next ? 'Compact density enabled.' : 'Standard density enabled.');
-            continue;
-          }
-          if (cmd === '/manual') {
-            pendingManualRedirect = true;
-            break;
-          }
-          if (cmd === '/auto') {
-            try {
-              const msg = await switchToAutoMode();
-              chatUi.onStatus(msg);
-            } catch (err) {
-              chatUi.onError(err instanceof Error ? err.message : String(err));
-            }
-            continue;
-          }
-          if (cmd === '/model') {
-            try {
-              await chatUi.withSuspendedRawMode(() =>
-                runChangeGeminiModel({ globalOpts, interactive: true, c })
-              );
-              activeAiConfig = resolveAiConfig({
-                configPath: globalOpts.configPath,
-                ignoreConfig: globalOpts.ignoreConfig,
-              });
-              chatUi.onStatus(
-                `Active model: ${activeAiConfig.modelMode === 'auto' ? `Auto · ${activeAiConfig.chat.model}` : activeAiConfig.chat.model}`
-              );
-            } catch (err) {
-              if (!(err instanceof CliCancelledError)) {
-                chatUi.onError(err instanceof Error ? err.message : String(err));
-              }
-            }
-            continue;
-          }
-          if (cmd === '/status') {
-            try {
-              await chatUi.withSuspendedRawMode(() =>
-                runGeminiStatusCheck({ cached: false, globalOpts, interactive: false, c })
-              );
-            } catch (err) {
-              chatUi.onError(err instanceof Error ? err.message : String(err));
-            }
-            continue;
-          }
-          chatUi.onStatus(`Unknown command "${cmd}". Type /help for available commands.`);
           continue;
         }
 
@@ -1881,6 +2243,9 @@ export async function executeAgentAction(
         // Standard prompt submission (hard error boundary keeps chat alive across ALL errors)
         chatUi.onUserMessage(input.text);
         let reqToRun = input.text;
+        let turnToolCalls = 0;
+        let turnLlmCalls = 0;
+        const turnExcludedModels = new Set<string>();
         while (reqToRun) {
           let outcome: AgentRequestOutcome;
           try {
@@ -1896,8 +2261,15 @@ export async function executeAgentAction(
               c,
               chatUi,
               pinnedAccount,
+              initialToolCalls: turnToolCalls,
+              initialLlmCalls: turnLlmCalls,
+              excludedModels: turnExcludedModels.size > 0 ? Array.from(turnExcludedModels) : undefined,
+              onAppControl: executeAppControl,
               onEquivalentCommand: (eqCmd) => {
                 lastEquivalentCommand = eqCmd;
+              },
+              onAssistantReply: (replyText) => {
+                lastAssistantReply = replyText;
               },
               onActiveModelChange: (modelId) => {
                 if (activeAiConfig.modelMode === 'auto' && modelId && modelId !== activeAiConfig.chat.model) {
@@ -1954,6 +2326,19 @@ export async function executeAgentAction(
             outcome = { status: 'error', reason: safeErr };
           }
 
+          if (typeof outcome.toolCallsMade === 'number') {
+            turnToolCalls = Math.max(turnToolCalls, outcome.toolCallsMade);
+          }
+          if (typeof outcome.llmCallsMade === 'number') {
+            turnLlmCalls = Math.max(turnLlmCalls, outcome.llmCallsMade);
+          }
+
+          if (outcome.exit) {
+            pendingManualRedirect = false;
+            return;
+          }
+          if (outcome.manual || pendingManualRedirect) break;
+
           if (outcome.status === 'missing_prerequisite' && outcome.missingPrerequisite) {
             if (!sessionMemory.getPendingIntent()) {
               sessionMemory.setPendingIntent({
@@ -1987,29 +2372,41 @@ export async function executeAgentAction(
             break;
           }
 
-          if (outcome.status !== 'error') break;
+          if (outcome.status !== 'error' && outcome.status !== 'max_turns') break;
 
           const reason = outcome.reason || 'Gemini could not complete this request.';
           chatUi.onError(reason);
+          const menu = buildErrorRecoveryOptions(outcome);
           const recovery = await chatUi.askChoice({
             title: 'How would you like to continue?',
-            options: [
-              'Retry',
-              'Switch to Auto mode',
-              'Change model',
-              'Open Manual menu',
-              'Cancel turn',
-            ],
+            options: menu.options,
             allowCustom: false,
             defaultIndex: 0,
           });
-          if (recovery.type !== 'selected' || recovery.index === 4) {
+          if (recovery.type !== 'selected') break;
+          const actionId = menu.ids[recovery.index];
+          if (actionId === 'cancel' || !actionId) break;
+          if (actionId === 'partial') {
+            const summaryText =
+              outcome.partialSummary ||
+              'No tool results were gathered before reaching the step limit.';
+            chatUi.onAssistantMessage(summaryText, { localFastPath: true, totalTokens: 0 });
+            lastAssistantReply = summaryText;
             break;
           }
-          if (recovery.index === 0) {
+          if (actionId === 'scan_range') {
+            reqToRun = `Use msg.scan_range ONCE (do not loop msg.read) to answer: ${input.text}`;
+            turnToolCalls = 0;
+            turnLlmCalls = 0;
             continue;
           }
-          if (recovery.index === 1) {
+          if (actionId === 'retry') {
+            continue;
+          }
+          if (actionId === 'switch_auto') {
+            if (activeAiConfig.chat.model) {
+              turnExcludedModels.add(activeAiConfig.chat.model);
+            }
             try {
               const msg = await switchToAutoMode(reason);
               chatUi.onStatus(msg);
@@ -2018,7 +2415,7 @@ export async function executeAgentAction(
             }
             continue;
           }
-          if (recovery.index === 2) {
+          if (actionId === 'change_model') {
             try {
               await chatUi.withSuspendedRawMode(() =>
                 runChangeGeminiModel({ globalOpts, interactive: true, c })
@@ -2034,7 +2431,7 @@ export async function executeAgentAction(
             }
             continue;
           }
-          if (recovery.index === 3) {
+          if (actionId === 'manual') {
             pendingManualRedirect = true;
             reqToRun = '';
             break;
@@ -2074,6 +2471,15 @@ export async function executeAgentAction(
     currentRequest = String(typed).trim();
   }
 
+  const fallbackAppControl = buildSharedAppControlDispatcher({
+    getLastCommand: () => '',
+    getLastReply: () => '',
+    resetSessionStats: () => {
+      sessionTokens = 0;
+      localSavedCount = 0;
+    },
+  });
+
   try {
     await runAgentSessionWithRecovery({
       initialRequest: currentRequest,
@@ -2091,6 +2497,7 @@ export async function executeAgentAction(
           pool,
           c,
           pinnedAccount,
+          onAppControl: fallbackAppControl,
         }),
       onErrorDisplay: (reason) => {
         clearActiveProgress();

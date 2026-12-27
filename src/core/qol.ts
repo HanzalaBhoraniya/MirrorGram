@@ -38,6 +38,8 @@ export interface NormalizedDialogItem {
   topMessageId: number;
   lastMessageDateSec: number;
   lastMessageText: string;
+  folderId: number;
+  isArchived: boolean;
   entity: unknown;
   inputEntity: Api.TypeEntityLike;
 }
@@ -47,6 +49,8 @@ export interface RawDialogLike {
   name?: string;
   title?: string;
   unreadCount?: number;
+  folderId?: number;
+  archived?: boolean;
   isUser?: boolean;
   isGroup?: boolean;
   isChannel?: boolean;
@@ -70,6 +74,7 @@ export interface RawDialogLike {
   inputEntity?: Api.TypeEntityLike;
   dialog?: {
     topMessage?: number;
+    folderId?: number;
     notifySettings?: {
       silent?: boolean;
       muteUntil?: number;
@@ -331,6 +336,9 @@ export function normalizeDialogItem(
 
   const muteUntil = Number(dialog.dialog?.notifySettings?.muteUntil || 0);
   const muted = isDialogMuted(dialog.dialog?.notifySettings, nowSec);
+  const rawFolderId = Number(dialog.folderId ?? dialog.dialog?.folderId ?? (dialog.archived ? 1 : 0));
+  const folderId = Number.isFinite(rawFolderId) && rawFolderId > 0 ? Math.trunc(rawFolderId) : 0;
+  const isArchived = Boolean(dialog.archived || folderId === 1);
   const msgText = String(dialog.message?.message ?? dialog.message?.text ?? '').trim();
 
   return {
@@ -350,6 +358,8 @@ export function normalizeDialogItem(
     topMessageId: Math.max(0, Number(dialog.dialog?.topMessage || dialog.message?.id || 0)),
     lastMessageDateSec: Math.max(0, Number(dialog.message?.date || 0)),
     lastMessageText: msgText,
+    folderId,
+    isArchived,
     entity,
     inputEntity: (dialog.inputEntity || entity || rawId) as Api.TypeEntityLike,
   };
