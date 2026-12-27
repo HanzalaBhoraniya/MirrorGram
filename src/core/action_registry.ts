@@ -190,13 +190,13 @@ export const DOMAIN_SUMMARIES: readonly DomainSummaryInfo[] = [
   { domain: 'inbox', summary: 'Unread DMs/chats, mark_read, mute/unmute dialogs', status: 'core' },
   { domain: 'launch', summary: 'Group rules/slowmode/perms/mod-bot preflight', status: 'core' },
   { domain: 'ai', summary: 'Gemini status, index, ask, digest, transcribe', status: 'core' },
-  { domain: 'clean', summary: 'Delete or count/preview own msgs, service notices & deleted-account DMs in a chat/account (not channel declutter).', status: 'core' },
+  { domain: 'clean', summary: 'Delete or count/preview own msgs, service & deleted DMs. Does NOT find, mute, archive, or leave channels.', status: 'core' },
   { domain: 'broadcast', summary: 'Paced DM campaigns (dry-run first)', status: 'core' },
   { domain: 'away', summary: 'DM auto-responder', status: 'core' },
   { domain: 'schedule', summary: 'List/add/remove scheduled msgs', status: 'core' },
   { domain: 'note', summary: 'Save note/file to Saved Messages', status: 'core' },
   { domain: 'group', summary: 'Broadcast contact groups CRUD', status: 'core' },
-  { domain: 'app', summary: 'UI controls (mode, model, auto, status, tokens, memory, theme, copy, clear, compact, help, exit) & session.recall', status: 'core' },
+  { domain: 'app', summary: 'UI controls (in [APP CONTROLS]) & session.recall', status: 'core' },
 ];
 
 const SHELL_META_RE = /[;&|`$<>]|\$\(|[\r\n\0]/;
