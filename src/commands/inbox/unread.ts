@@ -66,12 +66,14 @@ export function filterUnreadDialogs(
   return filtered.slice(0, limit);
 }
 
-function serializeUnreadDialog(
+export function serializeUnreadDialog(
   d: NormalizedDialogItem,
-  compact: boolean
+  compact: boolean,
+  accountLabel?: string
 ): Record<string, unknown> {
   if (compact) {
     return {
+      ...(accountLabel ? { account: accountLabel } : {}),
       id: d.id,
       title: d.title,
       type: d.type,
@@ -80,6 +82,7 @@ function serializeUnreadDialog(
     };
   }
   return {
+    ...(accountLabel ? { account: accountLabel } : {}),
     id: d.id,
     title: d.title,
     ...(d.username ? { username: `@${d.username}` } : {}),
@@ -175,7 +178,9 @@ export function registerInboxUnreadCommand(inboxCmd: Command): void {
                 top_unread: unread[0]
                   ? { id: unread[0].id, title: unread[0].title, unread_count: unread[0].unreadCount }
                   : null,
-                dialogs: unread.slice(0, compact ? Math.min(limit, 15) : limit).map((d) => serializeUnreadDialog(d, compact)),
+                dialogs: unread
+                  .slice(0, compact ? Math.min(limit, 15) : limit)
+                  .map((d) => serializeUnreadDialog(d, compact, accountDisplayName(acc))),
               };
             } finally {
               await forceDisconnectTelegramClient(client);
@@ -264,7 +269,7 @@ export function registerInboxUnreadCommand(inboxCmd: Command): void {
                   },
                 }
               : {}),
-            dialogs: unread.map((d) => serializeUnreadDialog(d, compact)),
+            dialogs: unread.map((d) => serializeUnreadDialog(d, compact, accountDisplayName(account))),
           });
           return;
         }

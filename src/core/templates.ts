@@ -3,6 +3,7 @@ import path from 'path';
 import { db } from './db.ts';
 
 export const DEFAULT_OUTPUT_TEMPLATE = './Downloads/%(channel)s/%(date)s_%(id)s.%(ext)s';
+export const DEFAULT_PRESERVE_OUTPUT_TEMPLATE = './Downloads/%(channel)s/%(id)s_%(title)s.%(ext)s';
 
 const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 

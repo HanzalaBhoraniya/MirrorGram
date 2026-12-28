@@ -7,7 +7,6 @@ import {
   accountDisplayName,
   ensureConnected,
   forceDisconnectTelegramClient,
-  resolveChannelForAccount,
 } from '../../../server/telegramClient.ts';
 import { callAiChat, resolveAiConfig } from '../../core/ai_client.ts';
 import { connectAccountClient } from '../../core/broadcaster.ts';
@@ -323,6 +322,96 @@ export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
   return tools;
 }
 
+export function parseStrictPositiveInt(
+  raw: unknown,
+  fieldName: string,
+  opts: { min?: number; max?: number; defaultValue?: number } = {}
+): { ok: true; value: number } | { ok: false; error: string } {
+  const min = opts.min ?? 1;
+  if (raw === undefined || raw === null || raw === '') {
+    if (opts.defaultValue !== undefined) {
+      return { ok: true, value: opts.defaultValue };
+    }
+    return { ok: false, error: `${fieldName} must be a positive integer.` };
+  }
+  let n: number;
+  if (typeof raw === 'number') {
+    n = raw;
+  } else if (typeof raw === 'string') {
+    const cleaned = raw.trim().replace(/^#/, '');
+    if (!cleaned) {
+      return { ok: false, error: `${fieldName} must be a positive integer.` };
+    }
+    n = Number(cleaned);
+  } else {
+    return { ok: false, error: `${fieldName} must be a positive integer.` };
+  }
+  if (!Number.isFinite(n) || !Number.isInteger(n)) {
+    return { ok: false, error: `${fieldName} must be an integer (got ${String(raw)}).` };
+  }
+  if (n < min) {
+    return { ok: false, error: `${fieldName} must be >= ${min} (got ${n}).` };
+  }
+  if (opts.max !== undefined && n > opts.max) {
+    return { ok: false, error: `${fieldName} must be <= ${opts.max} (got ${n}).` };
+  }
+  return { ok: true, value: n };
+}
+
+export function formatAiAskContext(
+  hits: Array<{ chat_title?: string | null; chat_id: string; msg_id: number; date_iso?: string | null; text_content: string }>
+): string {
+  return hits
+    .map((h) => `[#${h.msg_id}] (${h.chat_title || h.chat_id} ${h.date_iso || ''}) ${h.text_content}`)
+    .join('\n');
+}
+
+export function parseDownloadMediaOutput(rawOut: string, dryRun: boolean): Record<string, unknown> {
+  const trimmed = rawOut.trim();
+  if (!trimmed) {
+    return {
+      ok: true,
+      dry_run: dryRun,
+      ...(dryRun ? { hint: 'Dry-run preview only. Pass confirm: true to download.' } : {}),
+    };
+  }
+  const tryParseObject = (text: string): Record<string, unknown> | null => {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryParseObject(trimmed);
+  if (direct) {
+    return dryRun
+      ? { ...direct, hint: 'Dry-run preview only. Pass confirm: true to download.' }
+      : direct;
+  }
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const sliced = tryParseObject(trimmed.slice(firstBrace, lastBrace + 1));
+    if (sliced) {
+      return dryRun
+        ? { ...sliced, hint: 'Dry-run preview only. Pass confirm: true to download.' }
+        : sliced;
+    }
+  }
+  const lastLine = trimmed.split(/\r?\n/).filter(Boolean).pop() || '';
+  const tailParsed = tryParseObject(lastLine);
+  if (tailParsed) {
+    return dryRun
+      ? { ...tailParsed, hint: 'Dry-run preview only. Pass confirm: true to download.' }
+      : tailParsed;
+  }
+  return { ok: true, dry_run: dryRun, raw: trimmed.slice(0, 1000) };
+}
+
 function asToolTextResult(data: unknown, isError = false) {
   return {
     content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
@@ -360,6 +449,25 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
   const resolveMcpAccountParam = async (args: Record<string, unknown>): Promise<string> => {
     const acc = await resolveMcpAccount(args);
     return acc.phone;
+  };
+  const accountLocks = new Map<string, Promise<void>>();
+  const withAccountLock = async <T>(accountKey: string, fn: () => Promise<T>): Promise<T> => {
+    const prev = accountLocks.get(accountKey) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => next);
+    accountLocks.set(accountKey, chained);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (accountLocks.get(accountKey) === chained) {
+        accountLocks.delete(accountKey);
+      }
+    }
   };
   const tools = buildMcpToolsList(allowSend);
 
@@ -405,15 +513,17 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         return asToolTextResult({ error: 'Missing required "query" string parameter.' }, true);
       }
       const accountPhone = await resolveMcpAccountParam(args);
-      const res = await withMcpClientPool(async (pool) => {
-        const target = await resolvePeerRecord(query, pool, { account: accountPhone });
-        return {
-          peer: target.peer,
-          title: target.title,
-          type: target.type,
-          username: target.username ? `@${String(target.username).replace(/^@+/, '')}` : null,
-        };
-      });
+      const res = await withAccountLock(accountPhone, () =>
+        withMcpClientPool(async (pool) => {
+          const target = await resolvePeerRecord(query, pool, { account: accountPhone });
+          return {
+            peer: target.peer,
+            title: target.title,
+            type: target.type,
+            username: target.username ? `@${String(target.username).replace(/^@+/, '')}` : null,
+          };
+        })
+      );
       return asToolTextResult(res);
     }
 
@@ -425,8 +535,15 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
       const chatId = typeof args.chat_id === 'string' && args.chat_id.trim()
         ? resolveChatIdFromInput(args.chat_id)
         : undefined;
-      const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(50, Math.floor(args.limit))) : 15;
-      const hits = db.searchAiArchive(query, { chatId, limit });
+      const limitParsed = parseStrictPositiveInt(args.limit, 'limit', {
+        min: 1,
+        max: 50,
+        defaultValue: 15,
+      });
+      if (!limitParsed.ok) {
+        return asToolTextResult({ error: limitParsed.error }, true);
+      }
+      const hits = db.searchAiArchive(query, { chatId, limit: limitParsed.value });
       return asToolTextResult({ query, count: hits.length, hits });
     }
 
@@ -435,33 +552,80 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
       if (!peer) {
         return asToolTextResult({ error: 'Missing required "peer" string parameter.' }, true);
       }
+      const rawFrom = args.from_id ?? args.fromId;
+      const rawTo = args.to_id ?? args.toId;
+      const useScanRange =
+        Boolean(args.scan_range) || rawFrom !== undefined || rawTo !== undefined;
+
+      if (useScanRange) {
+        const fromParsed = parseStrictPositiveInt(rawFrom, 'from_id', { min: 1 });
+        if (!fromParsed.ok) {
+          return asToolTextResult({ error: fromParsed.error }, true);
+        }
+        let toId: number | undefined;
+        if (rawTo !== undefined && rawTo !== null && rawTo !== '') {
+          const toParsed = parseStrictPositiveInt(rawTo, 'to_id', { min: 1 });
+          if (!toParsed.ok) {
+            return asToolTextResult({ error: toParsed.error }, true);
+          }
+          if (toParsed.value < fromParsed.value) {
+            return asToolTextResult(
+              { error: `from_id (${fromParsed.value}) must be <= to_id (${toParsed.value}).` },
+              true
+            );
+          }
+          toId = toParsed.value;
+        }
+        const limitParsed = parseStrictPositiveInt(args.limit, 'limit', {
+          min: 1,
+          max: 500,
+          defaultValue: toId !== undefined ? Math.min(500, Math.max(1, toId - fromParsed.value + 1)) : 250,
+        });
+        if (!limitParsed.ok) {
+          return asToolTextResult({ error: limitParsed.error }, true);
+        }
+        const accountPhone = await resolveMcpAccountParam(args);
+        const res = await withAccountLock(accountPhone, () =>
+          withMcpClientPool((pool) =>
+            scanMessageRangeInPeer(
+              {
+                peer,
+                fromId: fromParsed.value,
+                toId,
+                maxMessages: limitParsed.value,
+                aggregate_only: Boolean(args.aggregate_only),
+                account: accountPhone,
+              },
+              pool
+            )
+          )
+        );
+        return asToolTextResult(res);
+      }
+
+      const limitParsed = parseStrictPositiveInt(args.limit, 'limit', {
+        min: 1,
+        max: 100,
+        defaultValue: 15,
+      });
+      if (!limitParsed.ok) {
+        return asToolTextResult({ error: limitParsed.error }, true);
+      }
       const accountPhone = await resolveMcpAccountParam(args);
-      const useScanRange = Boolean(args.scan_range) || (args.from_id !== undefined && args.to_id !== undefined);
-      const res = await withMcpClientPool(async (pool) => {
-        if (useScanRange) {
-          return await scanMessageRangeInPeer(
+      const res = await withAccountLock(accountPhone, () =>
+        withMcpClientPool((pool) =>
+          readMessagesInPeer(
             {
               peer,
-              from_id: args.from_id,
-              to_id: args.to_id,
-              limit: args.limit,
+              ids: args.ids,
+              limit: limitParsed.value,
               aggregate_only: Boolean(args.aggregate_only),
               account: accountPhone,
             },
             pool
-          );
-        }
-        return await readMessagesInPeer(
-          {
-            peer,
-            ids: args.ids,
-            limit: args.limit ?? 15,
-            aggregate_only: Boolean(args.aggregate_only),
-            account: accountPhone,
-          },
-          pool
-        );
-      });
+          )
+        )
+      );
       return asToolTextResult(res);
     }
 
@@ -486,11 +650,16 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
       const chatId = typeof args.chat_id === 'string' && args.chat_id.trim()
         ? resolveChatIdFromInput(args.chat_id)
         : undefined;
-      const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(30, Math.floor(args.limit))) : 12;
-      const hits = db.searchAiArchive(question, { chatId, limit });
-      const contextText = hits
-        .map((h, i) => `[${i + 1}] (${h.chat_title || h.chat_id} #${h.msg_id} ${h.date_iso || ''}) ${h.text_content}`)
-        .join('\n');
+      const limitParsed = parseStrictPositiveInt(args.limit, 'limit', {
+        min: 1,
+        max: 30,
+        defaultValue: 12,
+      });
+      if (!limitParsed.ok) {
+        return asToolTextResult({ error: limitParsed.error }, true);
+      }
+      const hits = db.searchAiArchive(question, { chatId, limit: limitParsed.value });
+      const contextText = formatAiAskContext(hits);
       const aiConfig = resolveAiConfig({
         configPath: options.configPath,
         ignoreConfig: options.ignoreConfig,
@@ -503,7 +672,7 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
           {
             role: 'system',
             content:
-              'Answer concisely using ONLY the provided local Telegram archive snippets. Cite [#msg_id]. If not found in snippets, say so honestly.',
+              'Answer concisely using ONLY the provided local Telegram archive snippets. Cite the exact [#<msg_id>] label shown before each snippet (e.g. [#3]). If not found in snippets, say so honestly.',
           },
           {
             role: 'user',
@@ -525,7 +694,15 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
       if (!chanInput) {
         return asToolTextResult({ error: 'Missing required "channel" string.' }, true);
       }
-      const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(100, Math.floor(args.limit))) : 20;
+      const limitParsed = parseStrictPositiveInt(args.limit, 'limit', {
+        min: 1,
+        max: 100,
+        defaultValue: 20,
+      });
+      if (!limitParsed.ok) {
+        return asToolTextResult({ error: limitParsed.error }, true);
+      }
+      const limit = limitParsed.value;
       const sourceMode = args.source === 'telegram' ? 'telegram' : 'local';
 
       if (sourceMode === 'local') {
@@ -534,62 +711,68 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         return asToolTextResult({ source: 'local', chat_id: chatId, count: rows.length, messages: rows });
       }
 
-      const account = await resolveMcpAccount(args);
-      const { client } = await connectAccountClient(account);
-      try {
-        await ensureConnected(client);
-        const resolved = resolveChannelTarget(chanInput);
-        const peer = resolved.matched
-          ? (
-              await resolveChannelForAccount(
-                client,
-                account,
-                db.getChannel(Number(resolved.channel.channel_id), resolved.channel.channel_type)!
-              )
-            ).peer
-          : await client.getEntity(chanInput);
-        const msgs: Array<{ id: number; date: string; text: string }> = [];
-        for await (const m of client.iterMessages(peer as never, { limit })) {
-          if (!(m instanceof Api.Message)) continue;
-          msgs.push({
-            id: m.id,
-            date: m.date ? new Date(m.date * 1000).toISOString() : '',
-            text: m.message || '',
-          });
-        }
-        return asToolTextResult({ source: 'telegram', count: msgs.length, messages: msgs });
-      } finally {
-        await forceDisconnectTelegramClient(client);
-      }
+      const accountPhone = await resolveMcpAccountParam(args);
+      const result = await withAccountLock(accountPhone, () =>
+        withMcpClientPool(async (pool) => {
+          const target = await resolvePeerRecord(chanInput, pool, { account: accountPhone });
+          const msgs: Array<{ id: number; date: string; text: string }> = [];
+          for await (const m of target.client.iterMessages(target.inputPeer, { limit })) {
+            if (!(m instanceof Api.Message)) continue;
+            msgs.push({
+              id: m.id,
+              date: m.date ? new Date(m.date * 1000).toISOString() : '',
+              text: m.message || '',
+            });
+          }
+          return {
+            source: 'telegram',
+            peer: target.peer,
+            title: target.title,
+            count: msgs.length,
+            messages: msgs,
+          };
+        })
+      );
+      return asToolTextResult(result);
     }
 
     if (name === 'list_unread') {
       const typeFilter = (typeof args.type === 'string' ? args.type : 'all') as DialogCategory | 'all';
-      const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(100, Math.floor(args.limit))) : 25;
-      const account = await resolveMcpAccount(args);
-      const { client } = await connectAccountClient(account);
-      try {
-        await ensureConnected(client);
-        const rawDialogs = (await client.getDialogs({ limit: 300 })) as unknown as RawDialogLike[];
-        const unread = rawDialogs
-          .map((d) => normalizeDialogItem(d))
-          .filter((d): d is NonNullable<typeof d> => d !== null)
-          .filter((d) => d.unreadCount > 0)
-          .filter((d) => (typeFilter === 'all' ? true : d.type === typeFilter))
-          .slice(0, limit)
-          .map((d) => ({
-            id: d.id,
-            title: d.title,
-            username: d.username ? `@${d.username}` : null,
-            type: d.type,
-            unread_count: d.unreadCount,
-            muted: d.muted,
-            preview: d.lastMessageText,
-          }));
-        return asToolTextResult({ count: unread.length, dialogs: unread });
-      } finally {
-        await forceDisconnectTelegramClient(client);
+      const limitParsed = parseStrictPositiveInt(args.limit, 'limit', {
+        min: 1,
+        max: 100,
+        defaultValue: 25,
+      });
+      if (!limitParsed.ok) {
+        return asToolTextResult({ error: limitParsed.error }, true);
       }
+      const limit = limitParsed.value;
+      const account = await resolveMcpAccount(args);
+      return await withAccountLock(account.phone, async () => {
+        const { client } = await connectAccountClient(account);
+        try {
+          await ensureConnected(client);
+          const rawDialogs = (await client.getDialogs({ limit: 300 })) as unknown as RawDialogLike[];
+          const unread = rawDialogs
+            .map((d) => normalizeDialogItem(d))
+            .filter((d): d is NonNullable<typeof d> => d !== null)
+            .filter((d) => d.unreadCount > 0)
+            .filter((d) => (typeFilter === 'all' ? true : d.type === typeFilter))
+            .slice(0, limit)
+            .map((d) => ({
+              id: d.id,
+              title: d.title,
+              username: d.username ? `@${d.username}` : null,
+              type: d.type,
+              unread_count: d.unreadCount,
+              muted: d.muted,
+              preview: d.lastMessageText,
+            }));
+          return asToolTextResult({ count: unread.length, dialogs: unread });
+        } finally {
+          await forceDisconnectTelegramClient(client);
+        }
+      });
     }
 
     if (name === 'draft_reply') {
@@ -644,7 +827,15 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
       if (!channel) {
         return asToolTextResult({ error: 'Missing required "channel" string.' }, true);
       }
-      const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(200, Math.floor(args.limit))) : 50;
+      const limitParsed = parseStrictPositiveInt(args.limit, 'limit', {
+        min: 1,
+        max: 200,
+        defaultValue: 50,
+      });
+      if (!limitParsed.ok) {
+        return asToolTextResult({ error: limitParsed.error }, true);
+      }
+      const limit = limitParsed.value;
       const lang = typeof args.lang === 'string' ? args.lang.trim() : undefined;
       const chatId = resolveChatIdFromInput(channel);
       const rows = db.getRecentAiArchiveMessages(chatId, limit).reverse();
@@ -684,17 +875,19 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
       }
 
       const account = await resolveMcpAccount(args);
-      const { client } = await connectAccountClient(account);
-      try {
-        await ensureConnected(client);
-        const sent = await client.sendMessage(target, {
-          message,
-          replyTo,
-        });
-        return asToolTextResult({ ok: true, sent_msg_id: sent.id, target });
-      } finally {
-        await forceDisconnectTelegramClient(client);
-      }
+      return await withAccountLock(account.phone, async () => {
+        const { client } = await connectAccountClient(account);
+        try {
+          await ensureConnected(client);
+          const sent = await client.sendMessage(target, {
+            message,
+            replyTo,
+          });
+          return asToolTextResult({ ok: true, sent_msg_id: sent.id, target });
+        } finally {
+          await forceDisconnectTelegramClient(client);
+        }
+      });
     }
 
     if (name === 'mark_read') {
@@ -703,8 +896,10 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         return asToolTextResult({ error: 'Missing required "peer" string.' }, true);
       }
       const accountPhone = await resolveMcpAccountParam(args);
-      const res = await withMcpClientPool((pool) =>
-        setDialogUnreadFlag({ peer, unread: args.unread === true, account: accountPhone }, pool, false)
+      const res = await withAccountLock(accountPhone, () =>
+        withMcpClientPool((pool) =>
+          setDialogUnreadFlag({ peer, unread: args.unread === true, account: accountPhone }, pool, false)
+        )
       );
       return asToolTextResult(res);
     }
@@ -717,8 +912,10 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         return asToolTextResult({ error: 'Require peer, integer id, and non-empty message.' }, true);
       }
       const accountPhone = await resolveMcpAccountParam(args);
-      const res = await withMcpClientPool((pool) =>
-        editMessageInPeer({ peer, id: msgId, text: message, account: accountPhone }, pool, false)
+      const res = await withAccountLock(accountPhone, () =>
+        withMcpClientPool((pool) =>
+          editMessageInPeer({ peer, id: msgId, text: message, account: accountPhone }, pool, false)
+        )
       );
       return asToolTextResult(res);
     }
@@ -731,11 +928,13 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         return asToolTextResult({ error: 'Require from, to, and non-empty ids array.' }, true);
       }
       const accountPhone = await resolveMcpAccountParam(args);
-      const res = await withMcpClientPool((pool) =>
-        forwardMessagesBetweenPeers(
-          { from, to, ids, drop_author: Boolean(args.drop_author), account: accountPhone },
-          pool,
-          false
+      const res = await withAccountLock(accountPhone, () =>
+        withMcpClientPool((pool) =>
+          forwardMessagesBetweenPeers(
+            { from, to, ids, drop_author: Boolean(args.drop_author), account: accountPhone },
+            pool,
+            false
+          )
         )
       );
       return asToolTextResult(res);
@@ -749,8 +948,10 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
       }
       const dryRun = args.confirm !== true;
       const accountPhone = await resolveMcpAccountParam(args);
-      const res = await withMcpClientPool((pool) =>
-        deleteMessagesInPeer({ peer, ids, account: accountPhone }, pool, dryRun)
+      const res = await withAccountLock(accountPhone, () =>
+        withMcpClientPool((pool) =>
+          deleteMessagesInPeer({ peer, ids, account: accountPhone }, pool, dryRun)
+        )
       );
       return asToolTextResult(
         dryRun
@@ -773,52 +974,46 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
       }
       const dryRun = args.confirm !== true;
       const accountPhone = await resolveMcpAccountParam(args);
-      const captured: string[] = [];
-      const origWrite = process.stdout.write.bind(process.stdout);
-      try {
-        process.stdout.write = ((chunk: unknown) => {
-          captured.push(String(chunk));
-          return true;
-        }) as typeof process.stdout.write;
-        await runDownloadWithOptions(
-          {
-            source,
-            from: args.from !== undefined ? String(args.from) : undefined,
-            to: args.to !== undefined ? String(args.to) : undefined,
-            dir,
-            output: typeof args.output === 'string' ? args.output : undefined,
-            preserveNames: Boolean(args.preserve_names),
-            types: typeof args.types === 'string' ? args.types : undefined,
-            threads: args.threads !== undefined ? String(args.threads) : undefined,
-            accounts: accountPhone,
-          },
-          {
-            json: true,
-            yes: true,
-            dryRun,
-            color: false,
-            noAnim: true,
-            configPath: options.configPath,
-            ignoreConfig: Boolean(options.ignoreConfig),
-            config: loadMirrorGramConfig({
+      const rawOut = await withAccountLock(accountPhone, async () => {
+        const captured: string[] = [];
+        const origWrite = process.stdout.write.bind(process.stdout);
+        try {
+          process.stdout.write = ((chunk: unknown) => {
+            captured.push(String(chunk));
+            return true;
+          }) as typeof process.stdout.write;
+          await runDownloadWithOptions(
+            {
+              source,
+              from: args.from !== undefined ? String(args.from) : undefined,
+              to: args.to !== undefined ? String(args.to) : undefined,
+              dir,
+              output: typeof args.output === 'string' ? args.output : undefined,
+              preserveNames: Boolean(args.preserve_names),
+              types: typeof args.types === 'string' ? args.types : undefined,
+              threads: args.threads !== undefined ? String(args.threads) : undefined,
+              accounts: accountPhone,
+            },
+            {
+              json: true,
+              yes: true,
+              dryRun,
+              color: false,
+              noAnim: true,
               configPath: options.configPath,
               ignoreConfig: Boolean(options.ignoreConfig),
-            }),
-          }
-        );
-      } finally {
-        process.stdout.write = origWrite;
-      }
-      const rawOut = captured.join('').trim();
-      const lastLine = rawOut.split(/\r?\n/).filter(Boolean).pop() || '{}';
-      try {
-        const parsed = JSON.parse(lastLine);
-        return asToolTextResult(
-          dryRun ? { ...parsed, hint: 'Dry-run preview only. Pass confirm: true to download.' } : parsed
-        );
-      } catch {
-        return asToolTextResult({ ok: true, dry_run: dryRun, raw: rawOut.slice(0, 1000) });
-      }
+              config: loadMirrorGramConfig({
+                configPath: options.configPath,
+                ignoreConfig: Boolean(options.ignoreConfig),
+              }),
+            }
+          );
+        } finally {
+          process.stdout.write = origWrite;
+        }
+        return captured.join('').trim();
+      });
+      return asToolTextResult(parseDownloadMediaOutput(rawOut, dryRun));
     }
 
     return asToolTextResult({ error: `Unknown tool: ${name}` }, true);
@@ -918,7 +1113,10 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
   };
 }
 
-function writeJsonLine(output: NodeJS.WritableStream, payload: JsonRpcResponse): Promise<void> {
+function writeJsonLine(
+  output: NodeJS.WritableStream,
+  payload: JsonRpcResponse | JsonRpcResponse[]
+): Promise<void> {
   const line = `${JSON.stringify(payload)}\n`;
   return new Promise<void>((resolve) => {
     let settled = false;
@@ -971,10 +1169,22 @@ export async function runMcpStdioLoop(
       resolve();
     };
 
+    const dispatchSingle = async (item: unknown): Promise<JsonRpcResponse | null> => {
+      const req = item as JsonRpcRequest | null | undefined;
+      if (!req || typeof req !== 'object' || typeof req.method !== 'string') {
+        return {
+          jsonrpc: '2.0',
+          id: (req && typeof req === 'object' ? req.id : null) ?? null,
+          error: { code: -32600, message: 'Invalid Request.' },
+        };
+      }
+      return await handler(req);
+    };
+
     const processLine = async (trimmed: string) => {
-      let req: JsonRpcRequest;
+      let parsed: unknown;
       try {
-        req = JSON.parse(trimmed) as JsonRpcRequest;
+        parsed = JSON.parse(trimmed);
       } catch {
         await writeJsonLine(output, {
           jsonrpc: '2.0',
@@ -984,16 +1194,27 @@ export async function runMcpStdioLoop(
         return;
       }
 
-      if (!req || typeof req !== 'object' || typeof req.method !== 'string') {
-        await writeJsonLine(output, {
-          jsonrpc: '2.0',
-          id: req?.id ?? null,
-          error: { code: -32600, message: 'Invalid Request.' },
-        });
+      if (Array.isArray(parsed)) {
+        if (parsed.length === 0) {
+          await writeJsonLine(output, {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: 'Invalid Request: empty batch.' },
+          });
+          return;
+        }
+        const responses: JsonRpcResponse[] = [];
+        for (const item of parsed) {
+          const resp = await dispatchSingle(item);
+          if (resp) responses.push(resp);
+        }
+        if (responses.length > 0) {
+          await writeJsonLine(output, responses);
+        }
         return;
       }
 
-      const resp = await handler(req);
+      const resp = await dispatchSingle(parsed);
       if (resp) {
         await writeJsonLine(output, resp);
       }

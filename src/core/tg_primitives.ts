@@ -977,17 +977,31 @@ export async function scanMessageRangeInPeer(
   pool: Map<string, TelegramClient>
 ): Promise<ScanMessageRangeResult | CompactAggregateResult> {
   const peerQuery = String(params.peer || '');
-  const rawFrom = Number(String(params.fromId ?? '').replace(/^#/, ''));
+  const rawFromInput = params.fromId ?? params.from_id;
+  const rawFrom = Number(String(rawFromInput ?? '').replace(/^#/, ''));
   if (!Number.isInteger(rawFrom) || rawFrom <= 0) {
     throw new CliExitError('msg.scan_range requires a positive integer fromId.', 2);
   }
-  const rawTo = params.toId !== undefined && params.toId !== null && params.toId !== ''
-    ? Number(String(params.toId).replace(/^#/, ''))
-    : undefined;
-  const toId = rawTo !== undefined && Number.isInteger(rawTo) && rawTo > 0 ? rawTo : undefined;
+  const rawToInput = params.toId ?? params.to_id;
+  const rawTo =
+    rawToInput !== undefined && rawToInput !== null && rawToInput !== ''
+      ? Number(String(rawToInput).replace(/^#/, ''))
+      : undefined;
+  if (rawTo !== undefined && (!Number.isInteger(rawTo) || rawTo <= 0)) {
+    throw new CliExitError('msg.scan_range requires a positive integer toId.', 2);
+  }
+  const toId = rawTo;
   const direction: 'forward' | 'backward' =
     String(params.direction || 'forward').toLowerCase() === 'backward' ? 'backward' : 'forward';
-  const maxMessages = Math.max(1, Math.min(500, Number(params.maxMessages || 250)));
+  if (direction === 'forward' && toId !== undefined && toId < rawFrom) {
+    throw new CliExitError('msg.scan_range requires fromId <= toId for forward scans.', 2);
+  }
+  const rawMax = params.maxMessages ?? params.limit ?? 250;
+  const maxNum = Number(rawMax);
+  if (!Number.isFinite(maxNum) || !Number.isInteger(maxNum) || maxNum <= 0) {
+    throw new CliExitError('msg.scan_range requires a positive integer limit/maxMessages.', 2);
+  }
+  const maxMessages = Math.max(1, Math.min(500, maxNum));
   const aggregateOnly = Boolean(params.aggregate_only);
   const rawStopOn = Array.isArray(params.stopOn)
     ? params.stopOn.map((v) => String(v).trim().toLowerCase())

@@ -59,6 +59,7 @@ import {
 } from '../../core/swarm_downloader.ts';
 import {
   DEFAULT_OUTPUT_TEMPLATE,
+  DEFAULT_PRESERVE_OUTPUT_TEMPLATE,
   DownloadArchiveTracker,
   expandOutputTemplate,
 } from '../../core/templates.ts';
@@ -257,7 +258,9 @@ export async function runDownloadWithOptions(
     cmdOpts.output?.trim() ||
     (targetDirResolved
       ? buildDirOutputTemplate(targetDirResolved, Boolean(cmdOpts.preserveNames))
-      : DEFAULT_OUTPUT_TEMPLATE);
+      : cmdOpts.preserveNames
+        ? DEFAULT_PRESERVE_OUTPUT_TEMPLATE
+        : DEFAULT_OUTPUT_TEMPLATE);
 
   await initializeCoreStorage();
 

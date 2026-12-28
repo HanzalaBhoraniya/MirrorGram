@@ -671,10 +671,14 @@ export function buildConnectedContextSummary(): string {
   return sections.join('\n');
 }
 
-function applyPinnedAccountToArgs(
+const EXPLICIT_MULTI_ACCOUNT_RE =
+  /\b(?:all\s+accounts?|every\s+account|across\s+(?:all\s+)?accounts?|both\s+accounts?|each\s+account)\b/i;
+
+export function applyPinnedAccountToArgs(
   toolName: string,
   args: Record<string, unknown>,
-  pinnedAccount?: string
+  pinnedAccount?: string,
+  userRequest?: string
 ): { args: Record<string, unknown>; changed: boolean } {
   const cleanPin = pinnedAccount?.trim();
   if (!cleanPin) return { args, changed: false };
@@ -685,13 +689,22 @@ function applyPinnedAccountToArgs(
     return { args, changed: false };
   }
   const existing = args.account;
+  const wantsAllAccounts =
+    typeof userRequest === 'string' && EXPLICIT_MULTI_ACCOUNT_RE.test(userRequest);
   if (typeof existing === 'string' && existing.trim().length > 0) {
+    if (existing.trim().toLowerCase() === 'all' && !wantsAllAccounts) {
+      const next: Record<string, unknown> = { ...args, account: cleanPin };
+      if ('accounts' in next) delete next.accounts;
+      return { args: next, changed: true };
+    }
     return { args, changed: false };
   }
   if (existing !== undefined && existing !== null && typeof existing !== 'string') {
     return { args, changed: false };
   }
-  return { args: { ...args, account: cleanPin }, changed: true };
+  const next: Record<string, unknown> = { ...args, account: cleanPin };
+  if ('accounts' in next && !wantsAllAccounts) delete next.accounts;
+  return { args: next, changed: true };
 }
 
 export async function runAgentLoop(options: {
@@ -2313,7 +2326,8 @@ export async function runTwoStageAgentLoop(options: {
       const pinnedRead = applyPinnedAccountToArgs(
         decision.tool,
         decision.args,
-        options.pinnedAccount
+        options.pinnedAccount,
+        options.userRequest
       );
       const effectiveArgs = pinnedRead.args;
       const readCallKey = buildCanonicalToolCallKey(decision.tool, effectiveArgs);
@@ -2544,7 +2558,12 @@ export async function runTwoStageAgentLoop(options: {
 
     if (decision.type === 'confirm_plan') {
       const normalizedSteps = decision.steps.map((step) => {
-        const pinned = applyPinnedAccountToArgs(step.tool, step.params, options.pinnedAccount);
+        const pinned = applyPinnedAccountToArgs(
+          step.tool,
+          step.params,
+          options.pinnedAccount,
+          options.userRequest
+        );
         if (!pinned.changed) return step;
         const actionDef = getActionByName(step.tool);
         const rawEqCmd = actionDef ? actionDef.buildCommand(pinned.args) : step.equivalent_command;
