@@ -139,6 +139,19 @@ export interface SessionFacts {
   lastExportPath?: string;
   lastAction?: string;
   lastAccount?: string;
+  activeAccount?: string;
+}
+
+const RAW_TELEGRAM_PEER_ID_RE = /^-?\d{6,}$/;
+
+function isRawNumericPeerId(value: string): boolean {
+  return RAW_TELEGRAM_PEER_ID_RE.test(value.trim());
+}
+
+function isCanonicalAccountValue(value: string): boolean {
+  const t = value.trim();
+  if (!t) return false;
+  return /^@[A-Za-z0-9_]{3,}$/.test(t) || /^\+?\d{5,}$/.test(t);
 }
 
 const SESSION_RESET_RE = /^(?:\/clear|clear\s+memory|reset\s+chat|new\s+session)[!.?\s]*$/i;
@@ -947,6 +960,9 @@ export class SessionMemory {
     if (typeof patch.lastAccount === 'string' && patch.lastAccount.trim()) {
       this._facts.lastAccount = sanitizeAndClamp(patch.lastAccount, 60);
     }
+    if (typeof patch.activeAccount === 'string' && isCanonicalAccountValue(patch.activeAccount)) {
+      this._facts.activeAccount = sanitizeAndClamp(patch.activeAccount, 60);
+    }
     this.trimToBudget();
   }
 
@@ -1013,29 +1029,41 @@ export class SessionMemory {
     const argObj = isPlainObject(args) ? args : {};
     const patch: Partial<SessionFacts> = {};
 
-    // Channel extraction
+    // Channel extraction (never overwrite a real human title with a raw -100... ID)
     const directChannelId = resObj.channel_id ?? resObj.channelId ?? argObj.channel_id;
     const directChannelTitle = resObj.title ?? resObj.channel_title ?? resObj.channelTitle;
     if (directChannelId !== undefined && directChannelId !== null && String(directChannelId).trim()) {
-      patch.lastChannel = {
-        id: String(directChannelId),
-        title: String(directChannelTitle || argObj.channel || directChannelId),
-      };
+      const cid = String(directChannelId).trim();
+      const rawTitle = directChannelTitle ? String(directChannelTitle).trim() : '';
+      const argCh = typeof argObj.channel === 'string' ? argObj.channel.trim() : '';
+      const resolvedTitle =
+        (rawTitle && !isRawNumericPeerId(rawTitle) ? rawTitle : null) ||
+        (argCh && !isRawNumericPeerId(argCh) ? argCh : null) ||
+        this.resolveChannelTitle(cid) ||
+        cid;
+      patch.lastChannel = { id: cid, title: resolvedTitle };
     } else if (isPlainObject(resObj.channel)) {
       const cid = resObj.channel.channel_id ?? resObj.channel.id;
       const ctitle = resObj.channel.title ?? resObj.channel.username ?? cid;
       if (cid !== undefined && cid !== null && String(cid).trim()) {
-        patch.lastChannel = { id: String(cid), title: String(ctitle || cid) };
+        const cidStr = String(cid).trim();
+        const ctStr = ctitle ? String(ctitle).trim() : '';
+        patch.lastChannel = {
+          id: cidStr,
+          title: (ctStr && !isRawNumericPeerId(ctStr) ? ctStr : null) || this.resolveChannelTitle(cidStr) || cidStr,
+        };
       }
     } else if (typeof argObj.channel === 'string' && argObj.channel.trim()) {
+      const ch = argObj.channel.trim();
+      const rawTitle = directChannelTitle ? String(directChannelTitle).trim() : '';
       patch.lastChannel = {
-        id: argObj.channel.trim(),
-        title: String(directChannelTitle || argObj.channel.trim()),
+        id: ch,
+        title: (rawTitle && !isRawNumericPeerId(rawTitle) ? rawTitle : null) || this.resolveChannelTitle(ch) || ch,
       };
     } else if (toolName === 'channel.list' && Array.isArray(resObj.channels) && resObj.channels.length === 1) {
       const only = resObj.channels[0];
       if (isPlainObject(only) && (only.channel_id ?? only.id) !== undefined) {
-        const oid = String(only.channel_id ?? only.id);
+        const oid = String(only.channel_id ?? only.id).trim();
         patch.lastChannel = { id: oid, title: String(only.title || only.username || oid) };
       }
     }
@@ -1045,19 +1073,28 @@ export class SessionMemory {
     if (peerIdVal !== undefined && peerIdVal !== null && String(peerIdVal).trim()) {
       const pid = String(peerIdVal).trim();
       if (!pid.startsWith('$step')) {
+        const candidateTitle = String(resObj.title || argObj.query || argObj.peer || argObj.to || '').trim();
+        const resolvedTitle =
+          (candidateTitle && !isRawNumericPeerId(candidateTitle) ? candidateTitle : null) ||
+          this.resolveChannelTitle(pid) ||
+          pid;
         patch.lastPeer = {
           id: pid,
-          title: String(resObj.title || argObj.query || argObj.peer || argObj.to || pid),
+          title: resolvedTitle,
           username: typeof resObj.username === 'string' ? resObj.username : null,
           type: typeof resObj.type === 'string' ? resObj.type : undefined,
         };
+        if (!patch.lastChannel && (toolName === 'msg.find_boundary' || toolName === 'msg.scan_range')) {
+          patch.lastChannel = { id: pid, title: resolvedTitle };
+        }
       }
     } else if (isPlainObject(resObj.peer) && (resObj.peer.peerId ?? resObj.peer.id) !== undefined) {
       const pid = String(resObj.peer.peerId ?? resObj.peer.id).trim();
       if (pid && !pid.startsWith('$step')) {
+        const rawTitle = String(resObj.peer.title || '').trim();
         patch.lastPeer = {
           id: pid,
-          title: String(resObj.peer.title || pid),
+          title: (rawTitle && !isRawNumericPeerId(rawTitle) ? rawTitle : null) || this.resolveChannelTitle(pid) || pid,
           username: typeof resObj.peer.username === 'string' ? resObj.peer.username : null,
           type: typeof resObj.peer.type === 'string' ? resObj.peer.type : undefined,
         };
@@ -1091,10 +1128,11 @@ export class SessionMemory {
       patch.lastMessageIds = extractedIds.slice(0, 10);
     }
 
-    // Range extraction
+    // Range extraction (including msg.find_boundary start_id/end_id)
     const range =
       parseRangeValue(argObj.from, argObj.to, argObj.range) ??
-      parseRangeValue(resObj.from, resObj.to, resObj.range);
+      parseRangeValue(resObj.from, resObj.to, resObj.range) ??
+      parseRangeValue(resObj.start_id, resObj.end_id, undefined);
     if (range) {
       patch.lastRange = range;
     }
@@ -1119,10 +1157,14 @@ export class SessionMemory {
       patch.lastExportPath = expVal.trim();
     }
 
-    // Account extraction
-    const acctVal = argObj.account ?? resObj.account;
+    // Account extraction (keep activeAccount strictly canonical: @username, phone, or numeric ID)
+    const acctVal = resObj.account ?? argObj.account;
     if (typeof acctVal === 'string' && acctVal.trim()) {
-      patch.lastAccount = acctVal.trim();
+      const trimmedAcct = acctVal.trim();
+      patch.lastAccount = trimmedAcct;
+      if (isCanonicalAccountValue(trimmedAcct)) {
+        patch.activeAccount = trimmedAcct;
+      }
     }
 
     if (toolName && !/^channel\.list$|^inbox\.unread$|^ai\.status$|^audit\./i.test(toolName)) {
@@ -1201,6 +1243,46 @@ export class SessionMemory {
     }
   }
 
+  resolveChannelTitle(idOrTitle: string | undefined | null): string | null {
+    const target = String(idOrTitle || '').trim();
+    if (!target) return null;
+    const targetLower = target.toLowerCase();
+
+    if (this._facts.lastChannel) {
+      const { id, title } = this._facts.lastChannel;
+      if (
+        (id === target || id.toLowerCase() === targetLower) &&
+        title &&
+        !isRawNumericPeerId(title)
+      ) {
+        return title;
+      }
+    }
+    if (this._facts.lastPeer) {
+      const { id, title } = this._facts.lastPeer;
+      if (
+        (id === target || id.toLowerCase() === targetLower) &&
+        title &&
+        !isRawNumericPeerId(title)
+      ) {
+        return title;
+      }
+    }
+    for (let i = this._entities.length - 1; i >= 0; i--) {
+      const ent = this._entities[i];
+      if (ent.kind !== 'channel') continue;
+      if (
+        (ent.value === target || ent.value.toLowerCase() === targetLower) &&
+        ent.label &&
+        !isRawNumericPeerId(ent.label)
+      ) {
+        return ent.label;
+      }
+    }
+    if (!isRawNumericPeerId(target)) return target;
+    return null;
+  }
+
   updateFactsFromPlan(plan: Stage2ConfirmPlanDecision): void {
     for (const step of plan.steps) {
       const p = isPlainObject(step.params) ? step.params : {};
@@ -1208,24 +1290,30 @@ export class SessionMemory {
 
       const ch = p.channel ?? p.source;
       if (typeof ch === 'string' && ch.trim() && !ch.trim().startsWith('$step')) {
-        const existing = this._facts.lastChannel;
-        const reuseTitle =
-          existing && (existing.id === ch.trim() || existing.title === ch.trim())
-            ? existing.title
-            : ch.trim();
-        patch.lastChannel = { id: ch.trim(), title: reuseTitle };
+        const chTrim = ch.trim();
+        const resolvedTitle =
+          (!isRawNumericPeerId(chTrim) ? chTrim : null) ||
+          this.resolveChannelTitle(chTrim) ||
+          chTrim;
+        patch.lastChannel = { id: chTrim, title: resolvedTitle };
       }
 
       const peerCand = p.peer ?? p.to ?? p.from ?? p.chat;
       if (typeof peerCand === 'string' && peerCand.trim() && !peerCand.trim().startsWith('$step')) {
         const pid = peerCand.trim();
-        const existing = this._facts.lastPeer;
-        patch.lastPeer = {
-          id: pid,
-          title: existing && (existing.id === pid || existing.title === pid) ? existing.title : pid,
-          username: existing && existing.id === pid ? existing.username : null,
-          type: existing && existing.id === pid ? existing.type : undefined,
-        };
+        if (!/^\d{1,7}$/.test(pid)) {
+          const resolvedTitle =
+            (!isRawNumericPeerId(pid) ? pid : null) ||
+            this.resolveChannelTitle(pid) ||
+            pid;
+          const existing = this._facts.lastPeer;
+          patch.lastPeer = {
+            id: pid,
+            title: resolvedTitle,
+            username: existing && existing.id === pid ? existing.username : null,
+            type: existing && existing.id === pid ? existing.type : undefined,
+          };
+        }
       }
 
       if (Array.isArray(p.ids)) {
@@ -1253,7 +1341,11 @@ export class SessionMemory {
       }
 
       if (typeof p.account === 'string' && p.account.trim()) {
-        patch.lastAccount = p.account.trim();
+        const trimmedAcct = p.account.trim();
+        patch.lastAccount = trimmedAcct;
+        if (isCanonicalAccountValue(trimmedAcct)) {
+          patch.activeAccount = trimmedAcct;
+        }
       }
 
       this.updateFacts(patch);
@@ -1292,7 +1384,9 @@ export class SessionMemory {
     if (this._facts.lastAction) {
       parts.push(`lastAction=${this._facts.lastAction}`);
     }
-    if (this._facts.lastAccount) {
+    if (this._facts.activeAccount) {
+      parts.push(`activeAccount=${this._facts.activeAccount}`);
+    } else if (this._facts.lastAccount) {
       parts.push(`lastAccount=${this._facts.lastAccount}`);
     }
     return parts.join(', ');

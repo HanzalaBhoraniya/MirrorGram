@@ -184,10 +184,23 @@ export function attachDownloadOptions(cmd: Command): Command {
   return attachFilterOptions(cmd);
 }
 
+export interface DownloadRunSummary {
+  ok: boolean;
+  aborted: boolean;
+  channel_id: string;
+  channel: string;
+  downloaded_count: number;
+  skipped_archive_count: number;
+  failed_count: number;
+  total_bytes_downloaded: number;
+  total_size_human: string;
+  outputPath: string | null;
+}
+
 export async function runDownloadWithOptions(
   cmdOpts: DownloadCmdOptions,
   globalOpts: GlobalCliOptions
-): Promise<void> {
+): Promise<DownloadRunSummary | void> {
   const c = createColorizer(globalOpts.color);
   const interactive = canPromptInteractively(globalOpts);
 
@@ -957,6 +970,9 @@ export async function runDownloadWithOptions(
       failures: failedFiles,
     };
 
+    const outputPathResolved =
+      targetDirResolved || (downloadedFiles[0]?.path ? path.dirname(downloadedFiles[0].path) : null);
+
     if (globalOpts.json) {
       emitJson(payload);
     } else {
@@ -967,7 +983,7 @@ export async function runDownloadWithOptions(
         failed: failedFiles.length,
         totalBytes: totalBytesDownloaded,
         elapsedMs: Date.now() - downloadStartedAt,
-        outputPath: targetDirResolved || (downloadedFiles[0]?.path ? path.dirname(downloadedFiles[0].path) : null),
+        outputPath: outputPathResolved,
         json: globalOpts.json,
         color: globalOpts.color,
       });
@@ -976,6 +992,19 @@ export async function runDownloadWithOptions(
     if (failedFiles.length > 0) {
       throw new CliExitError(`${failedFiles.length} download(s) failed.`, 1);
     }
+
+    return {
+      ok: payload.ok,
+      aborted: payload.aborted,
+      channel_id: payload.channel_id,
+      channel: payload.channel,
+      downloaded_count: payload.downloaded_count,
+      skipped_archive_count: payload.skipped_archive_count,
+      failed_count: payload.failed_count,
+      total_bytes_downloaded: payload.total_bytes_downloaded,
+      total_size_human: payload.total_size_human,
+      outputPath: outputPathResolved,
+    };
   } finally {
     process.off('SIGINT', onSigInt);
     for (const client of pool.values()) {

@@ -111,6 +111,12 @@ export interface CourseBoundaryResult {
   total_videos: number;
   total_size_mb: number;
   total_size_binary: string;
+  totalSizeBytes: string;
+  totalSizeBinary: string;
+  totalSizeDecimal: string;
+  countsByType: Record<string, number>;
+  boundaryReason: string;
+  boundaryId?: number;
   sample_first: string;
   sample_last: string;
   boundary_reason: string;
@@ -1192,6 +1198,11 @@ export function findSequenceBoundary(
       total_videos: 0,
       total_size_mb: 0,
       total_size_binary: '0 B',
+      totalSizeBytes: '0',
+      totalSizeBinary: '0 B',
+      totalSizeDecimal: '0 B',
+      countsByType: {},
+      boundaryReason: 'no_messages_found',
       sample_first: '',
       sample_last: '',
       boundary_reason: 'no_messages_found',
@@ -1290,7 +1301,11 @@ export function findSequenceBoundary(
   const measured = courseEntries.map((e) => measureMessageMedia(e.raw));
   const stats = aggregateRangeStats(measured, { topN: 1 });
   const totalBytesNum = Number(stats.totalSizeBytes);
-  const totalVideos = courseEntries.filter((e) => e.summary.type === 'video').length;
+  const countsByType: Record<string, number> = {};
+  for (const e of courseEntries) {
+    countsByType[e.summary.type] = (countsByType[e.summary.type] || 0) + 1;
+  }
+  const totalVideos = countsByType.video || 0;
   const reachedCap =
     opts.maxMessages !== undefined &&
     entries.length >= opts.maxMessages &&
@@ -1298,6 +1313,7 @@ export function findSequenceBoundary(
 
   const first = courseEntries[0].summary;
   const last = courseEntries[courseEntries.length - 1].summary;
+  const boundaryEntry = stopIndex + 1 < entries.length ? entries[stopIndex + 1].summary : undefined;
 
   return {
     peer: opts.peer,
@@ -1310,6 +1326,12 @@ export function findSequenceBoundary(
       ? Math.round((totalBytesNum / (1024 * 1024)) * 10) / 10
       : 0,
     total_size_binary: stats.totalSizeBinary,
+    totalSizeBytes: stats.totalSizeBytes,
+    totalSizeBinary: stats.totalSizeBinary,
+    totalSizeDecimal: stats.totalSizeDecimal,
+    countsByType,
+    boundaryReason,
+    ...(boundaryEntry ? { boundaryId: boundaryEntry.id } : {}),
     sample_first: formatScanRow(first),
     sample_last: formatScanRow(last),
     boundary_reason: boundaryReason,
@@ -1352,6 +1374,11 @@ export async function findCourseBoundaryInPeer(
         total_videos: 0,
         total_size_mb: 0,
         total_size_binary: '0 B',
+        totalSizeBytes: '0',
+        totalSizeBinary: '0 B',
+        totalSizeDecimal: '0 B',
+        countsByType: {},
+        boundaryReason: 'anchor_not_found',
         sample_first: '',
         sample_last: '',
         boundary_reason: 'anchor_not_found',

@@ -1500,12 +1500,73 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         output: { type: 'string', description: 'Optional yt-dlp-style output template (e.g. %(id)s_%(title)s.%(ext)s)' },
         types: { type: 'string', description: 'Optional media type filter (e.g. video, photo, doc)' },
         threads: { type: 'number', description: 'Parallel DC worker threads (1-8; clamp >8 to 8)', minimum: 1, maximum: 8 },
-        accounts: { type: 'string', description: 'Optional multi-account striping (all or comma list)' },
+        accounts: {
+          type: 'string',
+          description: 'Optional multi-account striping: string ("all" or "acct1,acct2") or string[] (["acct1","acct2"]). Singular "account" is accepted as an alias.',
+        },
+        account: {
+          type: 'string',
+          description: 'Optional single account alias (normalized to accounts)',
+        },
       },
       required: ['channel'],
       additionalProperties: false,
     },
     validate: (rawParams) => {
+      let preprocessed: unknown = rawParams;
+      if (isPlainObject(rawParams)) {
+        const copy: Record<string, unknown> = { ...rawParams };
+        if (copy.accounts !== undefined && Array.isArray(copy.accounts)) {
+          if (copy.accounts.length === 0) {
+            return {
+              ok: false,
+              error: 'Argument "accounts" cannot be empty (expected string or non-empty string[]).',
+            };
+          }
+          const normalizedItems: string[] = [];
+          for (const item of copy.accounts) {
+            if (typeof item !== 'string' || !item.trim()) {
+              return {
+                ok: false,
+                error: 'Argument "accounts" must contain only non-empty strings (expected string or string[]).',
+              };
+            }
+            const trimmedItem = item.trim();
+            if (trimmedItem.length > 100 || !SAFE_LIST_RE.test(trimmedItem)) {
+              return {
+                ok: false,
+                error: `Argument "accounts" contains invalid value "${trimmedItem}" (expected string or string[] of account selectors).`,
+              };
+            }
+            normalizedItems.push(trimmedItem);
+          }
+          copy.accounts = normalizedItems.join(',');
+        } else if (
+          copy.accounts !== undefined &&
+          copy.accounts !== null &&
+          typeof copy.accounts !== 'string'
+        ) {
+          return {
+            ok: false,
+            error: 'Argument "accounts" must be a string or string[].',
+          };
+        }
+
+        if (copy.account !== undefined && copy.accounts === undefined) {
+          if (typeof copy.account !== 'string' || !copy.account.trim()) {
+            return {
+              ok: false,
+              error: 'Argument "account" must be a non-empty string.',
+            };
+          }
+          copy.accounts = copy.account.trim();
+          delete copy.account;
+        } else if (copy.account !== undefined) {
+          delete copy.account;
+        }
+        preprocessed = copy;
+      }
+
       const base = buildValidator({
         channel: { type: 'string', required: true, maxLen: 200 },
         from: { type: 'endpoint' },
@@ -1515,8 +1576,12 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         output: { type: 'string', maxLen: 260 },
         types: { type: 'string', pattern: SAFE_LIST_RE, patternHint: 'comma-separated types' },
         threads: { type: 'int', min: 1, max: 8 },
-        accounts: { type: 'string', pattern: SAFE_LIST_RE, patternHint: 'all or comma-separated accounts' },
-      })(rawParams);
+        accounts: {
+          type: 'string',
+          pattern: SAFE_LIST_RE,
+          patternHint: 'all or comma-separated accounts (string or string[])',
+        },
+      })(preprocessed);
       if (!base.ok) return base;
       const extractId = (val: unknown): number | null => {
         if (typeof val !== 'string') return null;
@@ -1549,7 +1614,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         optFlag('--accounts', p.accounts),
       ]),
     run: async (params, ctx) => {
-      await runDownloadWithOptions(
+      const summary = await runDownloadWithOptions(
         {
           source: String(params.channel),
           from: params.from !== undefined ? String(params.from) : undefined,
@@ -1563,7 +1628,24 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         },
         { ...ctx.globalOpts, dryRun: ctx.dryRun, yes: true }
       );
-      return { ok: true, action: 'download.range' };
+      return {
+        ok: true,
+        action: 'download.range',
+        ...(summary
+          ? {
+              channel_id: summary.channel_id,
+              channel: summary.channel,
+              from: params.from !== undefined ? String(params.from) : undefined,
+              to: params.to !== undefined ? String(params.to) : undefined,
+              downloaded_count: summary.downloaded_count,
+              failed_count: summary.failed_count,
+              skipped_archive_count: summary.skipped_archive_count,
+              total_bytes_downloaded: summary.total_bytes_downloaded,
+              total_size_human: summary.total_size_human,
+              outputPath: summary.outputPath ?? (typeof params.dir === 'string' ? params.dir : null),
+            }
+          : {}),
+      };
     },
   },
   {
@@ -1627,7 +1709,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         optFlag('--threads', p.threads),
       ]),
     run: async (params, ctx) => {
-      await runDownloadWithOptions(
+      const summary = await runDownloadWithOptions(
         {
           source: String(params.channel),
           range: typeof params.range === 'string' ? params.range : undefined,
@@ -1646,7 +1728,23 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         },
         { ...ctx.globalOpts, dryRun: ctx.dryRun, yes: true }
       );
-      return { ok: true, action: 'download.filtered' };
+      return {
+        ok: true,
+        action: 'download.filtered',
+        ...(summary
+          ? {
+              channel_id: summary.channel_id,
+              channel: summary.channel,
+              range: typeof params.range === 'string' ? params.range : undefined,
+              downloaded_count: summary.downloaded_count,
+              failed_count: summary.failed_count,
+              skipped_archive_count: summary.skipped_archive_count,
+              total_bytes_downloaded: summary.total_bytes_downloaded,
+              total_size_human: summary.total_size_human,
+              outputPath: summary.outputPath ?? (typeof params.dir === 'string' ? params.dir : null),
+            }
+          : {}),
+      };
     },
   },
   {
@@ -3190,17 +3288,17 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'msg',
     riskTier: 'read',
     status: 'core',
-    summary: 'Find where a course/series ends locally (up to 2,000 msgs) without dumping posts. Returns {start_id, end_id, total_posts, total_videos, total_size_mb, sample_first, sample_last, next_topic_preview}.',
+    summary: 'Find where a course/series ends locally (up to 2,000 msgs) without dumping posts. Returns {start_id, end_id, total_posts, total_videos, totalSizeBytes, totalSizeBinary, totalSizeDecimal, countsByType, boundaryReason, boundaryId, sample_first, sample_last, next_topic_preview}.',
     paramsSchema: {
       type: 'object',
       properties: {
         peer: { type: 'string', description: 'Peer ID, @user, or title' },
-        start_id: { type: 'number', description: 'Course start msg ID', minimum: 1 },
-        fromId: { type: 'number', description: 'Alias for start_id', minimum: 1 },
-        query: { type: 'string', description: 'Optional course title search if start_id omitted' },
+        fromId: { type: 'number', description: 'Course start msg ID (canonical)', minimum: 1 },
+        start_id: { type: 'number', description: 'Alias for fromId (normalized to fromId)', minimum: 1 },
+        query: { type: 'string', description: 'Optional course title search if fromId omitted' },
         anchor: { type: 'string', description: 'Optional course title anchor text' },
         maxMessages: { type: 'number', description: '20-2000 (default 1000)', default: 1000, minimum: 20, maximum: 2000 },
-        account: { type: 'string', description: 'Account selector' },
+        account: { type: 'string', description: 'Account selector (canonical phone, @username, or user ID)' },
       },
       required: ['peer'],
       additionalProperties: false,
@@ -3211,20 +3309,35 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       total_posts: { type: 'number', description: 'Total course posts' },
       total_videos: { type: 'number', description: 'Total course videos' },
       total_size_mb: { type: 'number', description: 'Exact MB size' },
+      totalSizeBytes: { type: 'string', description: 'Exact total bytes' },
+      totalSizeBinary: { type: 'string', description: 'Formatted binary size (MiB/GiB)' },
+      totalSizeDecimal: { type: 'string', description: 'Formatted decimal size (MB/GB)' },
+      boundaryReason: { type: 'string', description: 'Why the boundary stopped' },
+      boundaryId: { type: 'number', description: 'Boundary marker post ID when found' },
     },
-    validate: buildValidator({
-      peer: { type: 'string', required: true, maxLen: 200 },
-      start_id: { type: 'int', min: 1 },
-      fromId: { type: 'int', min: 1 },
-      query: { type: 'string', maxLen: 160 },
-      anchor: { type: 'string', maxLen: 160 },
-      maxMessages: { type: 'int', min: 20, max: 2000 },
-      account: { type: 'string', maxLen: 100 },
-    }),
+    validate: (rawParams) => {
+      let preprocessed: unknown = rawParams;
+      if (isPlainObject(rawParams)) {
+        const copy: Record<string, unknown> = { ...rawParams };
+        if (copy.start_id !== undefined) {
+          if (copy.fromId === undefined) copy.fromId = copy.start_id;
+          delete copy.start_id;
+        }
+        preprocessed = copy;
+      }
+      return buildValidator({
+        peer: { type: 'string', required: true, maxLen: 200 },
+        fromId: { type: 'int', min: 1 },
+        query: { type: 'string', maxLen: 160 },
+        anchor: { type: 'string', maxLen: 160 },
+        maxMessages: { type: 'int', min: 20, max: 2000 },
+        account: { type: 'string', maxLen: 100 },
+      })(preprocessed);
+    },
     buildCommand: (p) =>
       formatFlagPairs('mirrorgram msg scan-range', [
         optFlag('-p', p.peer),
-        optFlag('--from', p.start_id ?? p.fromId),
+        optFlag('--from', p.fromId ?? p.start_id),
         optFlag('--max', p.maxMessages ?? 500),
       ]),
     run: async (params, ctx) => findCourseBoundaryInPeer(params, ctx.pool),

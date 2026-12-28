@@ -7,6 +7,7 @@ import {
   resolveStepReferences,
   runAgentErrorRecovery,
   runTwoStageAgentLoop,
+  type CachedReadToolResult,
 } from '../../core/agent_loop.ts';
 import {
   DEFAULT_MAX_AGENT_TURNS_V2,
@@ -149,6 +150,8 @@ export interface AgentRequestOutcome {
   partialSummary?: string;
   toolCallsMade?: number;
   llmCallsMade?: number;
+  tokensUsed?: number;
+  retriedTokens?: number;
   missingPrerequisite?: MissingPrerequisiteError;
   exit?: boolean;
   manual?: boolean;
@@ -442,11 +445,40 @@ function normalizeThemeMode(raw: string | null | undefined): ChatThemeMode {
   return 'auto';
 }
 
-function buildGhostSuggestionFromFacts(facts: SessionMemory['facts']): string | null {
-  if (!facts?.lastChannel?.title) return null;
-  const title = facts.lastChannel.title;
+export function buildGhostSuggestionFromFacts(
+  facts: SessionMemory['facts'],
+  sessionMemory?: SessionMemory
+): string | null {
+  const chId = facts?.lastChannel?.id?.trim() || '';
+  const chTitleRaw = facts?.lastChannel?.title?.trim() || '';
+  if (!chId && !chTitleRaw) return null;
+
+  const isRawId = (v: string) => /^-?\d{6,}$/.test(v.trim());
+  let title = chTitleRaw && !isRawId(chTitleRaw) ? chTitleRaw : '';
+  if (!title && chId && sessionMemory) {
+    const resolved = sessionMemory.resolveChannelTitle(chId);
+    if (resolved && !isRawId(resolved)) title = resolved;
+  }
+  if (!title && chId) {
+    try {
+      const saved = db.listChannelsDTO();
+      const match = saved.find((ch) => String(ch.channel_id) === chId);
+      if (match?.title && !isRawId(match.title)) title = match.title.trim();
+    } catch {
+      // DB unavailable in isolated unit tests
+    }
+  }
+  if (!title) {
+    // Never leak a raw -100... ID in a ghost suggestion when title is unknown
+    if (isRawId(chId || chTitleRaw)) return null;
+    title = chId || chTitleRaw;
+  }
+
   if (facts.lastAction === 'download.range' || facts.lastAction === 'download.filtered') {
-    return `export "${title}" as PDF`;
+    return `relay "${title}" to backup`;
+  }
+  if (facts.lastAction === 'msg.find_boundary') {
+    return `export "${title}" as HTML`;
   }
   if (facts.lastAction === 'catalog.pdf') {
     return `backup "${title}"`;
@@ -921,9 +953,13 @@ async function runSingleAgentRequest(params: {
   pinnedAccount?: string;
   initialToolCalls?: number;
   initialLlmCalls?: number;
+  initialTokens?: number;
+  initialRetriedTokens?: number;
+  readCache?: Map<string, CachedReadToolResult>;
+  peerAliasMap?: Map<string, string>;
   excludedModels?: readonly string[];
   onAppControl?: AppControlDispatcher;
-  onTurnUsage?: (info: { tokens: number; localFastPath: boolean }) => void;
+  onTurnUsage?: (info: { tokens: number; retriedTokens?: number; localFastPath: boolean }) => void;
   onEquivalentCommand?: (cmd: string) => void;
   onAssistantReply?: (text: string) => void;
   onActiveModelChange?: (modelId: string) => void;
@@ -941,6 +977,10 @@ async function runSingleAgentRequest(params: {
     pinnedAccount,
     initialToolCalls,
     initialLlmCalls,
+    initialTokens,
+    initialRetriedTokens,
+    readCache,
+    peerAliasMap,
     excludedModels,
     onAppControl,
     onTurnUsage,
@@ -1042,6 +1082,10 @@ async function runSingleAgentRequest(params: {
     pinnedAccount,
     initialToolCalls,
     initialLlmCalls,
+    initialTokens,
+    initialRetriedTokens,
+    readCache,
+    peerAliasMap,
     onAppControl,
     nonInteractive: Boolean(globalOpts.json || (!interactive && !chatUi)),
     ui: chatUi
@@ -1198,11 +1242,13 @@ async function runSingleAgentRequest(params: {
   });
 
   const turnTokens = result.usage?.totalTokens ?? 0;
+  const turnRetriedTokens = result.usage?.retriedTokens ?? 0;
   if (result.activeModel && result.activeModel !== aiConfig.chat.model) {
     onActiveModelChange?.(result.activeModel);
   }
   onTurnUsage?.({
-    tokens: turnTokens,
+    tokens: Math.max(0, turnTokens - (initialTokens ?? 0)),
+    retriedTokens: Math.max(0, turnRetriedTokens - (initialRetriedTokens ?? 0)),
     localFastPath: Boolean(result.localFastPath),
   });
 
@@ -1502,6 +1548,8 @@ async function runSingleAgentRequest(params: {
         partialSummary: result.partialSummary,
         toolCallsMade: result.toolCallsMade,
         llmCallsMade: result.llmCallsMade,
+        tokensUsed: result.usage?.totalTokens,
+        retriedTokens: result.usage?.retriedTokens,
       };
     }
     throw new CliExitError(reason);
@@ -1556,11 +1604,12 @@ async function runSingleAgentRequest(params: {
       skipped: execOutcome.skipped,
       ...(hasStepOutputs ? { results: execOutcome.stepOutputs } : {}),
       tokens: result.usage?.totalTokens ?? 0,
+      ...(result.usage?.retriedTokens ? { retried_tokens: result.usage.retriedTokens } : {}),
       plan: result.plan,
     });
   } else if (chatUi) {
     if (execOutcome.ok) {
-      const rendered = formatExecutedPlanOutputs(result.plan, execOutcome.stepOutputs);
+      const rendered = formatExecutedPlanOutputs(result.plan, execOutcome.stepOutputs, result.history);
       chatUi.onAssistantMessage(rendered || `Completed: ${result.plan.summary}`, {
         totalTokens: result.usage?.totalTokens,
       });
@@ -1569,7 +1618,7 @@ async function runSingleAgentRequest(params: {
     }
   } else {
     if (execOutcome.ok) {
-      const rendered = formatExecutedPlanOutputs(result.plan, execOutcome.stepOutputs);
+      const rendered = formatExecutedPlanOutputs(result.plan, execOutcome.stepOutputs, result.history);
       process.stdout.write(`${rendered || `Completed: ${result.plan.summary}`}\n`);
     } else {
       process.stdout.write('Plan cancelled.\n');
@@ -1754,18 +1803,65 @@ function formatCompactLocalToolOutput(toolName: string | undefined, value: unkno
   return JSON.stringify(value, null, 2);
 }
 
-function formatExecutedPlanOutputs(
-  plan: { summary: string; steps: Array<{ tool: string }> },
-  stepOutputs?: Record<number, Record<string, unknown>>
+export function formatExecutedPlanOutputs(
+  plan: { summary: string; steps: Array<{ tool: string; params?: Record<string, unknown> }> },
+  stepOutputs?: Record<number, Record<string, unknown>>,
+  history?: Array<{ decision: { type: string; tool?: string }; toolResult?: unknown }>
 ): string | null {
   if (!stepOutputs) return null;
   const sections: string[] = [];
+  let boundaryNote: string | null = null;
+  if (Array.isArray(history)) {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const h = history[i];
+      if (h.decision.type === 'call_tool' && h.decision.tool === 'msg.find_boundary' && h.toolResult && typeof h.toolResult === 'object') {
+        const b = h.toolResult as Record<string, unknown>;
+        if (!b.error && b.start_id !== undefined && b.end_id !== undefined) {
+          const reason = b.boundaryReason ?? b.boundary_reason ?? '';
+          const bId = b.boundaryId ? ` at #${b.boundaryId}` : '';
+          boundaryNote = `Boundary: #${b.start_id}–#${b.end_id}${reason ? ` (${reason}${bId})` : ''}`;
+          break;
+        }
+      }
+    }
+  }
   for (let i = 0; i < plan.steps.length; i++) {
     const out = stepOutputs[i + 1];
     if (!out) continue;
     const tool = plan.steps[i].tool;
+    const stepParams = plan.steps[i].params || {};
     if (tool === 'ai.transcribe' || tool === 'ai.ask' || tool === 'ai.digest') {
       sections.push(formatCompactLocalToolOutput(tool, out));
+    } else if (tool === 'download.range' || tool === 'download.filtered') {
+      const parts: string[] = [];
+      const fromVal = out.from ?? stepParams.from;
+      const toVal = out.to ?? stepParams.to;
+      const rangeVal = out.range ?? stepParams.range;
+      if (fromVal !== undefined && toVal !== undefined) {
+        parts.push(`Range: #${fromVal}–#${toVal}`);
+      } else if (rangeVal !== undefined) {
+        parts.push(`Range: ${rangeVal}`);
+      }
+      if (boundaryNote) parts.push(boundaryNote);
+      const saved = typeof out.downloaded_count === 'number' ? out.downloaded_count : undefined;
+      const failed = typeof out.failed_count === 'number' ? out.failed_count : undefined;
+      const skipped = typeof out.skipped_archive_count === 'number' ? out.skipped_archive_count : undefined;
+      if (saved !== undefined) {
+        const counts = [`Saved: ${saved}`];
+        if (skipped && skipped > 0) counts.push(`Skipped: ${skipped}`);
+        if (failed !== undefined) counts.push(`Failed: ${failed}`);
+        parts.push(counts.join(', '));
+      }
+      if (typeof out.total_size_human === 'string' && out.total_size_human.trim()) {
+        parts.push(`Size: ${out.total_size_human}`);
+      }
+      const dest = out.outputPath ?? stepParams.dir;
+      if (typeof dest === 'string' && dest.trim()) {
+        parts.push(`Destination: ${dest.trim()}`);
+      }
+      if (parts.length > 0) {
+        sections.push(parts.join(' · '));
+      }
     }
   }
   if (sections.length === 0) return null;
@@ -2301,7 +2397,7 @@ export async function executeAgentAction(
           return [];
         }
       },
-      getGhostSuggestion: () => buildGhostSuggestionFromFacts(sessionMemory.facts),
+      getGhostSuggestion: () => buildGhostSuggestionFromFacts(sessionMemory.facts, sessionMemory),
       onCycleMode: () => {
         const next = cycleExecutionMode(executionMode);
         executionMode = next;
@@ -2410,6 +2506,10 @@ export async function executeAgentAction(
         let reqToRun = input.text;
         let turnToolCalls = 0;
         let turnLlmCalls = 0;
+        let turnTokensUsed = 0;
+        let turnRetriedTokens = 0;
+        const turnReadCache = new Map<string, CachedReadToolResult>();
+        const turnPeerAliases = new Map<string, string>();
         const turnExcludedModels = new Set<string>();
         while (reqToRun) {
           let outcome: AgentRequestOutcome;
@@ -2428,6 +2528,10 @@ export async function executeAgentAction(
               pinnedAccount,
               initialToolCalls: turnToolCalls,
               initialLlmCalls: turnLlmCalls,
+              initialTokens: turnTokensUsed,
+              initialRetriedTokens: turnRetriedTokens,
+              readCache: turnReadCache,
+              peerAliasMap: turnPeerAliases,
               excludedModels: turnExcludedModels.size > 0 ? Array.from(turnExcludedModels) : undefined,
               onAppControl: executeAppControl,
               onEquivalentCommand: (eqCmd) => {
@@ -2496,6 +2600,12 @@ export async function executeAgentAction(
           }
           if (typeof outcome.llmCallsMade === 'number') {
             turnLlmCalls = Math.max(turnLlmCalls, outcome.llmCallsMade);
+          }
+          if (typeof outcome.tokensUsed === 'number') {
+            turnTokensUsed = Math.max(turnTokensUsed, outcome.tokensUsed);
+          }
+          if (typeof outcome.retriedTokens === 'number') {
+            turnRetriedTokens = Math.max(turnRetriedTokens, outcome.retriedTokens);
           }
 
           if (outcome.exit) {

@@ -1073,7 +1073,8 @@ export function buildStage2SystemPrompt(
     '- AI mode ask/smart ignores -y. Pipe steps via "$step<N>.<out>".',
     ...(hasDomain('msg', 'download')
       ? [
-          '- Course end/sizes: msg.find_boundary (past 100+ posts) or msg.scan_range/download.preflight ONCE—NEVER crawl forward with repeated msg.read.',
+          '- Course end/sizes: msg.find_boundary (past 100+ posts; canonical param fromId) or msg.scan_range/download.preflight ONCE—NEVER crawl forward with repeated msg.read.',
+          '- Scan-then-ask (even in Turbo): when asked to scan/find boundary/size AND vaguely "save it"/"help me save it"/"back it up" without specifying method (download/relay/both/export) AND destination folder/channel, run the read-only scan FIRST, report exact start/end IDs, boundary, file counts, and total size, then call ask_user. NEVER invent a folder from fs.inspect_folder("roots").',
           '- Multi-keyword: pass queries:[...] in 1 msg.search; max 1 fallback search if hits unrelated.',
           '- Ranges/threads: --from <= --to; --threads <1-8>. Original titles/order=>preserve_names:true or output:"%(id)s_%(title)s.%(ext)s".',
         ]
@@ -1305,8 +1306,12 @@ export function validateStage2Decision(
       }
       const validated = action.validate(rawStep.args);
       if (!validated.ok) {
+        const schemaHint =
+          action.name === 'download.range' && /\baccounts\b/i.test(validated.error)
+            ? ' (schema hint: accounts expects string or string[], or singular account alias)'
+            : '';
         throw new Stage2ValidationError(
-          `Invalid arguments for "${action.name}": ${validated.error}`,
+          `Invalid arguments for "${action.name}": ${validated.error}${schemaHint}`,
           { toolName: action.name, isMissingParam: /missing|empty|placeholder/i.test(validated.error) }
         );
       }

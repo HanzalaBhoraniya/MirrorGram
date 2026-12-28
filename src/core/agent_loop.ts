@@ -60,6 +60,10 @@ import {
   type AppControlExecutionResult,
   type AppControlId,
 } from './app_controls.ts';
+import {
+  resolveCanonicalAccountIdentifier,
+  selectActiveAccountRecord,
+} from './broadcaster.ts';
 import { shouldConfirmPlan, type ExecutionMode } from './execution_mode.ts';
 import {
   MissingPrerequisiteError,
@@ -588,11 +592,169 @@ function canonicalizeValue(value: unknown): unknown {
   return value;
 }
 
+export interface CachedReadToolResult {
+  raw: unknown;
+  serialized: string;
+}
+
+export function canonicalizeAccountSelector(raw?: string): string | undefined {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  if (!clean) return undefined;
+  if (clean.toLowerCase() === 'all') return 'all';
+  try {
+    const matched = selectActiveAccountRecord(clean);
+    if (matched) return resolveCanonicalAccountIdentifier(matched);
+  } catch {
+    // DB unavailable in unit tests — keep raw trimmed value
+  }
+  return clean;
+}
+
+function normalizePeerAliasValue(raw: unknown, peerAliasMap?: Map<string, string>): unknown {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  if (peerAliasMap) {
+    const mapped = peerAliasMap.get(trimmed.toLowerCase());
+    if (mapped) return mapped;
+  }
+  return trimmed.toLowerCase();
+}
+
 export function buildCanonicalToolCallKey(
   toolName: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  peerAliasMap?: Map<string, string>
 ): string {
-  return `${toolName}:${JSON.stringify(canonicalizeValue(args || {}))}`;
+  const normalizedArgs: Record<string, unknown> = { ...(args || {}) };
+  if (toolName === 'msg.find_boundary' || toolName === 'msg.scan_range') {
+    if (normalizedArgs.start_id !== undefined && normalizedArgs.fromId === undefined) {
+      normalizedArgs.fromId = normalizedArgs.start_id;
+    }
+    if (normalizedArgs.from_id !== undefined && normalizedArgs.fromId === undefined) {
+      normalizedArgs.fromId = normalizedArgs.from_id;
+    }
+    delete normalizedArgs.start_id;
+    delete normalizedArgs.from_id;
+    if (normalizedArgs.to_id !== undefined && normalizedArgs.toId === undefined) {
+      normalizedArgs.toId = normalizedArgs.to_id;
+    }
+    delete normalizedArgs.to_id;
+  }
+  if (typeof normalizedArgs.account === 'string' && normalizedArgs.account.trim()) {
+    normalizedArgs.account = (
+      canonicalizeAccountSelector(normalizedArgs.account) ?? normalizedArgs.account.trim()
+    ).toLowerCase();
+  }
+  for (const key of ['peer', 'channel', 'source'] as const) {
+    if (normalizedArgs[key] !== undefined) {
+      normalizedArgs[key] = normalizePeerAliasValue(normalizedArgs[key], peerAliasMap);
+    }
+  }
+  return `${toolName}:${JSON.stringify(canonicalizeValue(normalizedArgs))}`;
+}
+
+const SCAN_REQUEST_RE = /\b(?:scan|find\s+(?:where|the\s+end|boundary)|course\s+end|ends?\b|boundary|total\s+size|how\s+big|size\s+of)\b/i;
+const VAGUE_SAVE_RE = /\b(?:help\s+me\s+save|save\s+(?:it|this|them|the\s+course)|back\s+(?:it|this|them)\s+up\s*(?:somehow)?|archive\s+(?:it|this)|keep\s+a\s+copy)\b/i;
+const EXPLICIT_SAVE_METHOD_RE = /\b(?:download\s+locally|download\s+(?:it|to)|relay\s+(?:it|to)|mirror\s+(?:it|to)|export\s+(?:as|to)|as\s+html|as\s+pdf|both\s+download)\b/i;
+const EXPLICIT_DEST_RE = /(?:[a-zA-Z]:[\\/]|~[\\/]|\b(?:into|to|folder|dir|directory|path)\s+["']?(?:[a-zA-Z]:[\\/]|~[\\/]|\.\/|\/|@[A-Za-z0-9_]{3,}|-100\d+)|--dir\b|--dest\b)/i;
+
+export function hasAmbiguousSaveRequest(userRequest: string): boolean {
+  const clean = String(userRequest || '').trim();
+  if (!clean) return false;
+  if (!SCAN_REQUEST_RE.test(clean) || !VAGUE_SAVE_RE.test(clean)) return false;
+  const hasMethod = EXPLICIT_SAVE_METHOD_RE.test(clean);
+  const hasDest = EXPLICIT_DEST_RE.test(clean);
+  return !(hasMethod && hasDest);
+}
+
+const SAVE_MUTATION_TOOLS = new Set([
+  'download.range',
+  'download.filtered',
+  'backup.run',
+  'backup.sync',
+  'fs.ensure_output_dir',
+  'export.html',
+  'export.md',
+  'export.json',
+  'catalog.pdf',
+]);
+
+export function buildScanFindingsAskUserDecision(
+  history: TwoStageLoopResult['history']
+): Stage2AskUserDecision {
+  let boundary: Record<string, unknown> | null = null;
+  let scan: Record<string, unknown> | null = null;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const entry = history[i];
+    if (entry.decision.type !== 'call_tool' || !entry.toolResult || typeof entry.toolResult !== 'object') {
+      continue;
+    }
+    const res = entry.toolResult as Record<string, unknown>;
+    if (res.error) continue;
+    if (!boundary && entry.decision.tool === 'msg.find_boundary') boundary = res;
+    if (!scan && (entry.decision.tool === 'msg.scan_range' || entry.decision.tool === 'download.preflight')) {
+      scan = res;
+    }
+  }
+
+  const lines: string[] = [];
+  if (boundary) {
+    const title = String(boundary.title || boundary.peer || 'the course');
+    const startId = boundary.start_id ?? boundary.fromId;
+    const endId = boundary.end_id;
+    const reason = boundary.boundaryReason ?? boundary.boundary_reason ?? 'end_of_scan';
+    const bId = boundary.boundaryId;
+    const sizeBin = boundary.totalSizeBinary ?? boundary.total_size_binary;
+    const sizeDec = boundary.totalSizeDecimal;
+    const sizeMb = boundary.total_size_mb;
+    const totalPosts = boundary.total_posts;
+    const counts = boundary.countsByType as Record<string, number> | undefined;
+    const breakdown = counts && typeof counts === 'object'
+      ? Object.entries(counts)
+          .filter(([, v]) => typeof v === 'number' && v > 0)
+          .map(([k, v]) => `${v} ${k}`)
+          .join(', ')
+      : '';
+    lines.push(
+      `Scan complete for "${title}": posts #${startId}–#${endId} (${totalPosts} post(s)${breakdown ? `: ${breakdown}` : ''}).`
+    );
+    lines.push(
+      `Boundary: ${reason}${bId ? ` at #${bId}` : ''}. Total size: ${sizeBin || `${sizeMb ?? 0} MiB`}${sizeDec && sizeDec !== sizeBin ? ` (${sizeDec})` : ''}.`
+    );
+  } else if (scan) {
+    const total = scan.total ?? (scan.scannedRange as { totalFetched?: number } | undefined)?.totalFetched;
+    const sizeBin = scan.totalSizeBinary ?? scan.total_size_binary;
+    lines.push(
+      `Scan complete${total !== undefined ? `: ${total} message(s)` : ''}${sizeBin ? `, total size ${sizeBin}` : ''}.`
+    );
+  }
+
+  const prefix = lines.length > 0 ? `${lines.join('\n')}\n\n` : '';
+  return {
+    type: 'ask_user',
+    question: `${prefix}How and where would you like to save this?`,
+    options: [
+      'Download locally to a folder',
+      'Relay/mirror to a backup channel',
+      'Both (download + relay backup)',
+      'Export as offline HTML archive',
+    ],
+    allow_custom: true,
+  };
+}
+
+export function shouldInterceptVagueSavePlan(
+  plan: Stage2ConfirmPlanDecision,
+  userRequest: string,
+  history: TwoStageLoopResult['history']
+): boolean {
+  if (!hasAmbiguousSaveRequest(userRequest)) return false;
+  const userAlreadyAnswered = history.some(
+    (h) => h.decision.type === 'ask_user' && typeof h.userReply === 'string' && h.userReply.trim().length > 0
+  );
+  if (userAlreadyAnswered) return false;
+  return plan.steps.some((step) => SAVE_MUTATION_TOOLS.has(step.tool));
 }
 
 function buildPartialFindingsSummary(history: TwoStageLoopResult['history']): string {
@@ -678,33 +840,51 @@ export function applyPinnedAccountToArgs(
   toolName: string,
   args: Record<string, unknown>,
   pinnedAccount?: string,
-  userRequest?: string
-): { args: Record<string, unknown>; changed: boolean } {
-  const cleanPin = pinnedAccount?.trim();
-  if (!cleanPin) return { args, changed: false };
+  userRequest?: string,
+  sessionActiveAccount?: string
+): { args: Record<string, unknown>; changed: boolean; canonicalAccount?: string } {
   const def = getActionByName(toolName);
   if (!def) return { args, changed: false };
   const props = (def.paramsSchema as { properties?: Record<string, unknown> } | undefined)?.properties;
   if (!props || !Object.prototype.hasOwnProperty.call(props, 'account')) {
     return { args, changed: false };
   }
-  const existing = args.account;
   const wantsAllAccounts =
     typeof userRequest === 'string' && EXPLICIT_MULTI_ACCOUNT_RE.test(userRequest);
+  const existing = args.account;
+
+  const cleanPin = canonicalizeAccountSelector(pinnedAccount);
+  const cleanSession = canonicalizeAccountSelector(sessionActiveAccount);
+
   if (typeof existing === 'string' && existing.trim().length > 0) {
-    if (existing.trim().toLowerCase() === 'all' && !wantsAllAccounts) {
+    if (existing.trim().toLowerCase() === 'all' && !wantsAllAccounts && cleanPin) {
       const next: Record<string, unknown> = { ...args, account: cleanPin };
       if ('accounts' in next) delete next.accounts;
-      return { args: next, changed: true };
+      return { args: next, changed: true, canonicalAccount: cleanPin };
     }
-    return { args, changed: false };
+    const canonicalExisting = canonicalizeAccountSelector(existing);
+    if (canonicalExisting && canonicalExisting !== existing.trim()) {
+      return {
+        args: { ...args, account: canonicalExisting },
+        changed: true,
+        canonicalAccount: canonicalExisting !== 'all' ? canonicalExisting : undefined,
+      };
+    }
+    return {
+      args,
+      changed: false,
+      canonicalAccount: canonicalExisting && canonicalExisting !== 'all' ? canonicalExisting : undefined,
+    };
   }
   if (existing !== undefined && existing !== null && typeof existing !== 'string') {
     return { args, changed: false };
   }
-  const next: Record<string, unknown> = { ...args, account: cleanPin };
+
+  const fallback = cleanPin || (!wantsAllAccounts ? cleanSession : undefined);
+  if (!fallback) return { args, changed: false };
+  const next: Record<string, unknown> = { ...args, account: fallback };
   if ('accounts' in next && !wantsAllAccounts) delete next.accounts;
-  return { args: next, changed: true };
+  return { args: next, changed: true, canonicalAccount: fallback !== 'all' ? fallback : undefined };
 }
 
 export async function runAgentLoop(options: {
@@ -1204,6 +1384,10 @@ export async function runTwoStageAgentLoop(options: {
   pinnedAccount?: string;
   initialToolCalls?: number;
   initialLlmCalls?: number;
+  initialTokens?: number;
+  initialRetriedTokens?: number;
+  readCache?: Map<string, CachedReadToolResult>;
+  peerAliasMap?: Map<string, string>;
 }): Promise<TwoStageLoopResult> {
   const prereqCheck = options.checkPrerequisites ?? checkPrerequisitesForDomainOrAction;
   const rawRequest = String(options.userRequest || '').trim();
@@ -1267,8 +1451,8 @@ export async function runTwoStageAgentLoop(options: {
     cachedTokens: 0,
     outputTokens: 0,
     thoughtTokens: 0,
-    totalTokens: 0,
-    retriedTokens: 0,
+    totalTokens: Math.max(0, options.initialTokens ?? 0),
+    retriedTokens: Math.max(0, options.initialRetriedTokens ?? 0),
     calls: 0,
   };
   const runtimeMeta: AssistantRuntimeMeta = {
@@ -1918,7 +2102,32 @@ export async function runTwoStageAgentLoop(options: {
   let schemaRetryUsed = false;
   let deflectionRetryUsed = false;
   let deflectionFallbackUsed = false;
-  const seenReadToolCalls = new Map<string, string>();
+  const readCache = options.readCache ?? new Map<string, CachedReadToolResult>();
+  const peerAliasMap = options.peerAliasMap ?? new Map<string, string>();
+  const localAttemptSeen = new Map<string, string>();
+  const recordPeerAliasFromResult = (args: Record<string, unknown>, output: unknown) => {
+    if (!output || typeof output !== 'object') return;
+    const out = output as Record<string, unknown>;
+    if (out.error) return;
+    const idVal =
+      (typeof out.peer === 'string' && out.peer.trim()) ||
+      (typeof out.peerId === 'string' && out.peerId.trim()) ||
+      (typeof out.channel_id === 'string' && out.channel_id.trim()) ||
+      '';
+    const titleVal =
+      (typeof out.title === 'string' && out.title.trim()) ||
+      (typeof out.channel === 'string' && out.channel.trim()) ||
+      '';
+    const argPeer =
+      (typeof args.peer === 'string' && args.peer.trim()) ||
+      (typeof args.channel === 'string' && args.channel.trim()) ||
+      '';
+    if (idVal) {
+      peerAliasMap.set(idVal.toLowerCase(), idVal);
+      if (titleVal) peerAliasMap.set(titleVal.toLowerCase(), idVal);
+      if (argPeer) peerAliasMap.set(argPeer.toLowerCase(), idVal);
+    }
+  };
 
   const buildBudgetResult = (reason: string): TwoStageLoopResult => {
     const partialSummary = buildPartialFindingsSummary(history);
@@ -2094,6 +2303,7 @@ export async function runTwoStageAgentLoop(options: {
       const isValidationMissing = err instanceof Stage2ValidationError && err.isMissingParam;
       if (!schemaRetryUsed) {
         schemaRetryUsed = true;
+        usage.retriedTokens = (usage.retriedTokens ?? 0) + (aiResp.usage?.totalTokens ?? 0);
         messages.push({ role: 'assistant', content: aiResp.text.slice(0, 800) });
         messages.push({
           role: 'user',
@@ -2327,12 +2537,16 @@ export async function runTwoStageAgentLoop(options: {
         decision.tool,
         decision.args,
         options.pinnedAccount,
-        options.userRequest
+        options.userRequest,
+        options.sessionMemory?.facts.activeAccount
       );
       const effectiveArgs = pinnedRead.args;
-      const readCallKey = buildCanonicalToolCallKey(decision.tool, effectiveArgs);
-      const priorSummary = seenReadToolCalls.get(readCallKey);
-      if (priorSummary !== undefined) {
+      if (pinnedRead.canonicalAccount) {
+        options.sessionMemory?.updateFacts({ activeAccount: pinnedRead.canonicalAccount });
+      }
+      const readCallKey = buildCanonicalToolCallKey(decision.tool, effectiveArgs, peerAliasMap);
+      const attemptPrior = localAttemptSeen.get(readCallKey);
+      if (attemptPrior !== undefined) {
         consecutiveStagnantCalls++;
         if (consecutiveStagnantCalls >= 2) {
           return {
@@ -2351,7 +2565,25 @@ export async function runTwoStageAgentLoop(options: {
         }
         messages.push({
           role: 'user',
-          content: `TOOL_RESULT (${decision.tool}, ALREADY_RAN): Already executed with identical arguments; use the previous result or pick a different tool/range (e.g. msg.scan_range for bulk scanning). Previous result: ${priorSummary}.`,
+          content: `TOOL_RESULT (${decision.tool}, ALREADY_RAN): Already executed with identical arguments; use the previous result or pick a different tool/range (e.g. msg.scan_range for bulk scanning). Previous result: ${attemptPrior}.`,
+        });
+        continue;
+      }
+
+      // Reuse succeeded read results across validation retries and peer-alias drift (0 Telegram calls)
+      const cachedRead = readCache.get(readCallKey);
+      if (cachedRead !== undefined && decision.tool !== 'session.recall') {
+        consecutiveStagnantCalls = 0;
+        consecutiveReadTools++;
+        localAttemptSeen.set(readCallKey, cachedRead.serialized.slice(0, 600));
+        history.push({
+          step: history.length + 1,
+          decision: { ...decision, args: effectiveArgs },
+          toolResult: cachedRead.raw,
+        });
+        messages.push({
+          role: 'user',
+          content: `TOOL_RESULT (${decision.tool}, CACHED): ${cachedRead.serialized}`,
         });
         continue;
       }
@@ -2381,20 +2613,85 @@ export async function runTwoStageAgentLoop(options: {
           );
         }
         const sanitized = sanitizeErrorForLlm(err);
+        if (/multiple telegram accounts connected/i.test(sanitized.message)) {
+          let acctOptions: string[] = [];
+          try {
+            acctOptions = db
+              .listAccountsDTO()
+              .filter((a) => a.has_session)
+              .map((a) => {
+                const handle = a.username ? `@${a.username.replace(/^@+/, '')}` : '';
+                const name = a.first_name?.trim() || 'Account';
+                return handle ? `${name} (${handle})` : `${name} (${a.masked_phone})`;
+              });
+          } catch {
+            acctOptions = [];
+          }
+          const acctAsk: Stage2AskUserDecision = {
+            type: 'ask_user',
+            question: 'Multiple Telegram accounts are connected. Which account should I use?',
+            options: acctOptions.slice(0, 8),
+            allow_custom: true,
+          };
+          if (options.nonInteractive) {
+            history.push({ step: history.length + 1, decision: acctAsk });
+            return {
+              status: 'needs_input',
+              domains: route.domains,
+              needsInput: acctAsk,
+              reason: acctAsk.question,
+              turnsUsed,
+              toolCallsMade,
+              usage,
+              activeModel,
+              failoverFrom,
+              history,
+            };
+          }
+          const chosenAcct = await options.askUser(acctAsk);
+          if (chosenAcct === null) {
+            return {
+              status: 'cancelled',
+              domains: route.domains,
+              reason: 'User cancelled account selection.',
+              turnsUsed,
+              toolCallsMade,
+              usage,
+              activeModel,
+              failoverFrom,
+              history,
+            };
+          }
+          const handleMatch = chosenAcct.match(/@[A-Za-z0-9_]+/);
+          const selectedRaw = handleMatch ? handleMatch[0] : chosenAcct.trim();
+          const canonicalPicked = canonicalizeAccountSelector(selectedRaw) || selectedRaw;
+          options.sessionMemory?.updateFacts({ activeAccount: canonicalPicked });
+          history.push({ step: history.length + 1, decision: acctAsk, userReply: chosenAcct.trim() });
+          messages.push({
+            role: 'user',
+            content: `USER_REPLY: Use account "${canonicalPicked}". Retry ${decision.tool} once with account="${canonicalPicked}".`,
+          });
+          continue;
+        }
         toolOutput = { error: true, code: sanitized.code, message: sanitized.message };
       }
       options.ui?.onToolEnd?.(decision.tool, toolOutput);
 
-      if (
-        decision.tool !== 'session.recall' &&
+      const succeededRead =
         toolOutput &&
         typeof toolOutput === 'object' &&
-        !(toolOutput as { error?: boolean }).error
-      ) {
+        !(toolOutput as { error?: boolean }).error;
+      if (decision.tool !== 'session.recall' && succeededRead) {
+        recordPeerAliasFromResult(effectiveArgs, toolOutput);
         options.sessionMemory?.updateFactsFromToolResult(decision.tool, effectiveArgs, toolOutput);
       }
       const serializedToolResult = serializeToolResultForLlm(toolOutput);
-      seenReadToolCalls.set(readCallKey, serializedToolResult.slice(0, 600));
+      localAttemptSeen.set(readCallKey, serializedToolResult.slice(0, 600));
+      if (decision.tool !== 'session.recall' && succeededRead) {
+        const canonicalPostKey = buildCanonicalToolCallKey(decision.tool, effectiveArgs, peerAliasMap);
+        readCache.set(readCallKey, { raw: toolOutput, serialized: serializedToolResult });
+        readCache.set(canonicalPostKey, { raw: toolOutput, serialized: serializedToolResult });
+      }
       history.push({ step: history.length + 1, decision: { ...decision, args: effectiveArgs }, toolResult: toolOutput });
       messages.push({
         role: 'user',
@@ -2562,8 +2859,12 @@ export async function runTwoStageAgentLoop(options: {
           step.tool,
           step.params,
           options.pinnedAccount,
-          options.userRequest
+          options.userRequest,
+          options.sessionMemory?.facts.activeAccount
         );
+        if (pinned.canonicalAccount) {
+          options.sessionMemory?.updateFacts({ activeAccount: pinned.canonicalAccount });
+        }
         if (!pinned.changed) return step;
         const actionDef = getActionByName(step.tool);
         const rawEqCmd = actionDef ? actionDef.buildCommand(pinned.args) : step.equivalent_command;
@@ -2578,6 +2879,45 @@ export async function runTwoStageAgentLoop(options: {
         ...decision,
         steps: normalizedSteps,
       };
+
+      // Even in Turbo mode, vague scan+save prompts must report scan findings and ask how/where first
+      if (shouldInterceptVagueSavePlan(planDecision, effectiveRequest, history)) {
+        const saveAsk = buildScanFindingsAskUserDecision(history);
+        if (options.nonInteractive) {
+          history.push({ step: history.length + 1, decision: saveAsk });
+          return {
+            status: 'needs_input',
+            domains: route.domains,
+            needsInput: saveAsk,
+            reason: saveAsk.question,
+            turnsUsed,
+            toolCallsMade,
+            usage,
+            activeModel,
+            failoverFrom,
+            history,
+          };
+        }
+        const answer = await options.askUser(saveAsk);
+        if (answer === null) {
+          history.push({ step: history.length + 1, decision: saveAsk });
+          return {
+            status: 'cancelled',
+            domains: route.domains,
+            reason: 'User cancelled prompt.',
+            turnsUsed,
+            toolCallsMade,
+            usage,
+            activeModel,
+            failoverFrom,
+            history,
+          };
+        }
+        const cleanAnswer = redactText(answer.trim());
+        history.push({ step: history.length + 1, decision: saveAsk, userReply: cleanAnswer });
+        messages.push({ role: 'user', content: `USER_REPLY: ${cleanAnswer}` });
+        continue;
+      }
 
       options.sessionMemory?.updateFactsFromPlan(planDecision);
       if (options.dryRun) {

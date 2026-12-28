@@ -187,7 +187,9 @@ export function deduplicateRecipients(recipients: RecipientProfile[]): Recipient
 }
 
 /**
- * Picks an active AccountRecord from tele_manager.db by query (phone, masked phone, @username, or first_name).
+ * Picks an active AccountRecord from tele_manager.db by query (phone, masked phone, @username,
+ * telegram_user_id, first_name, or unique full display name like "Hanzala Bhoraniya").
+ * Returns null if no match or if a display-name match is genuinely ambiguous.
  */
 export function selectActiveAccountRecord(query?: string): AccountRecord | null {
   const accounts = db
@@ -202,13 +204,58 @@ export function selectActiveAccountRecord(query?: string): AccountRecord | null 
   const trimmed = query.trim();
   const normalizedPhone = normalizePhoneNumber(trimmed);
   const lower = trimmed.toLowerCase().replace(/^@+/, '');
+  const collapsed = lower.replace(/\s+/g, ' ');
 
-  return (
-    accounts.find((a) => a.phone === normalizedPhone || a.phone === trimmed) ||
-    accounts.find((a) => (a.username || '').replace(/^@+/, '').toLowerCase() === lower) ||
-    accounts.find((a) => (a.first_name || '').trim().toLowerCase() === lower) ||
-    null
+  const byPhone = accounts.find((a) => a.phone === normalizedPhone || a.phone === trimmed);
+  if (byPhone) return byPhone;
+
+  const byUsername = accounts.find(
+    (a) => (a.username || '').replace(/^@+/, '').toLowerCase() === lower
   );
+  if (byUsername) return byUsername;
+
+  const byUserId = accounts.find(
+    (a) =>
+      a.telegram_user_id !== undefined &&
+      a.telegram_user_id !== null &&
+      String(a.telegram_user_id).trim() === trimmed
+  );
+  if (byUserId) return byUserId;
+
+  const fullNameMatches = accounts.filter((a) => {
+    const first = (a.first_name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const session = (a.session_name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const display = accountDisplayName(a).trim().toLowerCase().replace(/\s+/g, ' ');
+    return (
+      (first.length > 0 && first === collapsed) ||
+      (session.length > 0 && session === collapsed) ||
+      (display.length > 0 && display === collapsed)
+    );
+  });
+  if (fullNameMatches.length === 1) return fullNameMatches[0];
+  if (fullNameMatches.length > 1) return null;
+
+  const firstTokenMatches = accounts.filter((a) => {
+    const first = (a.first_name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    return first.length > 0 && first.split(' ')[0] === collapsed;
+  });
+  if (firstTokenMatches.length === 1) return firstTokenMatches[0];
+
+  return null;
+}
+
+/**
+ * Returns a canonical non-ambiguous selector for an account (@username, phone, or numeric ID).
+ */
+export function resolveCanonicalAccountIdentifier(account: AccountRecord): string {
+  const username = (account.username || '').replace(/^@+/, '').trim();
+  if (username) return `@${username}`;
+  if (account.phone && account.phone.trim()) return account.phone.trim();
+  if (account.telegram_user_id !== undefined && account.telegram_user_id !== null) {
+    const idStr = String(account.telegram_user_id).trim();
+    if (idStr) return idStr;
+  }
+  return accountDisplayName(account);
 }
 
 /**
