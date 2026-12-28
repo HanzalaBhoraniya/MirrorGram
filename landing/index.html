@@ -3,30 +3,30 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MirrorGram — Back up, save, and organize your Telegram channels</title>
+  <title>mirrorgram — Telegram, from the terminal.</title>
   <meta
     name="description"
-    content="Save Telegram channels—even copy-protected ones—download media fast, and build clickable PDF catalogs. Simple guided menu or fast CLI in one standalone app."
+    content="Mirror copy-protected Telegram channels, download media in parallel, export clickable PDF/HTML archives, or just ask in plain English. Single standalone binary."
   />
-  <meta property="og:title" content="MirrorGram — Back up, save, and organize your Telegram channels" />
+  <meta property="og:title" content="mirrorgram — Telegram, from the terminal." />
   <meta
     property="og:description"
-    content="Free, open-source single binary for backing up Telegram channels, saving protected posts, downloading media fast, and creating clickable PDF catalogs."
+    content="Mirror copy-protected channels, download media in parallel, or just ask in plain English. Free, open-source single binary for Windows, Linux, macOS, and Termux."
   />
   <meta property="og:url" content="https://mirrorgram.vercel.app" />
   <meta property="og:type" content="website" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="MirrorGram — Back up, save, and organize your Telegram channels" />
+  <meta name="twitter:title" content="mirrorgram — Telegram, from the terminal." />
   <meta
     name="twitter:description"
-    content="Save any Telegram channel, clean up captions, download media fast, and build clickable PDF catalogs—with a guided menu or CLI."
+    content="Mirror copy-protected channels, download media in parallel, or just ask in plain English."
   />
   <link rel="canonical" href="https://mirrorgram.vercel.app" />
-  <meta name="theme-color" content="#09090B" />
+  <meta name="theme-color" content="#000000" />
   <link
     rel="icon"
     type="image/svg+xml"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='5' fill='%2309090B'/%3E%3Cpath d='M12 3L20.5 7.9V16.1L12 21L3.5 16.1V7.9L12 3Z' stroke='%23F4F4F5' stroke-width='1.5'/%3E%3Cpath d='M12 3V21' stroke='%232AABEE' stroke-width='1.5'/%3E%3Cpath d='M12 12L20.5 7.9' stroke='rgba(255,255,255,0.4)' stroke-width='1.2'/%3E%3Cpath d='M12 12L3.5 7.9' stroke='rgba(255,255,255,0.4)' stroke-width='1.2'/%3E%3C/svg%3E"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='4' fill='%23000000'/%3E%3Cpath d='M5 7L9.5 12L5 17' stroke='%23FFFFFF' stroke-width='1.75' stroke-linecap='square' stroke-linejoin='miter'/%3E%3Cline x1='12' y1='5.5' x2='12' y2='18.5' stroke='%23FFFFFF' stroke-width='1.75' stroke-linecap='square'/%3E%3Cpath d='M19 7L14.5 12L19 17' stroke='%23FFFFFF' stroke-width='1.75' stroke-linecap='square' stroke-linejoin='miter'/%3E%3C/svg%3E"
   />
 
   <script>
@@ -48,38 +48,43 @@
       theme: {
         extend: {
           colors: {
-            'canvas': '#09090B',
-            'band': '#0E0E11',
-            'surface': '#131317',
-            'surface-high': '#1A1A20',
-            'ink': '#F4F4F5',
-            'ink-muted': '#A1A1AA',
-            'ink-subtle': '#8E8E98',
-            'sky': '#2AABEE',
-            'sky-hover': '#40B7F5',
-            'on-sky': '#09090B',
-            'core': '#22C55E',
-            'beta': '#F59E0B',
-            'hairline': 'rgba(255, 255, 255, 0.08)',
-            'hairline-strong': 'rgba(255, 255, 255, 0.14)',
-            'pure-white': '#FFFFFF',
+            'canvas': '#000000',
+            'band': '#0A0A0C',
+            'surface': '#0E0E10',
+            'surface-hover': '#18181B',
+            'hairline': '#27272A',
+            'hairline-subtle': '#1F1F23',
+            'hairline-strong': '#3F3F46',
+            'ink': '#FFFFFF',
+            'ink-secondary': '#A1A1AA',
+            'ink-muted': '#8B8B94',
+            'ink-dim': '#71717A',
+            'ink-hover': '#E4E4E7',
+          },
+          borderRadius: {
+            'none': '0px',
+            'sm': '4px',
+            'md': '6px',
+            'lg': '8px',
+            'xl': '12px',
+            'full': '9999px',
           },
           fontFamily: {
-            'sans': ['"IBM Plex Sans"', 'sans-serif'],
-            'display': ['"IBM Plex Sans"', 'sans-serif'],
-            'body': ['"IBM Plex Sans"', 'sans-serif'],
-            'mono': ['"JetBrains Mono"', 'monospace'],
+            'sans': ['"Plus Jakarta Sans"', '"IBM Plex Sans"', 'system-ui', 'sans-serif'],
+            'display': ['"Plus Jakarta Sans"', '"IBM Plex Sans"', 'system-ui', 'sans-serif'],
+            'body': ['"Plus Jakarta Sans"', '"IBM Plex Sans"', 'system-ui', 'sans-serif'],
+            'mono': ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
           },
           fontSize: {
-            'display-hero': ['48px', { lineHeight: '1.08', letterSpacing: '-0.03em', fontWeight: '600' }],
-            'section-title': ['32px', { lineHeight: '1.18', letterSpacing: '-0.02em', fontWeight: '600' }],
-            'sub-title': ['18px', { lineHeight: '1.35', letterSpacing: '-0.01em', fontWeight: '600' }],
-            'body-lead': ['17px', { lineHeight: '1.6', letterSpacing: '0em', fontWeight: '400' }],
-            'body-md': ['15px', { lineHeight: '1.6', letterSpacing: '0em', fontWeight: '400' }],
-            'body-sm': ['13.5px', { lineHeight: '1.5', letterSpacing: '0em', fontWeight: '400' }],
+            'display-hero': ['56px', { lineHeight: '1.05', letterSpacing: '-0.04em', fontWeight: '600' }],
+            'section-title': ['32px', { lineHeight: '1.15', letterSpacing: '-0.025em', fontWeight: '600' }],
+            'sub-title': ['18px', { lineHeight: '1.35', letterSpacing: '-0.015em', fontWeight: '500' }],
+            'body-lead': ['18px', { lineHeight: '1.55', letterSpacing: '-0.01em', fontWeight: '400' }],
+            'body-md': ['14px', { lineHeight: '1.6', letterSpacing: '0em', fontWeight: '400' }],
+            'body-sm': ['13px', { lineHeight: '1.5', letterSpacing: '0em', fontWeight: '400' }],
             'mono-md': ['13px', { lineHeight: '1.5', letterSpacing: '0em', fontWeight: '500' }],
-            'mono-sm': ['12px', { lineHeight: '1.5', letterSpacing: '0em', fontWeight: '500' }],
-            'mono-xs': ['11.5px', { lineHeight: '1.4', letterSpacing: '0.01em', fontWeight: '500' }],
+            'mono-sm': ['12px', { lineHeight: '1.45', letterSpacing: '0em', fontWeight: '400' }],
+            'mono-xs': ['11px', { lineHeight: '1.35', letterSpacing: '0.02em', fontWeight: '500' }],
           },
         },
       },
@@ -88,7 +93,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap"
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap"
     rel="stylesheet"
   />
   <style>
@@ -97,13 +102,9 @@
     html { scroll-behavior: smooth; }
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-    summary::-webkit-details-marker { display: none; }
-    summary { list-style: none; }
-    details[open] .details-plus { transform: rotate(45deg); }
-    .details-plus { transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1); }
     @media (max-width: 639px) {
-      .hero-heading-mobile { font-size: 34px; line-height: 1.12; letter-spacing: -0.025em; }
-      .section-heading-mobile { font-size: 26px; line-height: 1.2; }
+      .hero-heading-mobile { font-size: 38px; line-height: 1.08; letter-spacing: -0.035em; }
+      .section-heading-mobile { font-size: 26px; line-height: 1.18; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
@@ -114,59 +115,46 @@
     }
   </style>
 </head>
-<body class="bg-canvas text-ink font-sans antialiased min-h-screen selection:bg-sky selection:text-on-sky">
+<body class="bg-canvas text-ink font-sans antialiased min-h-screen selection:bg-ink selection:text-canvas">
 
-  <!-- 1. Calm 3-Zone Top Bar (Wordmark — Nav Links — Primary Action) -->
-  <header class="sticky top-0 z-40 h-[64px] w-full bg-canvas/90 backdrop-blur-md border-b border-hairline">
-    <div class="max-w-[1200px] mx-auto h-full px-5 sm:px-8 flex items-center justify-between gap-8">
-      <!-- Zone 1: Clean Brand Wordmark -->
-      <a href="#top" class="flex items-center gap-2.5 shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky rounded-sm">
+  <!-- 1. Navbar (64px, transparent/blur, minimal 3-zone contract) -->
+  <header class="sticky top-0 z-40 h-16 w-full bg-canvas/85 backdrop-blur-md">
+    <div class="max-w-[1040px] mx-auto h-full px-5 sm:px-8 flex items-center justify-between gap-8">
+      <!-- Zone 1: >|< mirrorgram -->
+      <a href="#top" class="flex items-center gap-2.5 shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-sm">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" class="shrink-0">
-          <path d="M12 2.5L21 7.75V16.25L12 21.5L3 16.25V7.75L12 2.5Z" stroke="#F4F4F5" stroke-width="1.5"></path>
-          <path d="M12 2.5V21.5" stroke="#2AABEE" stroke-width="1.5"></path>
-          <path d="M12 12L21 7.75" stroke="rgba(255,255,255,0.35)" stroke-width="1.25"></path>
-          <path d="M12 12L3 7.75" stroke="rgba(255,255,255,0.35)" stroke-width="1.25"></path>
+          <path d="M5 7L9.5 12L5 17" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"></path>
+          <line x1="12" y1="5.5" x2="12" y2="18.5" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="square"></line>
+          <path d="M19 7L14.5 12L19 17" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"></path>
         </svg>
-        <span class="font-display text-sub-title tracking-tight text-ink">MirrorGram</span>
+        <span class="font-mono text-sub-title tracking-tight text-ink font-medium">mirrorgram</span>
       </a>
 
-      <!-- Zone 2: 5 concise single-line links -->
-      <nav aria-label="Primary" class="hidden md:flex items-center gap-7">
-        <a href="#features" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">What it does</a>
-        <a href="#get-started" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">How to start</a>
-        <a href="/docs" data-track="docs_opened" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">Guide</a>
-        <a href="#platforms" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">Downloads</a>
-        <a href="#faq" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">FAQ</a>
+      <!-- Zone 2: Minimal nav links -->
+      <nav aria-label="Primary" class="hidden md:flex items-center gap-8">
+        <a href="#downloads" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">Downloads</a>
+        <a href="/docs" data-track="docs_opened" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">Docs</a>
+        <a href="https://github.com/HanzalaBhoraniya/MirrorGram" data-track="github_repo_clicked" target="_blank" rel="noopener noreferrer" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">GitHub</a>
+        <button type="button" data-open-support data-track="support_qr_opened" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-sm">
+          Support
+        </button>
       </nav>
 
-      <!-- Zone 3: Single primary CTA + quiet Support link -->
-      <div class="flex items-center gap-4 shrink-0">
-        <button
-          type="button"
-          data-open-support
-          data-track="support_qr_opened"
-          class="hidden sm:inline-flex items-center gap-1.5 text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky rounded-sm"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
-            <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path>
-          </svg>
-          <span>Support</span>
-        </button>
-
+      <!-- Zone 3: Single solid-white Install button (+ mobile menu trigger) -->
+      <div class="flex items-center gap-3 shrink-0">
         <a
           href="#install"
-          class="inline-flex items-center justify-center px-4 py-2 rounded-md bg-sky text-on-sky text-body-sm font-semibold hover:bg-sky-hover transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky"
+          class="inline-flex items-center justify-center px-4 py-1.5 rounded-sm bg-ink text-canvas text-body-sm font-medium hover:bg-ink-hover transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
         >
           Install
         </a>
-
         <button
           type="button"
           id="mobile-menu-toggle"
           aria-expanded="false"
           aria-controls="mobile-nav-drawer"
           aria-label="Toggle navigation menu"
-          class="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border border-hairline text-ink-muted hover:text-ink hover:border-hairline-strong transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky"
+          class="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-sm border border-hairline text-ink-muted hover:text-ink hover:border-hairline-strong transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
         >
           <svg id="mobile-menu-icon-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
             <path d="M4 7h16M4 12h16M4 17h16"></path>
@@ -179,13 +167,11 @@
     </div>
 
     <!-- Mobile Navigation Drawer -->
-    <div id="mobile-nav-drawer" class="hidden md:hidden border-b border-hairline bg-canvas/98 backdrop-blur-md">
+    <div id="mobile-nav-drawer" class="hidden md:hidden border-b border-hairline-subtle bg-canvas/98 backdrop-blur-md">
       <nav aria-label="Mobile navigation" class="px-5 py-4 flex flex-col gap-1">
-        <a href="#features" data-mobile-nav-link class="py-2.5 text-body-md text-ink-muted hover:text-ink transition-colors">What it does</a>
-        <a href="#get-started" data-mobile-nav-link class="py-2.5 text-body-md text-ink-muted hover:text-ink transition-colors">How to start</a>
-        <a href="/docs" data-mobile-nav-link data-track="docs_opened" class="py-2.5 text-body-md text-sky hover:text-sky-hover transition-colors">Step-by-step guide</a>
-        <a href="#platforms" data-mobile-nav-link class="py-2.5 text-body-md text-ink-muted hover:text-ink transition-colors">Downloads</a>
-        <a href="#faq" data-mobile-nav-link class="py-2.5 text-body-md text-ink-muted hover:text-ink transition-colors">FAQ</a>
+        <a href="#downloads" data-mobile-nav-link class="py-2.5 text-body-md text-ink-muted hover:text-ink transition-colors">Downloads</a>
+        <a href="/docs" data-mobile-nav-link data-track="docs_opened" class="py-2.5 text-body-md text-ink-muted hover:text-ink transition-colors">Docs</a>
+        <a href="https://github.com/HanzalaBhoraniya/MirrorGram" data-mobile-nav-link data-track="github_repo_clicked" target="_blank" rel="noopener noreferrer" class="py-2.5 text-body-md text-ink-muted hover:text-ink transition-colors">GitHub</a>
         <button type="button" data-open-support data-track="support_qr_opened" class="py-2.5 text-left text-body-md text-ink-muted hover:text-ink transition-colors">Support @latens0x</button>
       </nav>
     </div>
@@ -193,787 +179,303 @@
 
   <main id="top">
 
-    <!-- 2. Welcoming Split Hero (Plain-English Value Prop + Friendly Guided Menu by Default) -->
-    <section id="install" class="border-b border-hairline">
-      <div class="max-w-[1200px] mx-auto px-5 sm:px-8 py-14 sm:py-20 lg:py-24 grid grid-cols-1 lg:grid-cols-[48fr_52fr] gap-12 lg:gap-16 items-center">
+    <!-- 2. Centered Single-Column Hero -->
+    <section id="install" class="max-w-[1040px] mx-auto px-5 sm:px-8 pt-20 sm:pt-24 pb-24 sm:pb-28 flex flex-col items-center text-center">
+      <h1 class="font-display hero-heading-mobile text-display-hero text-ink text-balance">
+        Telegram, from the terminal.
+      </h1>
 
-        <!-- Left Column: Human-friendly headline + 1-line install -->
-        <div class="flex flex-col gap-7 min-w-0">
-          <p class="text-body-sm text-ink-subtle">
-            Free &amp; open source · Windows · Linux · macOS · Android
-          </p>
+      <p class="mt-5 text-body-lead text-ink-muted max-w-[520px] text-pretty">
+        Mirror copy-protected channels, download media in parallel, or just ask in plain English.
+      </p>
 
-          <div class="flex flex-col gap-4">
-            <h1 class="font-display hero-heading-mobile text-display-hero text-ink text-balance">
-              Back up, save, and organize your Telegram channels.
-            </h1>
-
-            <p class="text-body-lead text-ink-muted max-w-[46ch]">
-              Save any channel—even copy-protected ones—download large files faster, and build clickable PDF catalogs. Use the simple arrow-key menu, or script everything with flags.
-            </p>
-          </div>
-
-          <!-- Clean 1-Line Install Widget -->
-          <div class="flex flex-col gap-2.5">
-            <div class="rounded-lg bg-surface border border-hairline overflow-hidden">
-              <div role="tablist" aria-label="Operating system installer" class="flex items-center border-b border-hairline px-4 gap-6 bg-band overflow-x-auto no-scrollbar">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected="true"
-                  data-install-tab="win"
-                  class="py-2.5 text-body-sm font-medium border-b-2 border-sky text-ink transition-colors whitespace-nowrap shrink-0"
-                >
-                  Windows
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected="false"
-                  data-install-tab="unix"
-                  class="py-2.5 text-body-sm font-medium border-b-2 border-transparent text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0"
-                >
-                  macOS / Linux / Termux
-                </button>
-              </div>
-              <div class="px-4 py-3.5 flex items-center justify-between gap-3">
-                <div class="min-w-0 flex-1 overflow-x-auto no-scrollbar">
-                  <code id="install-cmd" class="font-mono text-mono-md text-ink whitespace-nowrap select-all">irm https://mirrorgram.vercel.app/w | iex</code>
-                </div>
-                <button
-                  type="button"
-                  id="copy-install-btn"
-                  class="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-hairline bg-surface-high text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky"
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
-                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                  </svg>
-                  <span data-copy-label>Copy</span>
-                </button>
-              </div>
-              <div id="install-win-meta" class="border-t border-hairline bg-band px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                <a
-                  href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-windows-x64.exe"
-                  data-dl="windows"
-                  data-track="download_clicked"
-                  class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-sky text-on-sky text-body-sm font-semibold hover:bg-sky-hover transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky"
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                    <polyline points="7 10 12 15 17 10"></polyline>
-                    <line x1="12" y1="15" x2="12" y2="3"></line>
-                  </svg>
-                  <span>Direct .exe Download</span>
-                </a>
-                <a
-                  href="/install.ps1"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="text-body-sm text-sky hover:text-sky-hover transition-colors whitespace-nowrap"
-                >
-                  Inspect script (/install.ps1) ↗
-                </a>
-              </div>
-            </div>
-            <p id="install-hint" class="text-body-sm text-ink-subtle">
-              Paste into PowerShell—or double-click the direct <code class="font-mono text-ink-muted">.exe</code> to add it to User <code class="font-mono text-ink-muted">PATH</code> with no command required.
-            </p>
-            <p id="clickfix-note" class="text-[12.5px] leading-relaxed text-ink-subtle">
-              Note: Ad blockers like uBlock Origin may flag copy buttons containing <code class="font-mono text-ink-muted">irm ... | iex</code> as part of ClickFix protection. You can download the <code class="font-mono text-ink-muted">.exe</code> directly, inspect <a href="/install.ps1" target="_blank" rel="noopener noreferrer" class="text-ink-muted hover:text-ink underline underline-offset-2">/install.ps1</a> first, or select and copy the command manually.
-            </p>
-          </div>
-
-          <!-- Quiet secondary links -->
-          <div class="flex flex-wrap items-center gap-x-7 gap-y-2 text-body-sm">
-            <a href="/docs" data-track="docs_opened" class="font-medium text-sky hover:text-sky-hover transition-colors whitespace-nowrap">
-              Read the beginner guide →
-            </a>
-            <a href="#platforms" class="text-ink-muted hover:text-ink transition-colors whitespace-nowrap">
-              All platforms ↓
-            </a>
-          </div>
-        </div>
-
-        <!-- Right Column: Calm Interactive Preview (Defaults to Guided Menu, optional Power-User CLI tab) -->
-        <div class="min-w-0 flex flex-col gap-3">
-          <!-- Mode switcher sits calmly above the window -->
-          <div class="flex items-center justify-between gap-4">
-            <div role="tablist" aria-label="Preview mode" class="inline-flex items-center gap-1 p-1 rounded-md bg-band border border-hairline">
-              <button
-                type="button"
-                role="tab"
-                aria-selected="true"
-                data-hero-mode="menu"
-                class="px-3 py-1.5 rounded-sm text-body-sm font-medium bg-surface-high text-ink transition-colors whitespace-nowrap"
-              >
-                Guided Menu
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected="false"
-                data-hero-mode="cli"
-                class="px-3 py-1.5 rounded-sm text-body-sm font-medium text-ink-muted hover:text-ink transition-colors whitespace-nowrap"
-              >
-                Power-User CLI
-              </button>
-            </div>
-            <span class="text-body-sm text-ink-subtle hidden sm:inline whitespace-nowrap">Same single app</span>
-          </div>
-
-          <!-- Preview Window -->
-          <div class="rounded-lg bg-surface border border-hairline overflow-hidden">
-            <!-- Minimal Window Chrome -->
-            <div class="px-5 py-3 bg-band border-b border-hairline flex items-center justify-between gap-4">
-              <div class="flex items-center gap-1.5 shrink-0">
-                <span class="w-2.5 h-2.5 rounded-full bg-hairline-strong" aria-hidden="true"></span>
-                <span class="w-2.5 h-2.5 rounded-full bg-hairline-strong" aria-hidden="true"></span>
-                <span class="w-2.5 h-2.5 rounded-full bg-hairline-strong" aria-hidden="true"></span>
-              </div>
-              <span id="hero-window-label" class="font-mono text-mono-xs text-ink-subtle whitespace-nowrap">mirrorgram</span>
-            </div>
-
-            <!-- MODE 1 (DEFAULT): Friendly Guided Menu -->
-            <div data-hero-panel="menu" class="p-6 sm:p-7 flex flex-col gap-5">
-              <div class="flex items-center justify-between gap-4 pb-4 border-b border-hairline">
-                <div>
-                  <div class="font-display text-body-md font-semibold text-ink">MirrorGram v1.0.0</div>
-                  <div class="text-body-sm text-ink-subtle">What would you like to do?</div>
-                </div>
-                <span class="font-mono text-mono-xs text-ink-subtle whitespace-nowrap">↑ ↓  Enter</span>
-              </div>
-
-              <div class="flex flex-col gap-1.5" role="group" aria-label="Interactive menu preview">
-                <button
-                  type="button"
-                  data-menu-row="0"
-                  class="w-full text-left px-3.5 py-2.5 rounded-md bg-surface-high text-ink flex items-center justify-between gap-4 transition-colors"
-                >
-                  <span class="font-medium text-body-sm whitespace-nowrap">
-                    <span class="text-sky mr-2">›</span>Back up a channel
-                  </span>
-                  <span class="text-body-sm text-ink-muted truncate hidden sm:inline">Works on copy-protected posts</span>
-                </button>
-                <button
-                  type="button"
-                  data-menu-row="1"
-                  class="w-full text-left px-3.5 py-2.5 rounded-md text-ink-muted hover:text-ink hover:bg-band flex items-center justify-between gap-4 transition-colors"
-                >
-                  <span class="font-medium text-body-sm whitespace-nowrap">
-                    <span class="opacity-0 mr-2">›</span>Download media
-                  </span>
-                  <span class="text-body-sm text-ink-subtle truncate hidden sm:inline">Fast &amp; resumes if interrupted</span>
-                </button>
-                <button
-                  type="button"
-                  data-menu-row="2"
-                  class="w-full text-left px-3.5 py-2.5 rounded-md text-ink-muted hover:text-ink hover:bg-band flex items-center justify-between gap-4 transition-colors"
-                >
-                  <span class="font-medium text-body-sm whitespace-nowrap">
-                    <span class="opacity-0 mr-2">›</span>Create PDF catalog
-                  </span>
-                  <span class="text-body-sm text-ink-subtle truncate hidden sm:inline">Clickable A4 photo book</span>
-                </button>
-                <button
-                  type="button"
-                  data-menu-row="3"
-                  class="w-full text-left px-3.5 py-2.5 rounded-md text-ink-muted hover:text-ink hover:bg-band flex items-center justify-between gap-4 transition-colors"
-                >
-                  <span class="font-medium text-body-sm whitespace-nowrap">
-                    <span class="opacity-0 mr-2">›</span>Auto-sync new posts
-                  </span>
-                  <span class="text-body-sm text-ink-subtle truncate hidden sm:inline">Live mirror to your backup</span>
-                </button>
-                <button
-                  type="button"
-                  data-menu-row="4"
-                  class="w-full text-left px-3.5 py-2.5 rounded-md text-ink-muted hover:text-ink hover:bg-band flex items-center justify-between gap-4 transition-colors"
-                >
-                  <span class="font-medium text-body-sm whitespace-nowrap">
-                    <span class="opacity-0 mr-2">›</span>Accounts &amp; security
-                  </span>
-                  <span class="text-body-sm text-ink-subtle truncate hidden sm:inline">Encrypted local storage</span>
-                </button>
-              </div>
-
-              <div class="pt-4 border-t border-hairline flex items-center justify-between gap-4 text-body-sm text-ink-subtle">
-                <span id="menu-row-caption">Pick a channel by name—no IDs or flags to memorize.</span>
-                <span class="text-core shrink-0 whitespace-nowrap">No coding</span>
-              </div>
-            </div>
-
-            <!-- MODE 2: Power-User CLI Commands (Clean, non-cluttered) -->
-            <div data-hero-panel="cli" class="hidden flex flex-col">
-              <!-- Compact sub-tabs -->
-              <div class="px-5 py-2.5 border-b border-hairline flex items-center gap-5 overflow-x-auto no-scrollbar bg-canvas/40">
-                <button type="button" data-cli-tab="relay" class="text-body-sm font-medium text-sky border-b-2 border-sky py-1 whitespace-nowrap shrink-0">Protected Relay</button>
-                <button type="button" data-cli-tab="swarm" class="text-body-sm font-medium text-ink-muted hover:text-ink border-b-2 border-transparent py-1 whitespace-nowrap shrink-0">Swarm Download</button>
-                <button type="button" data-cli-tab="digest" class="text-body-sm font-medium text-ink-muted hover:text-ink border-b-2 border-transparent py-1 whitespace-nowrap shrink-0">AI Digest</button>
-              </div>
-
-              <div class="p-6 sm:p-7 font-mono text-mono-sm leading-relaxed overflow-x-auto">
-                <!-- Sub-tab: Protected Relay -->
-                <div data-cli-panel="relay" class="flex flex-col gap-4">
-                  <div class="text-ink whitespace-nowrap">
-                    <span class="text-sky">$</span> mirrorgram backup run -s <span class="text-core">"Course"</span> -d <span class="text-core">"Mirror"</span> --relay-only --rebrand
-                  </div>
-                  <div class="flex flex-col gap-2 text-ink-muted pt-3 border-t border-hairline">
-                    <div><span class="text-ink-subtle">1.</span> Detected 18 copy-protected posts (<span class="text-ink">noforwards</span>)</div>
-                    <div><span class="text-ink-subtle">2.</span> Relayed Acct A → .part queue → Acct B (14.2 MB/s)</div>
-                    <div><span class="text-ink-subtle">3.</span> Rebranded captions · swapped <span class="text-sky">@mychannel</span></div>
-                    <div><span class="text-ink-subtle">4.</span> FloodWait on Acct B → continued on standby Acct C</div>
-                  </div>
-                  <div class="pt-3 border-t border-hairline flex items-center justify-between gap-4 text-mono-xs text-ink-subtle">
-                    <span>18/18 mirrored · 0 failed · 1.42 GB</span>
-                    <span class="text-core shrink-0">exit 0</span>
-                  </div>
-                </div>
-
-                <!-- Sub-tab: Swarm Download -->
-                <div data-cli-panel="swarm" class="hidden flex flex-col gap-4">
-                  <div class="text-ink whitespace-nowrap">
-                    <span class="text-sky">$</span> mirrorgram download -s <span class="text-core">"Design"</span> --threads 4 --accounts all
-                  </div>
-                  <div class="flex flex-col gap-2 text-ink-muted pt-3 border-t border-hairline">
-                    <div><span class="text-ink-subtle">Chunk 1</span>  0–128 MB   <span class="text-sky">████████████████</span> 100%</div>
-                    <div><span class="text-ink-subtle">Chunk 2</span>  128–256 MB <span class="text-sky">████████████████</span> 100%</div>
-                    <div><span class="text-ink-subtle">Chunk 3</span>  256–384 MB <span class="text-sky">████████████</span><span class="text-hairline-strong">░░░░</span>  72% · 18.4 MB/s</div>
-                    <div class="text-ink">Saved → Design/2026-12-14_9821.mp4</div>
-                  </div>
-                  <div class="pt-3 border-t border-hairline flex items-center justify-between gap-4 text-mono-xs text-ink-subtle">
-                    <span>Resume-safe .part queue · 1 MiB chunks</span>
-                    <span class="text-sky shrink-0">4 threads</span>
-                  </div>
-                </div>
-
-                <!-- Sub-tab: AI Digest -->
-                <div data-cli-panel="digest" class="hidden flex flex-col gap-4">
-                  <div class="text-ink whitespace-nowrap">
-                    <span class="text-sky">$</span> mirrorgram ai digest --since <span class="text-core">24h</span> --to-saved
-                  </div>
-                  <div class="flex flex-col gap-2 text-ink-muted pt-3 border-t border-hairline">
-                    <div>Scanning 142 unread posts across 6 channels...</div>
-                    <div>• Released v2.4 migration script in #backend</div>
-                    <div>• New PDF catalog exported for "Lectures 2026"</div>
-                    <div>• Updated rules posted in @my_vault</div>
-                  </div>
-                  <div class="pt-3 border-t border-hairline flex items-center justify-between gap-4 text-mono-xs text-ink-subtle">
-                    <span>Optional BYOK · Sent digest to Saved Messages</span>
-                    <span class="text-core shrink-0">exit 0</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-      </div>
-    </section>
-
-    <!-- 3. What It Does — Calm, Plain-English Bento Grid with Optional "CLI Commands" Toggle -->
-    <section id="features" class="border-b border-hairline bg-band">
-      <div class="max-w-[1200px] mx-auto px-5 sm:px-8 py-20 lg:py-24">
-        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-6 mb-12">
-          <div class="flex flex-col gap-2.5 max-w-[54ch]">
-            <h2 class="font-display section-heading-mobile text-section-title text-ink text-balance">
-              Everything you need to save a Telegram channel
-            </h2>
-            <p class="text-body-md text-ink-muted">
-              Start in plain English with the guided menu, or toggle command previews below if you like scripting.
-            </p>
-          </div>
-
-          <!-- Progressive disclosure toggle: Overview (calm default) vs CLI Commands (power users) -->
-          <div role="tablist" aria-label="Feature detail level" class="inline-flex items-center self-start sm:self-auto gap-1 p-1 rounded-md bg-canvas border border-hairline shrink-0">
+      <!-- Single Slim Centered Install Bar (max-w-560px) -->
+      <div class="mt-10 w-full max-w-[560px] flex flex-col items-center gap-3">
+        <div class="w-full h-12 rounded-lg bg-band border border-hairline px-2.5 sm:px-3 flex items-center justify-between gap-2.5 sm:gap-3">
+          <!-- Subtle inline Win | Unix toggle -->
+          <div role="tablist" aria-label="Operating system" class="flex items-center gap-1 font-mono text-mono-xs shrink-0">
             <button
               type="button"
               role="tab"
               aria-selected="true"
-              data-detail-toggle="simple"
-              class="px-3 py-1.5 rounded-sm text-body-sm font-medium bg-surface-high text-ink transition-colors whitespace-nowrap"
+              data-install-tab="win"
+              class="px-2 py-1 rounded-sm bg-surface-hover text-ink transition-colors whitespace-nowrap"
             >
-              Overview
+              Win
             </button>
             <button
               type="button"
               role="tab"
               aria-selected="false"
-              data-detail-toggle="cli"
-              class="px-3 py-1.5 rounded-sm text-body-sm font-medium text-ink-muted hover:text-ink transition-colors whitespace-nowrap"
+              data-install-tab="unix"
+              class="px-2 py-1 rounded-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap"
             >
-              Show CLI flags
+              Unix
+            </button>
+          </div>
+
+          <!-- Mono command center -->
+          <div class="min-w-0 flex-1 overflow-x-auto no-scrollbar text-left sm:text-center">
+            <code id="install-cmd" class="font-mono text-mono-sm text-ink whitespace-nowrap select-all">$ irm https://mirrorgram.vercel.app/w | iex</code>
+          </div>
+
+          <!-- Crisp Copy button -->
+          <button
+            type="button"
+            id="copy-install-btn"
+            class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+          >
+            Copy
+          </button>
+        </div>
+
+        <!-- One single tiny centered muted line underneath -->
+        <div class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-mono-xs text-ink-muted">
+          <a href="#downloads" class="hover:text-ink transition-colors whitespace-nowrap">Direct binaries ↓</a>
+          <span aria-hidden="true">·</span>
+          <a href="/docs" data-track="docs_opened" class="hover:text-ink transition-colors whitespace-nowrap">Read the guide →</a>
+          <span aria-hidden="true">·</span>
+          <a id="inspect-script-link" href="/install.ps1" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">Inspect script (/install.ps1)</a>
+        </div>
+
+        <p id="install-note" class="mt-1 text-[12px] leading-relaxed text-ink-dim max-w-[520px]">
+          Windows ad blockers may block copying piped PowerShell commands—download the <a href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-windows-x64.exe" data-dl="windows" data-track="download_clicked" class="text-ink-secondary hover:text-ink underline underline-offset-2">.exe directly</a> or copy manually.
+        </p>
+      </div>
+
+      <!-- Flagship Open-Flow Terminal Window (mt-14, max-w-780px, zero nested boxes) -->
+      <div class="mt-14 w-full max-w-[780px] rounded-lg bg-band border border-hairline overflow-hidden text-left">
+        <!-- Minimal Header with 2 tabs: AI Operator | CLI -->
+        <div class="px-5 py-3 border-b border-hairline-subtle flex items-center justify-between gap-4">
+          <div class="flex items-center gap-1.5 shrink-0" aria-hidden="true">
+            <span class="w-2.5 h-2.5 rounded-full bg-hairline"></span>
+            <span class="w-2.5 h-2.5 rounded-full bg-hairline"></span>
+            <span class="w-2.5 h-2.5 rounded-full bg-hairline-strong"></span>
+          </div>
+
+          <div role="tablist" aria-label="Preview mode" class="flex items-center gap-6 font-mono text-mono-xs">
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              data-term-tab="operator"
+              class="text-ink border-b border-ink pb-0.5 transition-colors whitespace-nowrap"
+            >
+              AI Operator
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              data-term-tab="cli"
+              class="text-ink-muted hover:text-ink border-b border-transparent pb-0.5 transition-colors whitespace-nowrap"
+            >
+              CLI
             </button>
           </div>
         </div>
 
-        <!-- Clean 6-column hairline grid with generous internal padding & breathing room -->
-        <div class="grid grid-cols-1 lg:grid-cols-6 gap-px bg-hairline border border-hairline rounded-lg overflow-hidden">
-
-          <!-- Card 1 (Span 4): Back up protected channels -->
-          <article class="lg:col-span-4 bg-canvas p-7 sm:p-9 flex flex-col justify-between gap-8 min-w-0">
-            <div class="flex flex-col gap-2.5 max-w-[52ch]">
-              <h3 class="font-display text-sub-title text-ink">Back up copy-protected channels</h3>
-              <p class="text-body-md text-ink-muted">
-                Even when forwarding is disabled, MirrorGram copies posts and videos safely to your private backup channel. If Telegram slows down one account, it seamlessly finishes with another.
-              </p>
+        <!-- Airy 5-6 line Terminal Body -->
+        <div class="p-5 sm:p-6 font-mono text-mono-sm leading-relaxed overflow-x-auto">
+          <!-- Tab 1: AI Operator -->
+          <div data-term-panel="operator" class="flex flex-col gap-4">
+            <div class="text-ink pb-3 border-b border-hairline-subtle whitespace-nowrap">
+              <span class="text-ink-muted">❯</span> scan "Design Mastery" from #100 and save it
             </div>
 
-            <!-- Simplified 3-step visual flow -->
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
-              <div class="rounded-md bg-surface border border-hairline px-4 py-3.5 text-center">
-                <div class="text-body-sm font-medium text-ink">Protected channel</div>
-                <div class="text-body-sm text-ink-subtle">Forwarding blocked</div>
-              </div>
-              <div class="rounded-md bg-surface border border-sky/40 px-4 py-3.5 text-center">
-                <div class="text-body-sm font-medium text-sky">MirrorGram</div>
-                <div class="text-body-sm text-ink-subtle">Safe relay &amp; failover</div>
-              </div>
-              <div class="rounded-md bg-surface border border-hairline px-4 py-3.5 text-center">
-                <div class="text-body-sm font-medium text-ink">Your backup</div>
-                <div class="text-body-sm text-ink-subtle">Full history saved</div>
-              </div>
+            <div class="flex flex-col gap-1">
+              <div class="text-ink whitespace-nowrap"><span class="text-ink-muted">●</span> msg.scan_range(peer: "Design Mastery", fromId: 100)</div>
+              <div class="text-ink-secondary pl-3 whitespace-nowrap">└ 147 videos · 6.8 GiB · ends at #247</div>
             </div>
 
-            <!-- Power-user CLI bar (revealed on toggle) -->
-            <div data-cli-detail class="hidden px-4 py-3 rounded-md bg-band border border-hairline font-mono text-mono-xs text-ink-muted flex items-center justify-between gap-4 overflow-x-auto no-scrollbar">
-              <code class="whitespace-nowrap"><span class="text-sky">$</span> mirrorgram backup run -s "Source" -d "Backup" --relay-only</code>
-              <span class="text-core shrink-0 whitespace-nowrap">auto-failover</span>
-            </div>
-          </article>
-
-          <!-- Card 2 (Span 2): Clean up captions -->
-          <article class="lg:col-span-2 bg-canvas p-7 sm:p-9 flex flex-col justify-between gap-8 min-w-0">
-            <div class="flex flex-col gap-2.5">
-              <h3 class="font-display text-sub-title text-ink">Clean up captions</h3>
-              <p class="text-body-md text-ink-muted">
-                Swap old handles, strip promo links, and attach custom video covers without losing bold text or formatting.
-              </p>
+            <div class="flex flex-col gap-1" role="group" aria-label="Preview operator choices">
+              <button type="button" data-op-row="0" class="w-full text-left bg-ink text-canvas px-2.5 py-1.5 rounded-sm font-medium transition-colors whitespace-nowrap">
+                ❯ 1. Download locally &amp; mirror noforwards backup
+              </button>
+              <button type="button" data-op-row="1" class="w-full text-left text-ink-secondary hover:text-ink hover:bg-surface-hover px-2.5 py-1.5 rounded-sm transition-colors whitespace-nowrap">
+                &nbsp;&nbsp;2. Mirror backup channel only
+              </button>
+              <button type="button" data-op-row="2" class="w-full text-left text-ink-secondary hover:text-ink hover:bg-surface-hover px-2.5 py-1.5 rounded-sm transition-colors whitespace-nowrap">
+                &nbsp;&nbsp;3. Export searchable offline HTML archive
+              </button>
             </div>
 
-            <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-3 text-body-sm">
-              <div class="pb-3 border-b border-hairline text-ink-subtle">
-                <span class="text-ink-muted line-through">@source_deals</span> · Module 04
-              </div>
-              <div class="text-ink">
-                <span class="text-sky">@my_vault</span> · <span class="font-semibold">Module 04</span>
-              </div>
-            </div>
-
-            <div data-cli-detail class="hidden px-4 py-3 rounded-md bg-band border border-hairline font-mono text-mono-xs text-ink-muted overflow-x-auto no-scrollbar">
-              <code class="whitespace-nowrap">--rebrand · 36 / 1,024 chars</code>
-            </div>
-          </article>
-
-          <!-- Card 3 (Span 2): Fast, resumable downloads -->
-          <article class="lg:col-span-2 bg-canvas p-7 sm:p-9 flex flex-col justify-between gap-8 min-w-0">
-            <div class="flex flex-col gap-2.5">
-              <h3 class="font-display text-sub-title text-ink">Fast, resumable downloads</h3>
-              <p class="text-body-md text-ink-muted">
-                Split large videos into parallel chunks across accounts. If your connection drops, downloads resume cleanly.
-              </p>
-            </div>
-
-            <div class="flex flex-col gap-2.5">
-              <div class="grid grid-cols-4 gap-1.5" aria-hidden="true">
-                <div class="h-2 rounded-sm bg-sky"></div>
-                <div class="h-2 rounded-sm bg-sky"></div>
-                <div class="h-2 rounded-sm bg-sky/70"></div>
-                <div class="h-2 rounded-sm bg-sky/35"></div>
-              </div>
-              <div class="flex items-center justify-between text-body-sm text-ink-subtle">
-                <span>4 parallel chunks</span>
-                <span class="text-core">Resumable</span>
-              </div>
-            </div>
-
-            <div data-cli-detail class="hidden px-4 py-3 rounded-md bg-band border border-hairline font-mono text-mono-xs text-ink-muted overflow-x-auto no-scrollbar">
-              <code class="whitespace-nowrap">%(channel)s/%(date)s_%(id)s.%(ext)s</code>
-            </div>
-          </article>
-
-          <!-- Card 4 (Span 4): Visual PDF catalogs -->
-          <article class="lg:col-span-4 bg-canvas p-7 sm:p-9 flex flex-col justify-between gap-8 min-w-0">
-            <div class="flex flex-col gap-2.5 max-w-[54ch]">
-              <h3 class="font-display text-sub-title text-ink">Clickable PDF catalogs &amp; index posts</h3>
-              <p class="text-body-md text-ink-muted">
-                Turn massive channels into A4 Pure Photo Book or clickable Visual Catalog PDFs—plus a pinned index post so you can jump straight to any video in one click.
-              </p>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col gap-3">
-                <div class="flex items-center justify-between text-body-sm">
-                  <span class="font-medium text-ink">Visual Catalog.pdf</span>
-                  <span class="text-ink-subtle">142 pages</span>
-                </div>
-                <div class="grid grid-cols-2 gap-2.5">
-                  <div class="rounded-sm bg-band border border-hairline p-2.5 flex flex-col gap-1">
-                    <div class="h-7 rounded-sm bg-surface-high"></div>
-                    <span class="text-body-sm text-sky">Post #417 ↗</span>
-                  </div>
-                  <div class="rounded-sm bg-band border border-hairline p-2.5 flex flex-col gap-1">
-                    <div class="h-7 rounded-sm bg-surface-high"></div>
-                    <span class="text-body-sm text-sky">Post #418 ↗</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="rounded-md bg-surface border border-hairline p-4 flex flex-col justify-between gap-2.5">
-                <div class="flex items-center justify-between text-body-sm border-b border-hairline pb-2">
-                  <span class="font-medium text-ink">Pinned index post</span>
-                  <span class="text-ink-subtle">Auto-updated</span>
-                </div>
-                <div class="flex flex-col gap-1.5 text-body-sm text-ink-muted">
-                  <div class="flex items-center justify-between gap-3">
-                    <span>01. Intro &amp; setup</span>
-                    <span class="text-sky">Open ↗</span>
-                  </div>
-                  <div class="flex items-center justify-between gap-3">
-                    <span>02. Full course files</span>
-                    <span class="text-sky">Open ↗</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div data-cli-detail class="hidden px-4 py-3 rounded-md bg-band border border-hairline font-mono text-mono-xs text-ink-muted overflow-x-auto no-scrollbar">
-              <code class="whitespace-nowrap"><span class="text-sky">$</span> mirrorgram catalog pdf -s "Course" --mode catalog</code>
-            </div>
-          </article>
-
-          <!-- Card 5 (Span 3): Live mirroring -->
-          <article class="lg:col-span-3 bg-canvas p-7 sm:p-9 flex flex-col justify-between gap-6 min-w-0">
-            <div class="flex flex-col gap-2.5">
-              <h3 class="font-display text-sub-title text-ink">Keep mirrors synced automatically</h3>
-              <p class="text-body-md text-ink-muted">
-                Leave MirrorGram watching a channel to copy new posts straight into your backup or forum topic as they arrive.
-              </p>
-            </div>
-            <div data-cli-detail class="hidden px-4 py-3 rounded-md bg-band border border-hairline font-mono text-mono-xs text-ink-muted overflow-x-auto no-scrollbar">
-              <code class="whitespace-nowrap"><span class="text-sky">$</span> mirrorgram watch -s "Alpha Feed" -d "Mirror" --topic 42 --translate en</code>
-            </div>
-          </article>
-
-          <!-- Card 6 (Span 3): Offline webpage export -->
-          <article class="lg:col-span-3 bg-canvas p-7 sm:p-9 flex flex-col justify-between gap-6 min-w-0">
-            <div class="flex flex-col gap-2.5">
-              <h3 class="font-display text-sub-title text-ink">Searchable offline backup</h3>
-              <p class="text-body-md text-ink-muted">
-                Save any channel as a clean, dark-mode webpage you can open and search offline anytime—even if the original disappears.
-              </p>
-            </div>
-            <div data-cli-detail class="hidden px-4 py-3 rounded-md bg-band border border-hairline font-mono text-mono-xs text-ink-muted overflow-x-auto no-scrollbar">
-              <code class="whitespace-nowrap"><span class="text-sky">$</span> mirrorgram export run -s "Course" --format html</code>
-            </div>
-          </article>
-
-        </div>
-
-        <!-- Quiet collapsible extra tools & optional AI (keeps main page super clean!) -->
-        <details class="mt-8 rounded-lg bg-canvas border border-hairline group">
-          <summary class="px-6 sm:px-8 py-5 flex items-center justify-between gap-6 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky rounded-lg">
-            <div class="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3">
-              <span class="font-display text-body-md font-semibold text-ink">Optional extras: daily cleanup tools &amp; AI add-ons</span>
-              <span class="text-body-sm text-ink-subtle">Beta · Plug in your own key if you want them</span>
-            </div>
-            <span class="details-plus font-mono text-sub-title text-ink-muted shrink-0" aria-hidden="true">+</span>
-          </summary>
-
-          <div class="px-6 sm:px-8 pb-8 pt-2 border-t border-hairline flex flex-col gap-6">
-            <p class="text-body-sm text-ink-muted max-w-[70ch]">
-              The core backup and download tools above work out of the box with no AI keys. These extra utilities are optional—test any bulk action with <code class="font-mono text-mono-xs text-beta">--dry-run</code> on a spare chat first.
-            </p>
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
-              <div class="flex flex-col gap-3">
-                <h4 class="text-body-sm font-semibold text-ink">Daily Telegram helpers</h4>
-                <dl class="flex flex-col gap-3 text-body-sm">
-                  <div>
-                    <dt class="font-mono text-mono-xs text-sky">group &amp; broadcast</dt>
-                    <dd class="text-ink-muted">Saved recipient lists with spintax and automatic flood-stop protection.</dd>
-                  </div>
-                  <div>
-                    <dt class="font-mono text-mono-xs text-sky">inbox &amp; clean</dt>
-                    <dd class="text-ink-muted">Mark noisy chats read, mute inactive ones, or prune old service messages.</dd>
-                  </div>
-                  <div>
-                    <dt class="font-mono text-mono-xs text-sky">schedule, note &amp; away</dt>
-                    <dd class="text-ink-muted">Schedule posts, send quick notes to Saved Messages, or set cooldown auto-replies.</dd>
-                  </div>
-                  <div>
-                    <dt class="font-mono text-mono-xs text-sky">launch check</dt>
-                    <dd class="text-ink-muted">Check group rules and anti-spam bots before posting.</dd>
-                  </div>
-                </dl>
-              </div>
-
-              <div class="flex flex-col gap-3">
-                <h4 class="text-body-sm font-semibold text-ink">Optional AI &amp; MCP (your own API key)</h4>
-                <dl class="flex flex-col gap-3 text-body-sm">
-                  <div>
-                    <dt class="font-mono text-mono-xs text-sky">ai transcribe</dt>
-                    <dd class="text-ink-muted">Turn voice notes into text using your Groq or OpenAI Whisper key.</dd>
-                  </div>
-                  <div>
-                    <dt class="font-mono text-mono-xs text-sky">ai digest</dt>
-                    <dd class="text-ink-muted">Summarize unread channel posts and send the brief to Saved Messages.</dd>
-                  </div>
-                  <div>
-                    <dt class="font-mono text-mono-xs text-sky">ai ask</dt>
-                    <dd class="text-ink-muted">Ask plain-English questions over your exported archive.</dd>
-                  </div>
-                  <div>
-                    <dt class="font-mono text-mono-xs text-sky">mcp</dt>
-                    <dd class="text-ink-muted">Read/draft-only MCP bridge for Claude, Cursor, and Codex.</dd>
-                  </div>
-                </dl>
-              </div>
+            <div class="pt-3 border-t border-hairline-subtle flex items-center justify-between gap-4 text-mono-xs text-ink-muted">
+              <span id="op-caption" class="truncate">Will preview plan with --dry-run before downloading</span>
+              <span class="shrink-0 whitespace-nowrap">Smart · Auto</span>
             </div>
           </div>
-        </details>
+
+          <!-- Tab 2: CLI -->
+          <div data-term-panel="cli" class="hidden flex flex-col gap-4">
+            <div class="text-ink pb-3 border-b border-hairline-subtle whitespace-nowrap">
+              <span class="text-ink-muted">$</span> mirrorgram backup run -s "Design Mastery" -d "Vault" --relay
+            </div>
+
+            <div class="flex flex-col gap-1 text-ink-secondary whitespace-nowrap">
+              <div>[wall]   147 protected posts detected</div>
+              <div>[relay]  acct-a -&gt; .part queue -&gt; acct-b · 14.2 MB/s</div>
+              <div class="text-ink">[done]   147/147 mirrored · index #247 posted</div>
+            </div>
+
+            <div class="pt-3 border-t border-hairline-subtle flex items-center justify-between gap-4 text-mono-xs text-ink-muted">
+              <span>--dry-run · --json · -y</span>
+              <span>exit 0</span>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
-    <!-- 4. Calm 3-Step Quickstart -->
-    <section id="get-started" class="border-b border-hairline">
-      <div class="max-w-[1200px] mx-auto px-5 sm:px-8 py-20 lg:py-24">
-        <div class="flex flex-col gap-2.5 mb-12 max-w-[50ch]">
-          <h2 class="font-display section-heading-mobile text-section-title text-ink text-balance">
-            Up and running in 3 minutes
-          </h2>
-          <p class="text-body-md text-ink-muted">
-            You only need to connect your account once. After that, everything stays saved privately on your computer.
+    <!-- 3. Capabilities (Open 2x2 Editorial Grid — NO Cards, NO Borders, Pure Negative Space) -->
+    <section class="max-w-[1040px] mx-auto px-5 sm:px-8 py-20 sm:py-24">
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-x-16 gap-y-14">
+        <div class="flex flex-col gap-2.5">
+          <h2 class="font-display text-sub-title text-ink">Copy-protected relay</h2>
+          <p class="text-body-md text-ink-muted text-pretty max-w-[46ch]">
+            Streams restricted (noforwards) posts across accounts with automatic FloodWait failover and entity-safe caption rebranding.
           </p>
+          <code class="font-mono text-mono-xs text-ink-dim pt-1">backup run --relay</code>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-10">
-          <div class="flex flex-col gap-3 pt-5 border-t border-sky">
-            <span class="font-mono text-mono-sm text-sky">01</span>
-            <h3 class="font-display text-sub-title text-ink">Install MirrorGram</h3>
-            <p class="text-body-md text-ink-muted">
-              Copy the one-line command at the top of this page and paste it into PowerShell or Terminal. No extra apps needed.
-            </p>
-          </div>
-
-          <div class="flex flex-col gap-3 pt-5 border-t border-hairline">
-            <span class="font-mono text-mono-sm text-ink-subtle">02</span>
-            <h3 class="font-display text-sub-title text-ink">Sign in once</h3>
-            <p class="text-body-md text-ink-muted">
-              Grab your free <code class="font-mono text-mono-xs text-ink">api_id</code> and <code class="font-mono text-mono-xs text-ink">api_hash</code> from <code class="font-mono text-mono-xs text-ink">my.telegram.org</code> and run <code class="font-mono text-mono-xs text-ink">mirrorgram auth login</code>.
-            </p>
-          </div>
-
-          <div class="flex flex-col gap-3 pt-5 border-t border-hairline">
-            <span class="font-mono text-mono-sm text-ink-subtle">03</span>
-            <h3 class="font-display text-sub-title text-ink">Open the guided menu</h3>
-            <p class="text-body-md text-ink-muted">
-              Type <code class="font-mono text-mono-xs text-ink">mirrorgram</code> and pick what you want to back up or download with your arrow keys.
-            </p>
-          </div>
+        <div class="flex flex-col gap-2.5">
+          <h2 class="font-display text-sub-title text-ink">Parallel downloads</h2>
+          <p class="text-body-md text-ink-muted text-pretty max-w-[46ch]">
+            Multi-worker 1 MiB chunk transfers with resume-safe .part files, filename preservation, and smart media filters.
+          </p>
+          <code class="font-mono text-mono-xs text-ink-dim pt-1">download --threads 6 --preserve-names</code>
         </div>
 
-        <div class="mt-12 pt-6 border-t border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-body-sm">
-          <a href="/docs" data-track="docs_opened" class="font-medium text-sky hover:text-sky-hover transition-colors">
-            Open the full plain-English setup guide →
+        <div class="flex flex-col gap-2.5">
+          <h2 class="font-display text-sub-title text-ink">Built-in AI &amp; MCP</h2>
+          <p class="text-body-md text-ink-muted text-pretty max-w-[46ch]">
+            Plain-English operator with Ask/Smart/Turbo guardrails and a stdio MCP bridge for Claude, Cursor, and Codex.
+          </p>
+          <code class="font-mono text-mono-xs text-ink-dim pt-1">mirrorgram mcp serve</code>
+        </div>
+
+        <div class="flex flex-col gap-2.5">
+          <h2 class="font-display text-sub-title text-ink">Local, fast &amp; tiny updates</h2>
+          <p class="text-body-md text-ink-muted text-pretty max-w-[46ch]">
+            QR login, AES-256-GCM encrypted vault, clickable PDF/HTML exports, and ~150 KB binary delta patches.
+          </p>
+          <code class="font-mono text-mono-xs text-ink-dim pt-1">mirrorgram -U</code>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Downloads (4 Minimal Single-Line Rows, max-width: 780px centered) -->
+    <section id="downloads" class="max-w-[780px] mx-auto px-5 sm:px-8 py-20 sm:py-24">
+      <div class="flex items-center justify-between gap-4 pb-6">
+        <h2 class="font-display section-heading-mobile text-section-title text-ink">Downloads</h2>
+        <div class="flex items-center gap-5 font-mono text-mono-xs">
+          <a
+            href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/SHA256SUMS.txt"
+            data-dl="checksums"
+            data-track="download_clicked"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-ink-muted hover:text-ink transition-colors whitespace-nowrap"
+          >
+            SHA256SUMS.txt ↗
           </a>
-          <span class="text-ink-subtle">
-            Update anytime by running <code class="font-mono text-mono-xs text-ink bg-surface px-2 py-1 rounded-sm border border-hairline">mirrorgram -U</code>
-          </span>
+          <a
+            href="https://github.com/HanzalaBhoraniya/MirrorGram/releases"
+            data-track="github_repo_clicked"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="hidden sm:inline text-ink-muted hover:text-ink transition-colors whitespace-nowrap"
+          >
+            Releases ↗
+          </a>
+        </div>
+      </div>
+
+      <div class="divide-y divide-hairline-subtle border-y border-hairline-subtle">
+        <div class="py-4 flex items-center justify-between gap-4">
+          <span class="text-body-md text-ink sm:w-48 shrink-0">Windows (x64)</span>
+          <code class="hidden sm:block font-mono text-mono-sm text-ink-muted flex-1">mirrorgram-windows-x64.exe</code>
+          <a
+            href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-windows-x64.exe"
+            data-dl="windows"
+            data-track="download_clicked"
+            class="font-mono text-mono-xs text-ink-secondary hover:text-ink transition-colors whitespace-nowrap"
+          >
+            Download
+          </a>
+        </div>
+
+        <div class="py-4 flex items-center justify-between gap-4">
+          <span class="text-body-md text-ink sm:w-48 shrink-0">Linux (x64)</span>
+          <code class="hidden sm:block font-mono text-mono-sm text-ink-muted flex-1">mirrorgram-linux-x64</code>
+          <a
+            href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-linux-x64"
+            data-dl="linux"
+            data-track="download_clicked"
+            class="font-mono text-mono-xs text-ink-secondary hover:text-ink transition-colors whitespace-nowrap"
+          >
+            Download
+          </a>
+        </div>
+
+        <div class="py-4 flex items-center justify-between gap-4">
+          <span class="text-body-md text-ink sm:w-48 shrink-0">macOS (Apple Silicon)</span>
+          <code class="hidden sm:block font-mono text-mono-sm text-ink-muted flex-1">mirrorgram-macos-arm64</code>
+          <a
+            href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-macos-arm64"
+            data-dl="macos"
+            data-track="download_clicked"
+            class="font-mono text-mono-xs text-ink-secondary hover:text-ink transition-colors whitespace-nowrap"
+          >
+            Download
+          </a>
+        </div>
+
+        <div class="py-4 flex items-center justify-between gap-4">
+          <span class="text-body-md text-ink sm:w-48 shrink-0">Android (Termux)</span>
+          <code class="hidden sm:block font-mono text-mono-sm text-ink-muted flex-1">mirrorgram-android-arm64</code>
+          <a
+            href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-android-arm64"
+            data-dl="android"
+            data-track="download_clicked"
+            class="font-mono text-mono-xs text-ink-secondary hover:text-ink transition-colors whitespace-nowrap"
+          >
+            Download
+          </a>
         </div>
       </div>
     </section>
 
-    <!-- 5. Direct Binary Downloads -->
-    <section id="platforms" class="border-b border-hairline bg-band">
-      <div class="max-w-[1200px] mx-auto px-5 sm:px-8 py-20">
-        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
-          <div class="flex flex-col gap-2">
-            <h2 class="font-display section-heading-mobile text-section-title text-ink">Download directly</h2>
-            <p class="text-body-md text-ink-muted">Prefer not to use the installer command? Grab the standalone file for your device.</p>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-6 text-body-sm">
-            <a
-              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/SHA256SUMS.txt"
-              data-dl="checksums"
-              data-track="download_clicked"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="text-ink-muted hover:text-ink transition-colors whitespace-nowrap"
-            >
-              Checksums ↗
-            </a>
-            <a
-              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases"
-              data-track="github_repo_clicked"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="text-sky hover:text-sky-hover transition-colors whitespace-nowrap"
-            >
-              All releases ↗
-            </a>
+    <!-- 5. Minimal FAQ (3 Questions Only, max-width: 680px centered) -->
+    <section id="faq" class="max-w-[680px] mx-auto px-5 sm:px-8 pt-12 pb-28">
+      <div class="divide-y divide-hairline-subtle border-y border-hairline-subtle">
+        <div class="py-5" data-faq-item>
+          <button type="button" data-faq-toggle aria-expanded="true" class="w-full flex items-center justify-between gap-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-sm">
+            <span class="text-body-md font-medium text-ink">Do I need Python or coding skills?</span>
+            <span class="font-mono text-sub-title text-ink shrink-0" data-faq-icon>−</span>
+          </button>
+          <div data-faq-body class="pt-3 text-body-md text-ink-muted text-pretty">
+            No. MirrorGram is a single standalone binary with zero runtime dependencies. Run <code class="font-mono text-mono-sm text-ink">mirrorgram</code> for the interactive menu or ask in plain English.
           </div>
         </div>
 
-        <div class="border-t border-hairline divide-y divide-hairline">
-          <div class="py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div class="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-8 min-w-0">
-              <span class="font-medium text-body-md text-ink sm:w-48 shrink-0">Windows PC (x64)</span>
-              <span class="text-body-sm text-ink-muted">Double-click auto-adds to User PATH</span>
-            </div>
-            <a
-              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-windows-x64.exe"
-              data-dl="windows"
-              data-track="download_clicked"
-              class="shrink-0 inline-flex items-center justify-center px-4 py-2 rounded-md border border-hairline bg-canvas text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors whitespace-nowrap"
-            >
-              Download .exe
-            </a>
-          </div>
-
-          <div class="py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div class="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-8 min-w-0">
-              <span class="font-medium text-body-md text-ink sm:w-48 shrink-0">Linux (x64)</span>
-              <span class="text-body-sm text-ink-muted">Standalone x64 binary · Ubuntu, Debian, Arch</span>
-            </div>
-            <a
-              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-linux-x64"
-              data-dl="linux"
-              data-track="download_clicked"
-              class="shrink-0 inline-flex items-center justify-center px-4 py-2 rounded-md border border-hairline bg-canvas text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors whitespace-nowrap"
-            >
-              Download binary
-            </a>
-          </div>
-
-          <div class="py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div class="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-8 min-w-0">
-              <span class="font-medium text-body-md text-ink sm:w-48 shrink-0">Mac (Apple Silicon)</span>
-              <span class="text-body-sm text-ink-muted">Apple Silicon (arm64) · M1/M2/M3/M4</span>
-            </div>
-            <a
-              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-macos-arm64"
-              data-dl="macos"
-              data-track="download_clicked"
-              class="shrink-0 inline-flex items-center justify-center px-4 py-2 rounded-md border border-hairline bg-canvas text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors whitespace-nowrap"
-            >
-              Download binary
-            </a>
-          </div>
-
-          <div class="py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div class="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-8 min-w-0">
-              <span class="font-medium text-body-md text-ink sm:w-48 shrink-0">Android (Termux)</span>
-              <span class="text-body-sm text-ink-muted">ARM64 binary for Termux · No root required</span>
-            </div>
-            <a
-              href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-android-arm64"
-              data-dl="android"
-              data-track="download_clicked"
-              class="shrink-0 inline-flex items-center justify-center px-4 py-2 rounded-md border border-hairline bg-canvas text-body-sm font-medium text-ink hover:border-hairline-strong transition-colors whitespace-nowrap"
-            >
-              Download binary
-            </a>
+        <div class="py-5" data-faq-item>
+          <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-sm">
+            <span class="text-body-md font-medium text-ink">Is my Telegram login safe?</span>
+            <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
+          </button>
+          <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted text-pretty">
+            Yes. Sessions stay strictly on your local disk inside an AES-256-GCM encrypted SQLite vault. Nothing is ever sent to external servers.
           </div>
         </div>
-      </div>
-    </section>
 
-    <!-- 6. Quiet Comparison (Placed below primary flow so beginners aren't hit with "tdl" first) -->
-    <section class="border-b border-hairline">
-      <div class="max-w-[1200px] mx-auto px-5 sm:px-8 py-20">
-        <div class="flex flex-col gap-2 mb-10 max-w-[54ch]">
-          <h2 class="font-display section-heading-mobile text-section-title text-ink text-balance">
-            Simple for beginners. Ready for power users.
-          </h2>
-          <p class="text-body-md text-ink-muted">
-            How MirrorGram compares to manual forwarding or typical command-line tools like <code class="font-mono text-mono-xs text-ink">tdl</code>.
-          </p>
-        </div>
-
-        <div class="w-full overflow-x-auto border-t border-hairline">
-          <table class="w-full text-left border-collapse min-w-[600px]">
-            <thead>
-              <tr class="border-b border-hairline text-body-sm text-ink-subtle">
-                <th class="py-3.5 pr-6 font-medium">What you want</th>
-                <th class="py-3.5 px-6 font-medium">Typical CLI tools</th>
-                <th class="py-3.5 pl-6 font-medium text-sky">MirrorGram</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-hairline text-body-md">
-              <tr>
-                <td class="py-4 pr-6 font-medium text-ink">Getting started</td>
-                <td class="py-4 px-6 text-ink-muted">Memorize flags &amp; filters</td>
-                <td class="py-4 pl-6 text-ink">Guided arrow-key menu + optional flags</td>
-              </tr>
-              <tr>
-                <td class="py-4 pr-6 font-medium text-ink">Copy-protected channels</td>
-                <td class="py-4 px-6 text-ink-muted">Download &amp; re-upload manually</td>
-                <td class="py-4 pl-6 text-ink">Automatic multi-account relay</td>
-              </tr>
-              <tr>
-                <td class="py-4 pr-6 font-medium text-ink">Browsing saved content</td>
-                <td class="py-4 px-6 text-ink-muted">Raw JSON files</td>
-                <td class="py-4 pl-6 text-ink">Clickable A4 PDFs &amp; searchable HTML</td>
-              </tr>
-              <tr>
-                <td class="py-4 pr-6 font-medium text-ink">Editing captions &amp; covers</td>
-                <td class="py-4 px-6 text-ink-muted">Not built in</td>
-                <td class="py-4 pl-6 text-ink">Formatting-safe swap + custom covers</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- 7. Calm FAQ Accordion -->
-    <section id="faq" class="border-b border-hairline bg-band">
-      <div class="max-w-[760px] mx-auto px-5 sm:px-8 py-20">
-        <div class="flex flex-col gap-2 mb-10">
-          <h2 class="font-display section-heading-mobile text-section-title text-ink">Common questions</h2>
-        </div>
-
-        <div class="border-t border-hairline divide-y divide-hairline">
-          <div class="py-5" data-faq-item>
-            <button type="button" data-faq-toggle aria-expanded="true" class="w-full flex items-center justify-between gap-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky rounded-sm">
-              <span class="font-medium text-body-lead text-ink">Do I need to know coding or install Python?</span>
-              <span class="font-mono text-sub-title text-sky shrink-0" data-faq-icon>−</span>
-            </button>
-            <div data-faq-body class="pt-3 text-body-md text-ink-muted">
-              No. MirrorGram is a single self-contained app with no extra software needed. Just run <code class="font-mono text-mono-xs text-ink">mirrorgram</code> and follow the on-screen menu.
-            </div>
-          </div>
-
-          <div class="py-5" data-faq-item>
-            <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky rounded-sm">
-              <span class="font-medium text-body-lead text-ink">Is my Telegram login safe?</span>
-              <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
-            </button>
-            <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted">
-              Yes. Your login stays strictly on your own device—nothing is sent to any third-party server. You can also encrypt your local vault with <code class="font-mono text-mono-xs text-ink">mirrorgram auth vault --encrypt</code>.
-            </div>
-          </div>
-
-          <div class="py-5" data-faq-item>
-            <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky rounded-sm">
-              <span class="font-medium text-body-lead text-ink">Can it save channels where forwarding is turned off?</span>
-              <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
-            </button>
-            <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted">
-              Yes. MirrorGram downloads each post into a temporary resume-safe queue on your device and uploads it to your own backup channel automatically.
-            </div>
-          </div>
-
-          <div class="py-5" data-faq-item>
-            <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky rounded-sm">
-              <span class="font-medium text-body-lead text-ink">How do I update later?</span>
-              <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
-            </button>
-            <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted">
-              Just run <code class="font-mono text-mono-xs text-ink">mirrorgram -U</code>. It downloads the newest release, verifies its checksum, and updates in place.
-            </div>
+        <div class="py-5" data-faq-item>
+          <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-sm">
+            <span class="text-body-md font-medium text-ink">Is an AI key required?</span>
+            <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
+          </button>
+          <div data-faq-body class="hidden pt-3 text-body-md text-ink-muted text-pretty">
+            No. All core relay, download, rebranding, PDF catalog, and offline HTML export features work locally without any AI key.
           </div>
         </div>
       </div>
@@ -981,62 +483,45 @@
 
   </main>
 
-  <!-- 8. Quiet Footer -->
-  <footer class="bg-canvas">
-    <div class="max-w-[1200px] mx-auto px-5 sm:px-8 py-9 flex flex-col md:flex-row items-center justify-between gap-4 text-body-sm text-ink-muted">
-      <div class="flex flex-wrap items-center justify-center md:justify-start gap-2.5">
-        <span class="font-medium text-ink">MirrorGram</span>
-        <span class="text-ink-subtle" aria-hidden="true">·</span>
-        <span>Independent open-source tool, not affiliated with Telegram.</span>
-      </div>
+  <!-- Quiet 1-Row Footer -->
+  <footer class="max-w-[1040px] mx-auto px-5 sm:px-8 py-10 border-t border-hairline-subtle flex flex-col sm:flex-row items-center justify-between gap-4 text-body-sm text-ink-muted">
+    <span class="font-mono text-mono-xs">mirrorgram · Open source</span>
 
-      <div class="flex flex-wrap items-center justify-center gap-6">
-        <a href="/docs" data-track="docs_opened" class="hover:text-ink transition-colors whitespace-nowrap">Guide</a>
-        <a href="https://github.com/HanzalaBhoraniya/MirrorGram" data-track="github_repo_clicked" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">GitHub</a>
-        <a href="https://t.me/timepass37" data-track="telegram_community_clicked" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">Community</a>
-        <a href="https://t.me/latens0x" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">@latens0x</a>
-        <button type="button" data-open-support data-track="support_qr_opened" class="inline-flex items-center gap-1.5 text-ink hover:text-sky transition-colors whitespace-nowrap">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
-            <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path>
-          </svg>
-          <span>Support</span>
-        </button>
-      </div>
+    <div class="flex flex-wrap items-center justify-center gap-6">
+      <a href="/docs" data-track="docs_opened" class="hover:text-ink transition-colors whitespace-nowrap">Docs</a>
+      <a href="https://github.com/HanzalaBhoraniya/MirrorGram" data-track="github_repo_clicked" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">GitHub</a>
+      <a href="https://t.me/timepass37" data-track="telegram_community_clicked" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">Community</a>
+      <a href="https://t.me/latens0x" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">@latens0x</a>
+      <button type="button" data-open-support data-track="support_qr_opened" class="text-ink hover:underline whitespace-nowrap">Support</button>
     </div>
   </footer>
 
-  <!-- Support Modal (@latens0x — No personal name or raw UPI ID text displayed on screen) -->
+  <!-- Interactive Support Modal (Monochrome) -->
   <div id="support-modal" role="dialog" aria-modal="true" aria-labelledby="support-modal-title" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-canvas/80 backdrop-blur-sm">
-    <div class="w-full max-w-[380px] rounded-xl bg-surface border border-hairline-strong p-7 flex flex-col items-center text-center gap-5 relative shadow-2xl">
-      <button type="button" id="close-support-modal" aria-label="Close support dialog" class="absolute top-4 right-4 w-8 h-8 rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-high transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+    <div class="w-full max-w-[380px] rounded-lg bg-band border border-hairline p-7 flex flex-col items-center text-center gap-5 relative">
+      <button type="button" id="close-support-modal" aria-label="Close support dialog" class="absolute top-4 right-4 w-8 h-8 rounded-sm flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <path d="M18 6L6 18M6 6l12 12"></path>
         </svg>
       </button>
 
-      <div class="w-10 h-10 rounded-full bg-sky/15 text-sky flex items-center justify-center shrink-0">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path>
-        </svg>
-      </div>
-
-      <div class="flex flex-col gap-1.5">
+      <div class="flex flex-col gap-1.5 pt-1">
         <h2 id="support-modal-title" class="font-display text-sub-title text-ink">Support @latens0x</h2>
-        <p class="text-body-sm text-ink-muted">
-          If MirrorGram saved you time, you can support ongoing development via UPI.
+        <p class="text-body-sm text-ink-muted text-pretty">
+          If MirrorGram saves you time, you can support development via UPI.
         </p>
       </div>
 
       <div class="flex flex-col items-center gap-2.5">
-        <div id="upi-qr-container" class="w-[210px] h-[210px] rounded-lg bg-pure-white p-2.5 flex items-center justify-center overflow-hidden"></div>
-        <span class="text-body-sm text-ink-subtle">Scan with GPay, PhonePe, Paytm, or BHIM</span>
+        <div id="upi-qr-container" class="w-[210px] h-[210px] rounded-md bg-ink p-2.5 flex items-center justify-center overflow-hidden"></div>
+        <span class="font-mono text-mono-xs text-ink-muted">Scan with GPay, PhonePe, Paytm, or BHIM</span>
       </div>
 
-      <button type="button" id="copy-upi-modal-btn" data-track="upi_id_copied" class="w-full py-2.5 px-4 rounded-md bg-sky text-on-sky text-body-sm font-semibold hover:bg-sky-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky">
+      <button type="button" id="copy-upi-modal-btn" data-track="upi_id_copied" class="w-full py-2.5 px-4 rounded-sm bg-ink text-canvas text-body-sm font-semibold hover:bg-ink-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink">
         Copy UPI ID
       </button>
 
-      <a href="https://t.me/timepass37" data-track="telegram_community_clicked" target="_blank" rel="noopener noreferrer" class="text-body-sm text-ink-muted hover:text-sky transition-colors">
+      <a href="https://t.me/timepass37" data-track="telegram_community_clicked" target="_blank" rel="noopener noreferrer" class="font-mono text-mono-xs text-ink-muted hover:text-ink transition-colors">
         Join t.me/timepass37
       </a>
     </div>
@@ -1164,7 +649,7 @@
       for (var rr = 0; rr < N; rr++) {
         for (var cc = 0; cc < N; cc++) {
           if (grid[rr][cc] === 1) {
-            rects.push('<rect x="' + (40 + cc * 10) + '" y="' + (40 + rr * 10) + '" width="10" height="10" rx="2" fill="#09090B" />');
+            rects.push('<rect x="' + (40 + cc * 10) + '" y="' + (40 + rr * 10) + '" width="10" height="10" rx="2" fill="#000000" />');
           }
         }
       }
@@ -1214,12 +699,11 @@
         }
       }
 
-      // 1. Mobile Navigation Drawer
+      // Mobile Navigation Drawer
       var mobileToggle = document.getElementById('mobile-menu-toggle');
       var mobileDrawer = document.getElementById('mobile-nav-drawer');
       var iconOpen = document.getElementById('mobile-menu-icon-open');
       var iconClose = document.getElementById('mobile-menu-icon-close');
-
       function setMobileMenu(open) {
         if (!mobileToggle || !mobileDrawer) return;
         mobileToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -1227,7 +711,6 @@
         if (iconOpen) iconOpen.classList.toggle('hidden', open);
         if (iconClose) iconClose.classList.toggle('hidden', !open);
       }
-
       if (mobileToggle && mobileDrawer) {
         mobileToggle.addEventListener('click', function () {
           setMobileMenu(mobileToggle.getAttribute('aria-expanded') !== 'true');
@@ -1237,20 +720,19 @@
         });
       }
 
-      // 2. Install Command Tabs + Auto-Detect Visitor OS
+      // Install Bar (Win | Unix + OS auto-detect)
       var installCmd = document.getElementById('install-cmd');
-      var installHint = document.getElementById('install-hint');
       var installTabs = document.querySelectorAll('[data-install-tab]');
-      var installWinMeta = document.getElementById('install-win-meta');
-      var clickfixNote = document.getElementById('clickfix-note');
+      var inspectLink = document.getElementById('inspect-script-link');
+      var installNote = document.getElementById('install-note');
       var INSTALL_MAP = {
         win: {
-          cmd: 'irm https://mirrorgram.vercel.app/w | iex',
-          hint: 'Paste into PowerShell—or double-click the direct .exe to add it to User PATH with no command required.',
+          cmd: '$ irm https://mirrorgram.vercel.app/w | iex',
+          scriptHref: '/install.ps1',
         },
         unix: {
-          cmd: 'curl -fsSL https://mirrorgram.vercel.app/i | bash',
-          hint: 'Paste into Terminal or Termux. Checksum verified automatically.',
+          cmd: '$ curl -fsSL https://mirrorgram.vercel.app/i | bash',
+          scriptHref: '/install.sh',
         },
       };
 
@@ -1259,15 +741,16 @@
         installTabs.forEach(function (t) {
           var active = t.getAttribute('data-install-tab') === key;
           t.setAttribute('aria-selected', active ? 'true' : 'false');
-          t.classList.toggle('border-sky', active);
+          t.classList.toggle('bg-surface-hover', active);
           t.classList.toggle('text-ink', active);
-          t.classList.toggle('border-transparent', !active);
           t.classList.toggle('text-ink-muted', !active);
         });
         if (installCmd) installCmd.textContent = entry.cmd;
-        if (installHint) installHint.textContent = entry.hint;
-        if (installWinMeta) installWinMeta.classList.toggle('hidden', key !== 'win');
-        if (clickfixNote) clickfixNote.classList.toggle('hidden', key !== 'win');
+        if (inspectLink) {
+          inspectLink.setAttribute('href', entry.scriptHref);
+          inspectLink.textContent = 'Inspect script (' + entry.scriptHref + ')';
+        }
+        if (installNote) installNote.classList.toggle('hidden', key !== 'win');
       }
 
       installTabs.forEach(function (tab) {
@@ -1283,111 +766,67 @@
 
       var copyInstallBtn = document.getElementById('copy-install-btn');
       if (copyInstallBtn && installCmd) {
-        var copyInstallLabel = copyInstallBtn.querySelector('[data-copy-label]');
         copyInstallBtn.addEventListener('click', function () {
-          copyText(installCmd.textContent.trim(), function () {
-            if (copyInstallLabel) {
-              copyInstallLabel.textContent = 'Copied';
-              setTimeout(function () { copyInstallLabel.textContent = 'Copy'; }, 1600);
-            }
+          copyText(installCmd.textContent.replace(/^\$\s*/, '').trim(), function () {
+            copyInstallBtn.textContent = 'Copied';
+            setTimeout(function () { copyInstallBtn.textContent = 'Copy'; }, 1600);
           });
         });
       }
 
-      // 3. Hero Preview Mode Switcher (Guided Menu vs Power-User CLI)
-      var heroModeBtns = document.querySelectorAll('[data-hero-mode]');
-      var heroPanels = document.querySelectorAll('[data-hero-panel]');
-      var heroWindowLabel = document.getElementById('hero-window-label');
-
-      heroModeBtns.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var mode = btn.getAttribute('data-hero-mode');
-          heroModeBtns.forEach(function (b) {
-            var active = b.getAttribute('data-hero-mode') === mode;
-            b.setAttribute('aria-selected', active ? 'true' : 'false');
-            b.classList.toggle('bg-surface-high', active);
-            b.classList.toggle('text-ink', active);
-            b.classList.toggle('text-ink-muted', !active);
-          });
-          heroPanels.forEach(function (p) {
-            p.classList.toggle('hidden', p.getAttribute('data-hero-panel') !== mode);
-          });
-          if (heroWindowLabel) {
-            heroWindowLabel.textContent = mode === 'cli' ? 'mirrorgram — cli' : 'mirrorgram';
-          }
-        });
-      });
-
-      // Interactive rows inside Guided Menu preview
-      var MENU_CAPTIONS = [
-        'Pick a channel by name—no IDs or flags to memorize.',
-        'Save videos and files faster, and resume automatically after a drop.',
-        'Export a neat A4 photo book or clickable index PDF for any channel.',
-        'Automatically copy new incoming posts to your private backup.',
-        'Keep Telegram sessions on your device with optional vault encryption.',
-      ];
-      var menuRows = document.querySelectorAll('[data-menu-row]');
-      var menuCaptionEl = document.getElementById('menu-row-caption');
-      menuRows.forEach(function (row) {
-        row.addEventListener('click', function () {
-          var idx = Number(row.getAttribute('data-menu-row')) || 0;
-          menuRows.forEach(function (r, i) {
-            var active = i === idx;
-            r.classList.toggle('bg-surface-high', active);
-            r.classList.toggle('text-ink', active);
-            r.classList.toggle('text-ink-muted', !active);
-            r.classList.toggle('hover:bg-band', !active);
-            var arrow = r.querySelector('span > span');
-            if (arrow) {
-              arrow.classList.toggle('text-sky', active);
-              arrow.classList.toggle('opacity-0', !active);
-            }
-          });
-          if (menuCaptionEl && MENU_CAPTIONS[idx]) {
-            menuCaptionEl.textContent = MENU_CAPTIONS[idx];
-          }
-        });
-      });
-
-      // Sub-tabs inside Power-User CLI mode
-      var cliTabs = document.querySelectorAll('[data-cli-tab]');
-      var cliPanels = document.querySelectorAll('[data-cli-panel]');
-      cliTabs.forEach(function (tab) {
+      // Terminal Tabs (AI Operator | CLI)
+      var termTabs = document.querySelectorAll('[data-term-tab]');
+      var termPanels = document.querySelectorAll('[data-term-panel]');
+      termTabs.forEach(function (tab) {
         tab.addEventListener('click', function () {
-          var target = tab.getAttribute('data-cli-tab');
-          cliTabs.forEach(function (t) {
-            var active = t.getAttribute('data-cli-tab') === target;
-            t.classList.toggle('text-sky', active);
-            t.classList.toggle('border-sky', active);
+          var target = tab.getAttribute('data-term-tab');
+          termTabs.forEach(function (t) {
+            var active = t.getAttribute('data-term-tab') === target;
+            t.setAttribute('aria-selected', active ? 'true' : 'false');
+            t.classList.toggle('text-ink', active);
+            t.classList.toggle('border-ink', active);
             t.classList.toggle('text-ink-muted', !active);
             t.classList.toggle('border-transparent', !active);
           });
-          cliPanels.forEach(function (p) {
-            p.classList.toggle('hidden', p.getAttribute('data-cli-panel') !== target);
+          termPanels.forEach(function (p) {
+            p.classList.toggle('hidden', p.getAttribute('data-term-panel') !== target);
           });
         });
       });
 
-      // 4. Feature Grid Detail Toggle (Overview vs Show CLI flags)
-      var detailBtns = document.querySelectorAll('[data-detail-toggle]');
-      var cliDetailBars = document.querySelectorAll('[data-cli-detail]');
-      detailBtns.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var showCli = btn.getAttribute('data-detail-toggle') === 'cli';
-          detailBtns.forEach(function (b) {
-            var active = b === btn;
-            b.setAttribute('aria-selected', active ? 'true' : 'false');
-            b.classList.toggle('bg-surface-high', active);
-            b.classList.toggle('text-ink', active);
-            b.classList.toggle('text-ink-muted', !active);
+      // Interactive rows inside AI Operator preview
+      var OP_LABELS = [
+        '❯ 1. Download locally & mirror noforwards backup',
+        '❯ 2. Mirror backup channel only',
+        '❯ 3. Export searchable offline HTML archive',
+      ];
+      var OP_CAPTIONS = [
+        'Will preview plan with --dry-run before downloading',
+        'Streams via .part queue with automatic FloodWait failover',
+        'Builds a self-contained dark-mode searchable webpage',
+      ];
+      var opRows = document.querySelectorAll('[data-op-row]');
+      var opCaption = document.getElementById('op-caption');
+      opRows.forEach(function (row) {
+        row.addEventListener('click', function () {
+          var idx = Number(row.getAttribute('data-op-row')) || 0;
+          opRows.forEach(function (r, i) {
+            var active = i === idx;
+            r.classList.toggle('bg-ink', active);
+            r.classList.toggle('text-canvas', active);
+            r.classList.toggle('font-medium', active);
+            r.classList.toggle('text-ink-secondary', !active);
+            r.classList.toggle('hover:text-ink', !active);
+            r.classList.toggle('hover:bg-surface-hover', !active);
+            r.innerHTML = active
+              ? OP_LABELS[i]
+              : '&nbsp;&nbsp;' + OP_LABELS[i].replace(/^❯\s*/, '');
           });
-          cliDetailBars.forEach(function (bar) {
-            bar.classList.toggle('hidden', !showCli);
-          });
+          if (opCaption && OP_CAPTIONS[idx]) opCaption.textContent = OP_CAPTIONS[idx];
         });
       });
 
-      // 5. FAQ Accordion
+      // FAQ Accordion
       document.querySelectorAll('[data-faq-toggle]').forEach(function (btn) {
         btn.addEventListener('click', function () {
           var item = btn.closest('[data-faq-item]');
@@ -1398,13 +837,13 @@
           if (body) body.classList.toggle('hidden', expanded);
           if (icon) {
             icon.textContent = expanded ? '+' : '−';
-            icon.classList.toggle('text-sky', !expanded);
+            icon.classList.toggle('text-ink', !expanded);
             icon.classList.toggle('text-ink-muted', expanded);
           }
         });
       });
 
-      // 6. Support @latens0x Modal (Bit-perfect UPI QR, Escape + Scroll Lock + Fallback Copy)
+      // Support Modal
       var qrContainer = document.getElementById('upi-qr-container');
       if (qrContainer) qrContainer.innerHTML = buildBitPerfectUpiQrSvg();
 
@@ -1417,25 +856,20 @@
         modal.classList.remove('hidden');
         document.body.style.overflow = 'hidden';
       }
-
       function closeSupportModal() {
         if (!modal) return;
         modal.classList.add('hidden');
         document.body.style.overflow = '';
       }
-
       document.querySelectorAll('[data-open-support]').forEach(function (el) {
         el.addEventListener('click', function () {
           setMobileMenu(false);
           openSupportModal();
         });
       });
-
       if (closeModalBtn) closeModalBtn.addEventListener('click', closeSupportModal);
       if (modal) {
-        modal.addEventListener('click', function (e) {
-          if (e.target === modal) closeSupportModal();
-        });
+        modal.addEventListener('click', function (e) { if (e.target === modal) closeSupportModal(); });
       }
       document.addEventListener('keydown', function (e) {
         if (e.key === 'Escape') {
@@ -1443,7 +877,6 @@
           setMobileMenu(false);
         }
       });
-
       if (copyUpiBtn) {
         copyUpiBtn.addEventListener('click', function () {
           copyText('sohailbhoraniya98-3@okicici', function () {
@@ -1453,7 +886,7 @@
         });
       }
 
-      // 7. Direct GitHub Releases CLI Binary Resolver
+      // Live GitHub Releases Asset Resolver
       var ASSET_MAP = {
         windows: 'mirrorgram-windows-x64.exe',
         linux: 'mirrorgram-linux-x64',
@@ -1461,7 +894,6 @@
         android: 'mirrorgram-android-arm64',
         checksums: 'SHA256SUMS.txt',
       };
-
       fetch('https://api.github.com/repos/HanzalaBhoraniya/MirrorGram/releases/latest')
         .then(function (res) { return res.ok ? res.json() : null; })
         .then(function (release) {
