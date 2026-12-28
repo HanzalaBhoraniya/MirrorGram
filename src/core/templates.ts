@@ -12,9 +12,13 @@ export interface TemplateVariables {
   id: number;
   date: string | number; // YYYY-MM-DD or Unix epoch seconds
   filename: string; // original filename (with or without ext)
+  title?: string; // optional explicit title (falls back to real filename -> caption first line -> id)
+  caption?: string; // optional message caption text
   ext: string;
   type: string;
 }
+
+const SYNTHETIC_FILENAME_RE = /^(?:msg|photo|video|audio|voice|doc|document|animation|file|sticker)_\d+$/i;
 
 /**
  * Formats a Unix epoch timestamp (in seconds) or date string as `YYYY-MM-DD` (UTC).
@@ -66,6 +70,22 @@ function stripExtension(filename: string): string {
   return raw;
 }
 
+function extractFirstCaptionLine(caption: string | undefined): string {
+  if (!caption) return '';
+  for (const rawLine of String(caption).split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed) return trimmed;
+  }
+  return '';
+}
+
+function sanitizeCaptionSnippet(caption: string | undefined, maxBytes = 100): string {
+  if (!caption) return '';
+  const flattened = String(caption).replace(/[\r\n]+/g, ' ').trim();
+  if (!flattened) return '';
+  return sanitizePathSegment(flattened, '', maxBytes);
+}
+
 /**
  * Expands a `yt-dlp`-style output template into a safe filesystem path while
  * preserving directory separators from the template itself and sanitizing every
@@ -81,7 +101,18 @@ export function expandOutputTemplate(
   const safeChannel = sanitizePathSegment(vars.channel, `channel_${vars.channel_id}`);
   const safeChannelId = sanitizePathSegment(String(vars.channel_id), '0');
   const safeId = sanitizePathSegment(String(vars.id), '0');
-  const safeBaseName = sanitizePathSegment(stripExtension(vars.filename), `msg_${vars.id}`);
+  const rawBaseName = stripExtension(vars.filename);
+  const safeBaseName = sanitizePathSegment(rawBaseName, `msg_${vars.id}`);
+  const isRealFilename = Boolean(rawBaseName.trim()) && !SYNTHETIC_FILENAME_RE.test(rawBaseName.trim());
+  const firstCaptionLine = extractFirstCaptionLine(vars.caption);
+  const rawTitle =
+    (typeof vars.title === 'string' && vars.title.trim()) ||
+    (isRealFilename ? rawBaseName.trim() : '') ||
+    firstCaptionLine ||
+    rawBaseName.trim() ||
+    safeId;
+  const safeTitle = sanitizePathSegment(rawTitle, safeId, 140);
+  const safeCaption = sanitizeCaptionSnippet(vars.caption, 100);
   const safeExt = sanitizePathSegment(
     String(vars.ext || '').replace(/^\.+/, '').toLowerCase(),
     'bin',
@@ -95,6 +126,8 @@ export function expandOutputTemplate(
     id: safeId,
     date: dateStr,
     filename: safeBaseName,
+    title: safeTitle,
+    caption: safeCaption,
     ext: safeExt,
     type: safeType,
   };

@@ -194,11 +194,31 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * Validates that a parsed JSON value strictly conforms to the AgentDecision union schema.
  * Rejects unknown types, non-read-only/unknown tool names, and missing required fields.
  */
-export function validateAgentDecision(raw: unknown): AgentDecision {
-  if (!isPlainObject(raw)) {
+export function validateAgentDecision(rawInput: unknown): AgentDecision {
+  if (!isPlainObject(rawInput)) {
     throw new Error('Agent decision must be a JSON object.');
   }
-  const type = raw.type;
+  let raw = rawInput;
+  if (typeof raw.type !== 'string' || !raw.type.trim()) {
+    const keys = Object.keys(raw);
+    const known = new Set(['call_tool', 'ask_user', 'confirm_plan', 'direct_reply', 'abort']);
+    if (keys.length === 1 && known.has(keys[0].toLowerCase())) {
+      const k = keys[0];
+      const inner = raw[k];
+      if (isPlainObject(inner)) {
+        raw = { ...inner, type: k.toLowerCase() };
+      } else if (typeof inner === 'string' && k.toLowerCase() === 'direct_reply') {
+        raw = { type: 'direct_reply', message: inner };
+      }
+    } else if (typeof raw.tool === 'string' && raw.tool.trim()) {
+      raw = { ...raw, type: 'call_tool', args: isPlainObject(raw.args) ? raw.args : {} };
+    } else if (typeof raw.summary === 'string' && Array.isArray(raw.steps)) {
+      raw = { ...raw, type: 'confirm_plan' };
+    } else if (typeof raw.question === 'string' && (Array.isArray(raw.options) || raw.allow_custom === true)) {
+      raw = { ...raw, type: 'ask_user' };
+    }
+  }
+  const type = typeof raw.type === 'string' ? raw.type.trim().toLowerCase() : raw.type;
   if (typeof type !== 'string') {
     throw new Error('Agent decision missing string field "type".');
   }

@@ -1075,7 +1075,7 @@ export function buildStage2SystemPrompt(
       ? [
           '- Course end/sizes: msg.find_boundary (past 100+ posts) or msg.scan_range/download.preflight ONCE—NEVER crawl forward with repeated msg.read.',
           '- Multi-keyword: pass queries:[...] in 1 msg.search; max 1 fallback search if hits unrelated.',
-          '- Ranges/threads: --from <= --to; --threads <1-8>.',
+          '- Ranges/threads: --from <= --to; --threads <1-8>. Original titles/order=>preserve_names:true or output:"%(id)s_%(title)s.%(ext)s".',
         ]
       : []),
     ...(hasDomain('msg', 'inbox', 'clean', 'chat')
@@ -1103,7 +1103,7 @@ export function buildStage2SystemPrompt(
     ...(hasDomain('app')
       ? ['- session.recall: match exact label & turn; never swap end/last for start/thumbnail; admit if unrecorded.']
       : []),
-    'Shapes: call_tool{tool,args,thought_summary} | direct_reply{message} | ask_user{question,options,allow_custom} | confirm_plan{summary,steps:[{tool,args,warnings}],notes} | handoff{command,reason} | abort{reason}',
+    'Shapes (MUST include "type"): {"type":"call_tool","tool":"","args":{},"thought_summary":""} | {"type":"direct_reply","message":""} | {"type":"ask_user","question":"","options":[],"allow_custom":true} | {"type":"confirm_plan","summary":"","steps":[{"tool":"","args":{},"warnings":[]}],"notes":[]} | {"type":"handoff","command":"","reason":""} | {"type":"abort","reason":""}',
     `[CLI QUICK REFERENCE] ${CLI_QUICK_REFERENCE}`,
     `[APP CONTROLS] ${buildCompactAppControlsSummary()}`,
     `READ(max ${DEFAULT_MAX_READ_TOOLS_PER_TURN}/turn; *req ?opt):`,
@@ -1141,13 +1141,65 @@ export function stripDryRunFlag(cmd: string): string {
     .trim();
 }
 
+const KNOWN_STAGE2_DECISION_TYPES = new Set([
+  'call_tool',
+  'direct_reply',
+  'ask_user',
+  'confirm_plan',
+  'handoff',
+  'abort',
+]);
+
+function normalizeStage2DecisionObject(raw: Record<string, unknown>): Record<string, unknown> {
+  if (typeof raw.type === 'string' && raw.type.trim()) {
+    return { ...raw, type: raw.type.trim().toLowerCase() };
+  }
+  const keys = Object.keys(raw);
+  // Handle wrapped shape like {"call_tool":{"tool":"...","args":{...}}} or {"direct_reply":"..."}
+  if (keys.length === 1 && KNOWN_STAGE2_DECISION_TYPES.has(keys[0].toLowerCase())) {
+    const k = keys[0];
+    const normalizedType = k.toLowerCase();
+    const inner = raw[k];
+    if (isPlainObject(inner)) {
+      return { ...inner, type: normalizedType };
+    }
+    if (typeof inner === 'string') {
+      if (normalizedType === 'direct_reply') return { type: 'direct_reply', message: inner };
+      if (normalizedType === 'abort') return { type: 'abort', reason: inner };
+    }
+  }
+  // Infer missing "type" from unambiguous structural keys
+  if (typeof raw.tool === 'string' && raw.tool.trim()) {
+    return { ...raw, type: 'call_tool', args: isPlainObject(raw.args) ? raw.args : {} };
+  }
+  if (typeof raw.summary === 'string' && Array.isArray(raw.steps)) {
+    return { ...raw, type: 'confirm_plan' };
+  }
+  if (typeof raw.question === 'string' && (Array.isArray(raw.options) || raw.allow_custom === true)) {
+    return { ...raw, type: 'ask_user' };
+  }
+  if (typeof raw.command === 'string' && raw.command.trim()) {
+    return { ...raw, type: 'handoff' };
+  }
+  if (
+    (typeof raw.message === 'string' && raw.message.trim()) ||
+    (typeof raw.direct_reply === 'string' && raw.direct_reply.trim())
+  ) {
+    if (keys.every((k) => k === 'message' || k === 'direct_reply' || k === 'text')) {
+      return { ...raw, type: 'direct_reply' };
+    }
+  }
+  return raw;
+}
+
 export function validateStage2Decision(
-  raw: unknown,
+  rawInput: unknown,
   options: { scopedNames?: Set<string>; dryRun?: boolean } = {}
 ): Stage2Decision {
-  if (!isPlainObject(raw)) {
+  if (!isPlainObject(rawInput)) {
     throw new Error('Assistant decision must be a JSON object.');
   }
+  const raw = normalizeStage2DecisionObject(rawInput);
   const type = raw.type;
   if (typeof type !== 'string') {
     throw new Error('Assistant decision missing string field "type".');

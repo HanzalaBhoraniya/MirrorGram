@@ -101,19 +101,34 @@ export type AiFailureRecoveryChoice =
   | 'manual'
   | 'exit';
 
-export function buildAiFailureRecoveryOptions(): Array<{
+export function buildAiFailureRecoveryOptions(
+  options: { modelMode?: 'auto' | 'manual' } = {}
+): Array<{
   value: AiFailureRecoveryChoice;
   label: string;
   hint: string;
 }> {
-  return [
+  const opts: Array<{
+    value: AiFailureRecoveryChoice;
+    label: string;
+    hint: string;
+  }> = [
     { value: 'retry', label: 'Retry request', hint: 'Try sending the same request again' },
-    { value: 'switch_auto', label: 'Switch to Auto mode', hint: 'Auto-select fastest healthy model + failover' },
+  ];
+  if (options.modelMode !== 'auto') {
+    opts.push({
+      value: 'switch_auto',
+      label: 'Switch to Auto mode',
+      hint: 'Auto-select fastest healthy model + failover',
+    });
+  }
+  opts.push(
     { value: 'refresh_models', label: 'Refresh model list', hint: 'Re-fetch available text models & reset cooldowns' },
     { value: 'switch_model', label: 'Manual mode (pick model)', hint: 'Pin a specific Gemini model' },
     { value: 'manual', label: 'Browse Commands (Manual)', hint: 'Open the manual command menu' },
-    { value: 'exit', label: 'Exit Assistant', hint: 'Leave AI Assistant mode' },
-  ];
+    { value: 'exit', label: 'Exit Assistant', hint: 'Leave AI Assistant mode' }
+  );
+  return opts;
 }
 
 export interface AgentRequestOutcome {
@@ -146,7 +161,8 @@ export function isCallLimitError(outcome: Pick<AgentRequestOutcome, 'status' | '
 }
 
 export function buildErrorRecoveryOptions(
-  outcome: Pick<AgentRequestOutcome, 'status' | 'reason'>
+  outcome: Pick<AgentRequestOutcome, 'status' | 'reason'>,
+  options: { modelMode?: 'auto' | 'manual' } = {}
 ): {
   options: string[];
   ids: Array<'partial' | 'scan_range' | 'cancel' | 'retry' | 'switch_auto' | 'change_model' | 'manual'>;
@@ -161,16 +177,15 @@ export function buildErrorRecoveryOptions(
       ids: ['partial', 'scan_range', 'cancel'],
     };
   }
-  return {
-    options: [
-      'Retry',
-      'Switch to Auto mode',
-      'Change model',
-      'Open Manual menu',
-      'Cancel turn',
-    ],
-    ids: ['retry', 'switch_auto', 'change_model', 'manual', 'cancel'],
-  };
+  const labels = ['Retry'];
+  const ids: Array<'partial' | 'scan_range' | 'cancel' | 'retry' | 'switch_auto' | 'change_model' | 'manual'> = ['retry'];
+  if (options.modelMode !== 'auto') {
+    labels.push('Switch to Auto mode');
+    ids.push('switch_auto');
+  }
+  labels.push('Change model', 'Open Manual menu', 'Cancel turn');
+  ids.push('change_model', 'manual', 'cancel');
+  return { options: labels, ids };
 }
 
 /**
@@ -804,6 +819,8 @@ export async function executeValidatedPlanSteps(
         skipped.push(action.name);
         return { ok: false, executed, skipped, stepOutputs: stepOutputsRecord };
       }
+    } else if (action.name === 'fs.ensure_output_dir' && executionMode !== 'ask') {
+      emitStepLog(c.dim(`Ensuring output folder: ${String(resolvedParams.path || '')}`));
     } else if (executionMode === 'turbo' && action.riskTier !== 'read') {
       emitStepLog(`${c.yellow('⚡ Running:')} $ ${step.equivalent_command}`);
     } else if (executionMode === 'smart' && action.riskTier === 'confirm') {
@@ -2524,7 +2541,7 @@ export async function executeAgentAction(
 
           const reason = outcome.reason || 'Gemini could not complete this request.';
           chatUi.onError(reason);
-          const menu = buildErrorRecoveryOptions(outcome);
+          const menu = buildErrorRecoveryOptions(outcome, { modelMode: activeAiConfig.modelMode });
           const recovery = await chatUi.askChoice({
             title: 'How would you like to continue?',
             options: menu.options,
@@ -2655,7 +2672,7 @@ export async function executeAgentAction(
       pickRecovery: async () => {
         const picked = await p.select({
           message: 'How would you like to continue?',
-          options: buildAiFailureRecoveryOptions(),
+          options: buildAiFailureRecoveryOptions({ modelMode: activeAiConfig.modelMode }),
         });
         if (p.isCancel(picked)) return 'exit';
         return picked as AiFailureRecoveryChoice;

@@ -71,6 +71,7 @@ export interface DownloadCmdOptions extends FilterCliOptions {
   from?: string;
   to?: string;
   dir?: string;
+  preserveNames?: boolean;
   pick?: boolean;
   output?: string;
   threads?: string;
@@ -161,10 +162,11 @@ export function attachDownloadOptions(cmd: Command): Command {
     .option('--from <msg_id_or_tme_url>', 'Start message ID or t.me post link for a range download')
     .option('--to <msg_id_or_tme_url>', 'End message ID or t.me post link for a range download')
     .option('--dir <folder_path>', 'Save downloaded files directly inside the specified folder')
+    .option('--preserve-names', 'Keep original video/file titles with --dir using %(id)s_%(title)s.%(ext)s')
     .option('--pick', 'Interactive point-and-pick video range and destination folder wizard')
     .option(
       '-o, --output <template>',
-      `yt-dlp-style output path template (default: ${DEFAULT_OUTPUT_TEMPLATE})`
+      `yt-dlp-style output template (default: ${DEFAULT_OUTPUT_TEMPLATE}). Tokens: %(channel)s, %(channel_id)s, %(id)s, %(date)s, %(filename)s, %(title)s, %(caption)s, %(ext)s, %(type)s`
     )
     .option(
       '--threads <1-8>',
@@ -253,7 +255,9 @@ export async function runDownloadWithOptions(
   let targetDirResolved: string | null = cmdOpts.dir?.trim() ? path.resolve(cmdOpts.dir.trim()) : null;
   let effectiveOutputTemplate =
     cmdOpts.output?.trim() ||
-    (targetDirResolved ? buildDirOutputTemplate(targetDirResolved) : DEFAULT_OUTPUT_TEMPLATE);
+    (targetDirResolved
+      ? buildDirOutputTemplate(targetDirResolved, Boolean(cmdOpts.preserveNames))
+      : DEFAULT_OUTPUT_TEMPLATE);
 
   await initializeCoreStorage();
 
@@ -572,7 +576,8 @@ export async function runDownloadWithOptions(
         targetDirResolved = path.resolve(String(chosenDir || defaultDir).trim() || defaultDir);
       }
 
-      effectiveOutputTemplate = cmdOpts.output?.trim() || buildDirOutputTemplate(targetDirResolved);
+      effectiveOutputTemplate =
+        cmdOpts.output?.trim() || buildDirOutputTemplate(targetDirResolved, Boolean(cmdOpts.preserveNames));
       scannedPreflightItems = allScanned.map((entry) => entry.item);
 
       const preflight = buildDownloadPreflight({
@@ -645,6 +650,7 @@ export async function runDownloadWithOptions(
         id: msg.id,
         date: meta.dateEpochSec,
         filename: meta.filename || `msg_${msg.id}`,
+        caption: meta.caption,
         ext: meta.ext || 'bin',
         type: meta.type,
       });
@@ -854,7 +860,7 @@ export async function runDownloadWithOptions(
                 color: globalOpts.color,
                 noAnim: globalOpts.noAnim,
                 tabTitle: 'MirrorGram download',
-                spotlight: fileSizeBytes >= 5 * 1024 * 1024,
+                spotlight: idx === 0 && fileSizeBytes >= 5 * 1024 * 1024,
               }
             )
           : null;

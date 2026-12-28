@@ -1,10 +1,17 @@
 import type { Command } from 'commander';
 import readline from 'readline';
-import { Api } from 'telegram';
+import { Api, type TelegramClient } from 'telegram';
 import packageJson from '../../../package.json' with { type: 'json' };
-import { ensureConnected, resolveChannelForAccount } from '../../../server/telegramClient.ts';
+import { maskPhone } from '../../../server/paths.ts';
+import {
+  accountDisplayName,
+  ensureConnected,
+  forceDisconnectTelegramClient,
+  resolveChannelForAccount,
+} from '../../../server/telegramClient.ts';
 import { callAiChat, resolveAiConfig } from '../../core/ai_client.ts';
 import { connectAccountClient } from '../../core/broadcaster.ts';
+import { loadMirrorGramConfig } from '../../core/config.ts';
 import { db, initializeCoreStorage } from '../../core/db.ts';
 import { resolveGlobalOptions } from '../../core/output.ts';
 import {
@@ -14,7 +21,21 @@ import {
   type RawDialogLike,
 } from '../../core/qol.ts';
 import { resolveChannelTarget } from '../../core/resolver.ts';
+import { ensureSafeOutputDir } from '../../core/safe_paths.ts';
+import {
+  deleteMessagesInPeer,
+  editMessageInPeer,
+  forwardMessagesBetweenPeers,
+  readMessagesInPeer,
+  resolvePeerRecord,
+  scanMessageRangeInPeer,
+  setDialogUnreadFlag,
+} from '../../core/tg_primitives.ts';
+import { runDownloadWithOptions } from '../download/run.ts';
 import { summarizeMessagesMapReduce, type DigestSourceMessage } from '../ai/digest.ts';
+
+const MCP_MULTI_ACCOUNT_ERROR =
+  'Multiple Telegram accounts connected. Call list_accounts to discover them and pass the `account` tool argument (e.g. display name, @username, or phone).';
 
 export interface JsonRpcRequest {
   jsonrpc?: string;
@@ -52,8 +73,25 @@ export interface McpServerOptions {
   ignoreConfig?: boolean;
 }
 
+const WRITE_ONLY_TOOL_NAMES = new Set([
+  'send_message',
+  'mark_read',
+  'edit_message',
+  'delete_message',
+  'forward_message',
+  'download_media',
+]);
+
 export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
-  const readTools: McpToolDefinition[] = [
+  const tools: McpToolDefinition[] = [
+    {
+      name: 'list_accounts',
+      description: 'List connected Telegram accounts (display name, @username, masked phone, last4, health status; zero secrets). Use these values for the `account` argument on other tools.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+    },
     {
       name: 'list_channels',
       description: 'List saved Telegram channels in the local MirrorGram database.',
@@ -65,6 +103,18 @@ export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
       },
     },
     {
+      name: 'resolve_peer',
+      description: 'Resolve a Telegram user, DM, @username, group, channel, t.me link, or "me" (Saved Messages) into peer metadata.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Peer title, ID, @username, t.me link, or "me"' },
+          account: { type: 'string', description: 'Optional Telegram account selector (from list_accounts)' },
+        },
+        required: ['query'],
+      },
+    },
+    {
       name: 'list_unread',
       description: 'List unread Telegram dialogs for the active account.',
       inputSchema: {
@@ -72,7 +122,7 @@ export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
         properties: {
           type: { type: 'string', enum: ['all', 'dm', 'group', 'channel', 'bot'] },
           limit: { type: 'number', description: 'Maximum dialogs to return (default 25)' },
-          account: { type: 'string', description: 'Optional Telegram account selector (phone, @username, or display name)' },
+          account: { type: 'string', description: 'Optional Telegram account selector (from list_accounts)' },
         },
       },
     },
@@ -90,6 +140,24 @@ export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
       },
     },
     {
+      name: 'read_messages',
+      description: 'Read specific message IDs, latest N messages, or scan an ID range (with byte totals) from a Telegram peer.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          peer: { type: 'string', description: 'Peer ID, @username, t.me link, title, or "me"' },
+          ids: { type: 'array', items: { type: 'number' }, description: 'Specific message IDs (max 25)' },
+          limit: { type: 'number', description: 'Latest N messages when ids/range omitted (default 15)' },
+          from_id: { type: 'number', description: 'Start message ID for range scan (sets scan_range mode)' },
+          to_id: { type: 'number', description: 'End message ID for range scan' },
+          scan_range: { type: 'boolean', description: 'Use compact range scanner with exact byte totals' },
+          aggregate_only: { type: 'boolean', description: 'Return compact type counts & date range only' },
+          account: { type: 'string', description: 'Optional Telegram account selector (from list_accounts)' },
+        },
+        required: ['peer'],
+      },
+    },
+    {
       name: 'get_recent_messages',
       description: 'Get recent messages for a saved channel or chat from the local archive or live Telegram.',
       inputSchema: {
@@ -98,7 +166,7 @@ export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
           channel: { type: 'string', description: 'Channel ID, @username, t.me link, or title' },
           limit: { type: 'number', description: 'Maximum messages to fetch (default 20)' },
           source: { type: 'string', enum: ['local', 'telegram'], description: 'Default: local' },
-          account: { type: 'string', description: 'Optional Telegram account selector (phone, @username, or display name) for source="telegram"' },
+          account: { type: 'string', description: 'Optional Telegram account selector (from list_accounts) for source="telegram"' },
         },
         required: ['channel'],
       },
@@ -113,6 +181,19 @@ export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
           msg_id: { type: 'number', description: 'Message ID' },
         },
         required: ['chat_id', 'msg_id'],
+      },
+    },
+    {
+      name: 'ai_ask',
+      description: 'Answer a question grounded strictly in the local indexed Telegram archive and cached voice transcripts.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          question: { type: 'string', description: 'Natural-language question' },
+          chat_id: { type: 'string', description: 'Optional channel/chat ID to scope retrieval' },
+          limit: { type: 'number', description: 'Max archive context snippets (default 12)' },
+        },
+        required: ['question'],
       },
     },
     {
@@ -144,24 +225,102 @@ export function buildMcpToolsList(allowSend: boolean): McpToolDefinition[] {
   ];
 
   if (allowSend) {
-    readTools.push({
-      name: 'send_message',
-      description:
-        'Send a text message to a Telegram user/channel/Saved Messages ("me"). Enabled ONLY because --allow-send was passed.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          target: { type: 'string', description: 'Target ("me", @username, numeric ID, or saved channel)' },
-          message: { type: 'string', description: 'Message text to send' },
-          reply_to_msg_id: { type: 'number', description: 'Optional message ID to reply to' },
-          account: { type: 'string', description: 'Optional Telegram account selector (phone, @username, or display name)' },
+    tools.push(
+      {
+        name: 'send_message',
+        description:
+          'Send a text message to a Telegram user/channel/Saved Messages ("me"). Enabled ONLY because --allow-send was passed.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            target: { type: 'string', description: 'Target ("me", @username, numeric ID, or saved channel)' },
+            message: { type: 'string', description: 'Message text to send' },
+            reply_to_msg_id: { type: 'number', description: 'Optional message ID to reply to' },
+            account: { type: 'string', description: 'Optional Telegram account selector (from list_accounts)' },
+          },
+          required: ['target', 'message'],
         },
-        required: ['target', 'message'],
       },
-    });
+      {
+        name: 'mark_read',
+        description: 'Mark a Telegram dialog as read (unread: false) or unread (unread: true). Requires --allow-send.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            peer: { type: 'string', description: 'Peer ID, @username, title, or "me"' },
+            unread: { type: 'boolean', description: 'false to mark read (default), true to mark unread' },
+            account: { type: 'string', description: 'Optional Telegram account selector (from list_accounts)' },
+          },
+          required: ['peer'],
+        },
+      },
+      {
+        name: 'edit_message',
+        description: 'Edit the text/caption of an outgoing or permitted Telegram message. Requires --allow-send.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            peer: { type: 'string', description: 'Peer ID, @username, title, or "me"' },
+            id: { type: 'number', description: 'Message ID to edit' },
+            message: { type: 'string', description: 'Replacement message text' },
+            account: { type: 'string', description: 'Optional Telegram account selector (from list_accounts)' },
+          },
+          required: ['peer', 'id', 'message'],
+        },
+      },
+      {
+        name: 'forward_message',
+        description: 'Forward or copy (drop_author: true) specific message IDs between Telegram peers. Requires --allow-send.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            from: { type: 'string', description: 'Source peer ID, @username, title, or "me"' },
+            to: { type: 'string', description: 'Destination peer ID, @username, title, or "me"' },
+            ids: { type: 'array', items: { type: 'number' }, description: 'Message IDs to forward' },
+            drop_author: { type: 'boolean', description: 'Copy without forwarded-from header' },
+            account: { type: 'string', description: 'Optional Telegram account selector (from list_accounts)' },
+          },
+          required: ['from', 'to', 'ids'],
+        },
+      },
+      {
+        name: 'delete_message',
+        description: 'Delete specific message IDs. Defaults to dry-run preview unless confirm: true is explicitly passed. Requires --allow-send.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            peer: { type: 'string', description: 'Peer ID, @username, title, or "me"' },
+            ids: { type: 'array', items: { type: 'number' }, description: 'Message IDs to delete' },
+            confirm: { type: 'boolean', description: 'Must be true to execute deletion; otherwise returns dry-run preview' },
+            account: { type: 'string', description: 'Optional Telegram account selector (from list_accounts)' },
+          },
+          required: ['peer', 'ids'],
+        },
+      },
+      {
+        name: 'download_media',
+        description: 'Download Telegram media locally to a safe folder. Defaults to dry-run preview unless confirm: true is passed. Requires --allow-send.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            source: { type: 'string', description: 'Source channel ID, @username, t.me link, or title' },
+            from: { type: 'string', description: 'Optional start message ID or t.me link' },
+            to: { type: 'string', description: 'Optional end message ID or t.me link' },
+            dir: { type: 'string', description: 'Destination folder path' },
+            output: { type: 'string', description: 'Optional output path template (e.g. %(id)s_%(title)s.%(ext)s)' },
+            preserve_names: { type: 'boolean', description: 'Keep original titles via %(id)s_%(title)s.%(ext)s' },
+            types: { type: 'string', description: 'Optional media type filter (e.g. video,photo,doc)' },
+            threads: { type: 'number', description: 'Parallel workers (1-8, default 4)' },
+            confirm: { type: 'boolean', description: 'Must be true to download files; otherwise returns dry-run preview' },
+            account: { type: 'string', description: 'Optional Telegram account selector (from list_accounts)' },
+          },
+          required: ['source'],
+        },
+      }
+    );
   }
 
-  return readTools;
+  return tools;
 }
 
 function asToolTextResult(data: unknown, isError = false) {
@@ -169,6 +328,16 @@ function asToolTextResult(data: unknown, isError = false) {
     content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
     isError,
   };
+}
+
+async function withMcpClientPool<T>(fn: (pool: Map<string, TelegramClient>) => Promise<T>): Promise<T> {
+  const pool = new Map<string, TelegramClient>();
+  try {
+    return await fn(pool);
+  } finally {
+    await Promise.allSettled([...pool.values()].map((client) => forceDisconnectTelegramClient(client)));
+    pool.clear();
+  }
 }
 
 export function createMcpServerHandler(options: McpServerOptions = {}) {
@@ -184,6 +353,14 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
       : undefined;
   const resolveAccountSelector = (args: Record<string, unknown>): string | undefined =>
     typeof args.account === 'string' && args.account.trim() ? args.account.trim() : defaultAccount;
+  const resolveMcpAccount = (args: Record<string, unknown>) =>
+    resolveCliActiveAccount(resolveAccountSelector(args), false, 'Select Telegram account:', {
+      multiAccountError: MCP_MULTI_ACCOUNT_ERROR,
+    });
+  const resolveMcpAccountParam = async (args: Record<string, unknown>): Promise<string> => {
+    const acc = await resolveMcpAccount(args);
+    return acc.phone;
+  };
   const tools = buildMcpToolsList(allowSend);
 
   const resolveChatIdFromInput = (input: string): string => {
@@ -196,11 +373,48 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
   const executeTool = async (name: string, args: Record<string, unknown>) => {
     await initializeCoreStorage();
 
+    if (name === 'list_accounts') {
+      const raw = db.listAccountsRaw();
+      const accounts = raw.map((a) => {
+        const digits = String(a.phone || '').replace(/\D/g, '');
+        return {
+          display_name: accountDisplayName(a),
+          username: a.username ? `@${String(a.username).replace(/^@+/, '')}` : null,
+          masked_phone: maskPhone(a.phone),
+          phone_last4: digits.length >= 4 ? digits.slice(-4) : null,
+          status: a.decryption_error
+            ? 'decryption_error'
+            : a.session_string && a.session_string.trim()
+              ? a.account_status || 'active'
+              : 'missing_session',
+        };
+      });
+      return asToolTextResult({ count: accounts.length, accounts });
+    }
+
     if (name === 'list_channels') {
       const role =
         args.role === 'source' || args.role === 'destination' ? args.role : undefined;
       const filtered = db.listChannelsRaw(role);
       return asToolTextResult({ count: filtered.length, channels: filtered });
+    }
+
+    if (name === 'resolve_peer') {
+      const query = typeof args.query === 'string' ? args.query.trim() : '';
+      if (!query) {
+        return asToolTextResult({ error: 'Missing required "query" string parameter.' }, true);
+      }
+      const accountPhone = await resolveMcpAccountParam(args);
+      const res = await withMcpClientPool(async (pool) => {
+        const target = await resolvePeerRecord(query, pool, { account: accountPhone });
+        return {
+          peer: target.peer,
+          title: target.title,
+          type: target.type,
+          username: target.username ? `@${String(target.username).replace(/^@+/, '')}` : null,
+        };
+      });
+      return asToolTextResult(res);
     }
 
     if (name === 'search_messages') {
@@ -216,6 +430,41 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
       return asToolTextResult({ query, count: hits.length, hits });
     }
 
+    if (name === 'read_messages') {
+      const peer = typeof args.peer === 'string' ? args.peer.trim() : '';
+      if (!peer) {
+        return asToolTextResult({ error: 'Missing required "peer" string parameter.' }, true);
+      }
+      const accountPhone = await resolveMcpAccountParam(args);
+      const useScanRange = Boolean(args.scan_range) || (args.from_id !== undefined && args.to_id !== undefined);
+      const res = await withMcpClientPool(async (pool) => {
+        if (useScanRange) {
+          return await scanMessageRangeInPeer(
+            {
+              peer,
+              from_id: args.from_id,
+              to_id: args.to_id,
+              limit: args.limit,
+              aggregate_only: Boolean(args.aggregate_only),
+              account: accountPhone,
+            },
+            pool
+          );
+        }
+        return await readMessagesInPeer(
+          {
+            peer,
+            ids: args.ids,
+            limit: args.limit ?? 15,
+            aggregate_only: Boolean(args.aggregate_only),
+            account: accountPhone,
+          },
+          pool
+        );
+      });
+      return asToolTextResult(res);
+    }
+
     if (name === 'get_transcript') {
       const chatId = typeof args.chat_id === 'string' ? args.chat_id.trim() : '';
       const msgId = Number(args.msg_id);
@@ -227,6 +476,48 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         return asToolTextResult({ found: false, chat_id: chatId, msg_id: msgId });
       }
       return asToolTextResult({ found: true, transcript: tr });
+    }
+
+    if (name === 'ai_ask') {
+      const question = typeof args.question === 'string' ? args.question.trim() : '';
+      if (!question) {
+        return asToolTextResult({ error: 'Missing required "question" string.' }, true);
+      }
+      const chatId = typeof args.chat_id === 'string' && args.chat_id.trim()
+        ? resolveChatIdFromInput(args.chat_id)
+        : undefined;
+      const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(30, Math.floor(args.limit))) : 12;
+      const hits = db.searchAiArchive(question, { chatId, limit });
+      const contextText = hits
+        .map((h, i) => `[${i + 1}] (${h.chat_title || h.chat_id} #${h.msg_id} ${h.date_iso || ''}) ${h.text_content}`)
+        .join('\n');
+      const aiConfig = resolveAiConfig({
+        configPath: options.configPath,
+        ignoreConfig: options.ignoreConfig,
+      });
+      const res = await callAiChat({
+        config: aiConfig,
+        temperature: 0.2,
+        maxTokens: 700,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Answer concisely using ONLY the provided local Telegram archive snippets. Cite [#msg_id]. If not found in snippets, say so honestly.',
+          },
+          {
+            role: 'user',
+            content: `Question: ${question}\n\nArchive snippets (${hits.length}):\n${contextText || '(none)'}`,
+          },
+        ],
+      });
+      return asToolTextResult({
+        answer: res.text,
+        sources_count: hits.length,
+        sources: hits.slice(0, 8).map((h) => ({ chat_id: h.chat_id, msg_id: h.msg_id })),
+        provider: res.provider,
+        model: res.model,
+      });
     }
 
     if (name === 'get_recent_messages') {
@@ -243,11 +534,7 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         return asToolTextResult({ source: 'local', chat_id: chatId, count: rows.length, messages: rows });
       }
 
-      const account = await resolveCliActiveAccount(
-        resolveAccountSelector(args),
-        false,
-        'Select Telegram account:'
-      );
+      const account = await resolveMcpAccount(args);
       const { client } = await connectAccountClient(account);
       try {
         await ensureConnected(client);
@@ -272,18 +559,14 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         }
         return asToolTextResult({ source: 'telegram', count: msgs.length, messages: msgs });
       } finally {
-        await client.disconnect().catch(() => {});
+        await forceDisconnectTelegramClient(client);
       }
     }
 
     if (name === 'list_unread') {
       const typeFilter = (typeof args.type === 'string' ? args.type : 'all') as DialogCategory | 'all';
       const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(100, Math.floor(args.limit))) : 25;
-      const account = await resolveCliActiveAccount(
-        resolveAccountSelector(args),
-        false,
-        'Select Telegram account:'
-      );
+      const account = await resolveMcpAccount(args);
       const { client } = await connectAccountClient(account);
       try {
         await ensureConnected(client);
@@ -305,7 +588,7 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
           }));
         return asToolTextResult({ count: unread.length, dialogs: unread });
       } finally {
-        await client.disconnect().catch(() => {});
+        await forceDisconnectTelegramClient(client);
       }
     }
 
@@ -385,13 +668,14 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
       return asToolTextResult(digest);
     }
 
+    if (WRITE_ONLY_TOOL_NAMES.has(name) && !allowSend) {
+      return asToolTextResult(
+        { error: `${name} is disabled. Start MCP server with --allow-send to enable.` },
+        true
+      );
+    }
+
     if (name === 'send_message') {
-      if (!allowSend) {
-        return asToolTextResult(
-          { error: 'send_message is disabled. Start MCP server with --allow-send to enable.' },
-          true
-        );
-      }
       const target = typeof args.target === 'string' ? args.target.trim() : '';
       const message = typeof args.message === 'string' ? args.message : '';
       const replyTo = typeof args.reply_to_msg_id === 'number' ? args.reply_to_msg_id : undefined;
@@ -399,11 +683,7 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         return asToolTextResult({ error: 'Require non-empty target and message.' }, true);
       }
 
-      const account = await resolveCliActiveAccount(
-        resolveAccountSelector(args),
-        false,
-        'Select Telegram account:'
-      );
+      const account = await resolveMcpAccount(args);
       const { client } = await connectAccountClient(account);
       try {
         await ensureConnected(client);
@@ -413,7 +693,131 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         });
         return asToolTextResult({ ok: true, sent_msg_id: sent.id, target });
       } finally {
-        await client.disconnect().catch(() => {});
+        await forceDisconnectTelegramClient(client);
+      }
+    }
+
+    if (name === 'mark_read') {
+      const peer = typeof args.peer === 'string' ? args.peer.trim() : '';
+      if (!peer) {
+        return asToolTextResult({ error: 'Missing required "peer" string.' }, true);
+      }
+      const accountPhone = await resolveMcpAccountParam(args);
+      const res = await withMcpClientPool((pool) =>
+        setDialogUnreadFlag({ peer, unread: args.unread === true, account: accountPhone }, pool, false)
+      );
+      return asToolTextResult(res);
+    }
+
+    if (name === 'edit_message') {
+      const peer = typeof args.peer === 'string' ? args.peer.trim() : '';
+      const msgId = Number(args.id);
+      const message = typeof args.message === 'string' ? args.message : '';
+      if (!peer || !Number.isInteger(msgId) || !message.trim()) {
+        return asToolTextResult({ error: 'Require peer, integer id, and non-empty message.' }, true);
+      }
+      const accountPhone = await resolveMcpAccountParam(args);
+      const res = await withMcpClientPool((pool) =>
+        editMessageInPeer({ peer, id: msgId, text: message, account: accountPhone }, pool, false)
+      );
+      return asToolTextResult(res);
+    }
+
+    if (name === 'forward_message') {
+      const from = typeof args.from === 'string' ? args.from.trim() : '';
+      const to = typeof args.to === 'string' ? args.to.trim() : '';
+      const ids = Array.isArray(args.ids) ? args.ids : [];
+      if (!from || !to || ids.length === 0) {
+        return asToolTextResult({ error: 'Require from, to, and non-empty ids array.' }, true);
+      }
+      const accountPhone = await resolveMcpAccountParam(args);
+      const res = await withMcpClientPool((pool) =>
+        forwardMessagesBetweenPeers(
+          { from, to, ids, drop_author: Boolean(args.drop_author), account: accountPhone },
+          pool,
+          false
+        )
+      );
+      return asToolTextResult(res);
+    }
+
+    if (name === 'delete_message') {
+      const peer = typeof args.peer === 'string' ? args.peer.trim() : '';
+      const ids = Array.isArray(args.ids) ? args.ids : [];
+      if (!peer || ids.length === 0) {
+        return asToolTextResult({ error: 'Require peer and non-empty ids array.' }, true);
+      }
+      const dryRun = args.confirm !== true;
+      const accountPhone = await resolveMcpAccountParam(args);
+      const res = await withMcpClientPool((pool) =>
+        deleteMessagesInPeer({ peer, ids, account: accountPhone }, pool, dryRun)
+      );
+      return asToolTextResult(
+        dryRun
+          ? { ...res, hint: 'Dry-run preview only. Pass confirm: true to delete these messages.' }
+          : res
+      );
+    }
+
+    if (name === 'download_media') {
+      const source = typeof args.source === 'string' ? args.source.trim() : '';
+      if (!source) {
+        return asToolTextResult({ error: 'Missing required "source" string.' }, true);
+      }
+      const dir = typeof args.dir === 'string' && args.dir.trim() ? args.dir.trim() : undefined;
+      if (dir) {
+        const dirCheck = ensureSafeOutputDir(dir, { dryRun: true });
+        if (!dirCheck.ok) {
+          return asToolTextResult({ error: dirCheck.error || 'Unsafe destination folder.' }, true);
+        }
+      }
+      const dryRun = args.confirm !== true;
+      const accountPhone = await resolveMcpAccountParam(args);
+      const captured: string[] = [];
+      const origWrite = process.stdout.write.bind(process.stdout);
+      try {
+        process.stdout.write = ((chunk: unknown) => {
+          captured.push(String(chunk));
+          return true;
+        }) as typeof process.stdout.write;
+        await runDownloadWithOptions(
+          {
+            source,
+            from: args.from !== undefined ? String(args.from) : undefined,
+            to: args.to !== undefined ? String(args.to) : undefined,
+            dir,
+            output: typeof args.output === 'string' ? args.output : undefined,
+            preserveNames: Boolean(args.preserve_names),
+            types: typeof args.types === 'string' ? args.types : undefined,
+            threads: args.threads !== undefined ? String(args.threads) : undefined,
+            accounts: accountPhone,
+          },
+          {
+            json: true,
+            yes: true,
+            dryRun,
+            color: false,
+            noAnim: true,
+            configPath: options.configPath,
+            ignoreConfig: Boolean(options.ignoreConfig),
+            config: loadMirrorGramConfig({
+              configPath: options.configPath,
+              ignoreConfig: Boolean(options.ignoreConfig),
+            }),
+          }
+        );
+      } finally {
+        process.stdout.write = origWrite;
+      }
+      const rawOut = captured.join('').trim();
+      const lastLine = rawOut.split(/\r?\n/).filter(Boolean).pop() || '{}';
+      try {
+        const parsed = JSON.parse(lastLine);
+        return asToolTextResult(
+          dryRun ? { ...parsed, hint: 'Dry-run preview only. Pass confirm: true to download.' } : parsed
+        );
+      } catch {
+        return asToolTextResult({ ok: true, dry_run: dryRun, raw: rawOut.slice(0, 1000) });
       }
     }
 
@@ -470,13 +874,13 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
         };
       }
 
-      if (toolName === 'send_message' && !allowSend) {
+      if (WRITE_ONLY_TOOL_NAMES.has(toolName) && !allowSend) {
         return {
           jsonrpc: '2.0',
           id,
           error: {
             code: -32601,
-            message: 'Tool "send_message" is disabled in read-only mode. Pass --allow-send to enable.',
+            message: `Tool "${toolName}" is disabled in read-only mode. Pass --allow-send to enable.`,
           },
         };
       }
@@ -517,24 +921,24 @@ export function createMcpServerHandler(options: McpServerOptions = {}) {
 function writeJsonLine(output: NodeJS.WritableStream, payload: JsonRpcResponse): Promise<void> {
   const line = `${JSON.stringify(payload)}\n`;
   return new Promise<void>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve();
+    };
     try {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        resolve();
-      };
-      const result = output.write(line, done);
-      if (result === true && output === process.stdout) {
-        // Still allow the write callback to fire on the next tick when supported.
-        return;
-      }
-      // Fallback for simple mock streams that do not invoke the write callback
-      if (output.write.length < 2) {
+      // Bound waiting on closed/mock pipes so queued JSON-RPC requests never stall
+      timer = setTimeout(done, 250);
+      if (typeof timer.unref === 'function') timer.unref();
+      const ok = output.write(line, done);
+      if (ok && output.write.length < 2) {
         done();
       }
     } catch {
-      resolve();
+      done();
     }
   });
 }
@@ -551,76 +955,99 @@ export async function runMcpStdioLoop(
   });
 
   await new Promise<void>((resolve) => {
-    let pending = Promise.resolve();
-    const inFlight = new Set<Promise<void>>();
+    const queue: string[] = [];
+    let draining = false;
+    let inputClosed = false;
     let finished = false;
 
-    const finish = () => {
+    const shutdown = async () => {
       if (finished) return;
       finished = true;
-      void pending
-        .then(() => Promise.allSettled([...inFlight]))
-        .then(async () => {
-          try {
-            await options.onShutdown?.();
-          } catch {
-            // Non-fatal shutdown hook failure
-          }
-          resolve();
+      try {
+        await options.onShutdown?.();
+      } catch {
+        // Non-fatal shutdown hook failure
+      }
+      resolve();
+    };
+
+    const processLine = async (trimmed: string) => {
+      let req: JsonRpcRequest;
+      try {
+        req = JSON.parse(trimmed) as JsonRpcRequest;
+      } catch {
+        await writeJsonLine(output, {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: 'Parse error: invalid JSON line.' },
         });
+        return;
+      }
+
+      if (!req || typeof req !== 'object' || typeof req.method !== 'string') {
+        await writeJsonLine(output, {
+          jsonrpc: '2.0',
+          id: req?.id ?? null,
+          error: { code: -32600, message: 'Invalid Request.' },
+        });
+        return;
+      }
+
+      const resp = await handler(req);
+      if (resp) {
+        await writeJsonLine(output, resp);
+      }
+    };
+
+    const pump = async () => {
+      if (draining) return;
+      draining = true;
+      try {
+        while (queue.length > 0) {
+          const next = queue.shift()!;
+          try {
+            await processLine(next);
+          } catch (err) {
+            if (options.onError) {
+              options.onError(err);
+            } else {
+              process.stderr.write(
+                `[mirrorgram mcp] Internal error: ${err instanceof Error ? err.message : String(err)}\n`
+              );
+            }
+          }
+        }
+      } finally {
+        draining = false;
+        if (inputClosed && queue.length === 0) {
+          void shutdown();
+        }
+      }
     };
 
     rl.on('line', (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
-      const task = pending
-        .then(async () => {
-          let req: JsonRpcRequest;
-          try {
-            req = JSON.parse(trimmed) as JsonRpcRequest;
-          } catch {
-            const parseErr: JsonRpcResponse = {
-              jsonrpc: '2.0',
-              id: null,
-              error: { code: -32700, message: 'Parse error: invalid JSON line.' },
-            };
-            await writeJsonLine(output, parseErr);
-            return;
-          }
-
-          if (!req || typeof req !== 'object' || typeof req.method !== 'string') {
-            const invErr: JsonRpcResponse = {
-              jsonrpc: '2.0',
-              id: req?.id ?? null,
-              error: { code: -32600, message: 'Invalid Request.' },
-            };
-            await writeJsonLine(output, invErr);
-            return;
-          }
-
-          const resp = await handler(req);
-          if (resp) {
-            await writeJsonLine(output, resp);
-          }
-        })
-        .catch((err) => {
-          if (options.onError) {
-            options.onError(err);
-          } else {
-            process.stderr.write(
-              `[mirrorgram mcp] Internal error: ${err instanceof Error ? err.message : String(err)}\n`
-            );
-          }
-        });
-
-      inFlight.add(task);
-      pending = task.finally(() => {
-        inFlight.delete(task);
-      });
+      queue.push(trimmed);
+      void pump();
     });
 
-    rl.on('close', finish);
-    input.on('end', () => setImmediate(finish));
+    rl.on('close', () => {
+      inputClosed = true;
+      if (!draining && queue.length === 0) {
+        void shutdown();
+      }
+    });
+
+    // Guard against custom Readable streams that emit 'end' without triggering rl 'close' immediately
+    input.on('end', () => {
+      setImmediate(() => {
+        inputClosed = true;
+        if (!draining && queue.length === 0) {
+          void shutdown();
+        }
+      });
+    });
   });
 }
 

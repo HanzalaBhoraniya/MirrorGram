@@ -1276,6 +1276,7 @@ export async function getCachedOrFetchTextModels(
 export type GeminiFailureKind =
   | 'fatal_auth'
   | 'safety_block'
+  | 'network'
   | 'param_unsupported'
   | 'rate_limit_paid'
   | 'rate_limit_daily'
@@ -1464,12 +1465,42 @@ export function classifyGeminiFailure(
     };
   }
 
+  if (status === 'NETWORK_ERROR' || /\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|getaddrinfo)\b/i.test(detail)) {
+    const codeMatch = detail.match(/\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ECONNRESET)\b/i);
+    const codeLabel = codeMatch ? codeMatch[1].toUpperCase() : 'NETWORK_ERROR';
+    return {
+      kind: 'network',
+      abortAll: true,
+      errorCode: codeLabel,
+      reason: detail
+        ? `Network/DNS error contacting Gemini API (${codeLabel}): ${detail}. Check your internet connection or DNS and retry.`
+        : `Network/DNS error contacting Gemini API (${codeLabel}). Check your internet connection or DNS and retry.`,
+    };
+  }
+
   return {
     kind: 'other',
     abortAll: false,
     errorCode: String(status),
     reason: formatGeminiErrorReason(status, detail),
   };
+}
+
+function formatFetchErrorDetail(err: unknown): string {
+  if (!(err instanceof Error)) return redactText(String(err || ''));
+  const parts: string[] = [];
+  if (err.message) parts.push(err.message);
+  const cause = (err as { cause?: { code?: unknown; message?: unknown } }).cause;
+  if (cause && typeof cause === 'object') {
+    const causeMsg = typeof cause.message === 'string' ? cause.message.trim() : '';
+    const causeCode = typeof cause.code === 'string' ? cause.code.trim() : '';
+    if (causeMsg && !parts.some((p) => p.includes(causeMsg))) {
+      parts.push(causeMsg);
+    } else if (causeCode && !parts.some((p) => p.includes(causeCode))) {
+      parts.push(causeCode);
+    }
+  }
+  return redactText(parts.join(' — '));
 }
 
 export function recordModelFailure(
@@ -1725,7 +1756,7 @@ export async function verifyGeminiConnection(
       errorCode: 'NETWORK_ERROR',
       errorMessage: formatGeminiErrorReason(
         'NETWORK_ERROR',
-        err instanceof Error ? err.message : String(err)
+        formatFetchErrorDetail(err)
       ),
     };
   } finally {
@@ -2075,7 +2106,7 @@ async function invokeGeminiChat(
       throw err;
     }
     throw new ClassifiedGeminiError(
-      classifyGeminiFailure('NETWORK_ERROR', err instanceof Error ? err.message : String(err))
+      classifyGeminiFailure('NETWORK_ERROR', formatFetchErrorDetail(err))
     );
   } finally {
     clearTimeout(timer);
@@ -2239,7 +2270,7 @@ export async function generateWithAutoFailover(
         const cls =
           err instanceof ClassifiedGeminiError
             ? err.classification
-            : classifyGeminiFailure('NETWORK_ERROR', err instanceof Error ? err.message : String(err));
+            : classifyGeminiFailure('NETWORK_ERROR', formatFetchErrorDetail(err));
 
         if (cls.abortAll) {
           throw formatFriendlyAiError(err);
@@ -2556,7 +2587,7 @@ export async function transcribeAudioFile(params: {
         recordModelFailure(modelId, cls);
         classified = new ClassifiedGeminiError(cls);
       } else {
-        const rawMsg = redactText(err instanceof Error ? err.message : String(err));
+        const rawMsg = formatFetchErrorDetail(err);
         const cls = classifyGeminiFailure('NETWORK_ERROR', rawMsg, {
           previousHealth: safeGetHealth(modelId),
         });

@@ -249,9 +249,9 @@ export function normalizeRangeEndpoints(
 /**
  * Builds a flat output template inside a user-selected directory (no extra channel subfolder).
  */
-export function buildDirOutputTemplate(targetDir: string): string {
+export function buildDirOutputTemplate(targetDir: string, preserveNames = false): string {
   const resolved = path.resolve(targetDir);
-  return path.join(resolved, '%(date)s_%(id)s.%(ext)s');
+  return path.join(resolved, preserveNames ? '%(id)s_%(title)s.%(ext)s' : '%(date)s_%(id)s.%(ext)s');
 }
 
 /**

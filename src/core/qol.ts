@@ -94,7 +94,8 @@ export interface RawDialogLike {
 export async function resolveCliActiveAccount(
   accountQuery: string | undefined,
   interactive: boolean,
-  promptLabel = 'Select a Telegram account:'
+  promptLabel = 'Select a Telegram account:',
+  options: { multiAccountError?: string } = {}
 ): Promise<AccountRecord> {
   const accounts = db
     .listAccountsRaw()
@@ -121,7 +122,8 @@ export async function resolveCliActiveAccount(
 
   if (!interactive) {
     throw new CliExitError(
-      'Multiple Telegram accounts connected. Specify `--account <phone|@username>` in non-interactive mode.',
+      options.multiAccountError ||
+        'Multiple Telegram accounts connected. Specify `--account <phone|@username>` in non-interactive mode.',
       2
     );
   }

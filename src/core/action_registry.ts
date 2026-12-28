@@ -1014,7 +1014,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     }),
     buildCommand: (p) =>
       p.path && typeof p.path === 'string' && !isPlaceholderValue(p.path)
-        ? `mirrorgram download --dir ${quoteCliArg(p.path)} --dry-run`
+        ? `mirrorgram do ${quoteCliArg(`ensure output folder ${p.path}`)}`
         : 'mirrorgram download --help',
     run: async (params, ctx) => {
       const res = ensureSafeOutputDir(String(params.path || ''), {
@@ -1496,6 +1496,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         from: { type: 'string', description: 'Start message ID or t.me post link (must satisfy from <= to)' },
         to: { type: 'string', description: 'End message ID or t.me post link (must satisfy from <= to)' },
         dir: { type: 'string', description: 'Destination folder path' },
+        preserve_names: { type: 'boolean', description: 'Keep original video/file titles via %(id)s_%(title)s.%(ext)s' },
+        output: { type: 'string', description: 'Optional yt-dlp-style output template (e.g. %(id)s_%(title)s.%(ext)s)' },
         types: { type: 'string', description: 'Optional media type filter (e.g. video, photo, doc)' },
         threads: { type: 'number', description: 'Parallel DC worker threads (1-8; clamp >8 to 8)', minimum: 1, maximum: 8 },
         accounts: { type: 'string', description: 'Optional multi-account striping (all or comma list)' },
@@ -1509,6 +1511,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         from: { type: 'endpoint' },
         to: { type: 'endpoint' },
         dir: { type: 'string', maxLen: 260 },
+        preserve_names: { type: 'boolean' },
+        output: { type: 'string', maxLen: 260 },
         types: { type: 'string', pattern: SAFE_LIST_RE, patternHint: 'comma-separated types' },
         threads: { type: 'int', min: 1, max: 8 },
         accounts: { type: 'string', pattern: SAFE_LIST_RE, patternHint: 'all or comma-separated accounts' },
@@ -1538,6 +1542,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         optFlag('--from', p.from),
         optFlag('--to', p.to),
         optFlag('--dir', p.dir),
+        p.preserve_names ? '--preserve-names' : '',
+        optFlag('-o', p.output),
         optFlag('--types', p.types),
         optFlag('--threads', p.threads),
         optFlag('--accounts', p.accounts),
@@ -1549,6 +1555,8 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
           from: params.from !== undefined ? String(params.from) : undefined,
           to: params.to !== undefined ? String(params.to) : undefined,
           dir: typeof params.dir === 'string' ? params.dir : undefined,
+          preserveNames: Boolean(params.preserve_names),
+          output: typeof params.output === 'string' ? params.output : undefined,
           types: typeof params.types === 'string' ? params.types : undefined,
           threads: params.threads !== undefined ? String(params.threads) : undefined,
           accounts: typeof params.accounts === 'string' ? params.accounts : undefined,
@@ -1577,6 +1585,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         match: { type: 'string', description: 'Regex matching filename or caption' },
         exclude_match: { type: 'string', description: 'Regex excluding filename or caption' },
         dir: { type: 'string', description: 'Destination folder path' },
+        preserve_names: { type: 'boolean', description: 'Keep original video/file titles via %(id)s_%(title)s.%(ext)s' },
         output: { type: 'string', description: 'yt-dlp-style output path template' },
         range: { type: 'string', description: 'Inclusive ID range like 100-250 (start <= end)' },
         threads: { type: 'number', description: 'Parallel DC worker threads (1-8; clamp >8 to 8)', minimum: 1, maximum: 8 },
@@ -1595,6 +1604,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       match: { type: 'string', allowShellMeta: true, maxLen: 200 },
       exclude_match: { type: 'string', allowShellMeta: true, maxLen: 200 },
       dir: { type: 'string', maxLen: 260 },
+      preserve_names: { type: 'boolean' },
       output: { type: 'string', maxLen: 260 },
       range: { type: 'string', pattern: SAFE_RANGE_RE, patternHint: 'start-end' },
       threads: { type: 'int', min: 1, max: 8 },
@@ -1612,6 +1622,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         optFlag('--match', p.match),
         optFlag('--exclude-match', p.exclude_match),
         optFlag('--dir', p.dir),
+        p.preserve_names ? '--preserve-names' : '',
         optFlag('-o', p.output),
         optFlag('--threads', p.threads),
       ]),
@@ -1629,6 +1640,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
           match: typeof params.match === 'string' ? params.match : undefined,
           excludeMatch: typeof params.exclude_match === 'string' ? params.exclude_match : undefined,
           dir: typeof params.dir === 'string' ? params.dir : undefined,
+          preserveNames: Boolean(params.preserve_names),
           output: typeof params.output === 'string' ? params.output : undefined,
           threads: params.threads !== undefined ? String(params.threads) : undefined,
         },
