@@ -173,14 +173,18 @@ export function registerMsgCommands(program: Command): void {
 
   msgCmd
     .command('forward')
-    .description('Forward or copy (--drop-author) specific message IDs between peers')
+    .description('Forward or copy (--drop-author) specific message IDs between peers (auto-switches to protected relay if source restricts forwarding)')
     .requiredOption('--from <peer>', 'Source peer ID, @username, title, or "me"')
     .requiredOption('--to <peer>', 'Destination peer ID, @username, title, or "me"')
     .requiredOption('--ids <list>', 'Comma-separated message IDs')
     .option('--drop-author', 'Copy without forwarded-from header')
+    .option('--rebrand', 'Apply active rebrand_rules.json when relaying protected content')
+    .option('--no-rebrand', 'Skip rebrand_rules.json even if enabled in config')
+    .option('--no-relay-fallback', 'Fail with CHAT_FORWARDS_RESTRICTED instead of switching to download & re-upload relay')
     .option('--account <selector>', 'Account selector')
     .action(async (opts, cmd: Command) => {
       const globalOpts = resolveGlobalOptions(cmd);
+      const rebrandFlag = cmd.getOptionValueSource('rebrand') === 'cli' ? Boolean(opts.rebrand) : undefined;
       const res = await withClientPool((pool) =>
         forwardMessagesBetweenPeers(
           {
@@ -189,22 +193,39 @@ export function registerMsgCommands(program: Command): void {
             ids: opts.ids,
             drop_author: Boolean(opts.dropAuthor),
             account: opts.account,
+            ...(rebrandFlag === true ? { rebrand: true } : {}),
+            ...(rebrandFlag === false ? { no_rebrand: true } : {}),
+            relay_fallback: opts.relayFallback !== false,
           },
           pool,
-          globalOpts.dryRun
+          globalOpts.dryRun,
+          {
+            onStatus: (msg) => {
+              if (!globalOpts.json) {
+                writeLog(globalOpts, 'info', msg);
+              }
+            },
+          }
         )
       );
       if (globalOpts.json) {
         emitJson(res);
         return;
       }
-      writeLog(
-        globalOpts,
-        globalOpts.dryRun ? 'info' : 'success',
-        globalOpts.dryRun
-          ? `[dry-run] Would forward ${res.count} message(s) from ${res.from} to ${res.to}${res.drop_author ? ' (drop author)' : ''}`
-          : `Forwarded ${res.count} message(s) from ${res.from} to ${res.to}${res.drop_author ? ' (drop author)' : ''}`
-      );
+      const routeLabel = `${res.fromTitle || res.from} → ${res.toTitle || res.to}`;
+      if (globalOpts.dryRun) {
+        const dryMsg =
+          res.method === 'relay'
+            ? `[dry-run] ${res.count} messages would be relayed via download & re-upload (noforwards) (${routeLabel})`
+            : `[dry-run] Would forward ${res.count} message(s) from ${routeLabel}${res.drop_author ? ' (drop author)' : ''}`;
+        writeLog(globalOpts, 'info', dryMsg);
+        return;
+      }
+      const okMsg =
+        res.method === 'relay'
+          ? `Relayed ${res.relayedCount}/${res.count} message(s) via protected-content relay (${routeLabel})${res.failedCount > 0 ? ` · failed: ${res.failedCount}` : ''}`
+          : `Forwarded ${res.count} message(s) from ${routeLabel}${res.drop_author ? ' (drop author)' : ''}`;
+      writeLog(globalOpts, 'success', okMsg);
     });
 
   msgCmd

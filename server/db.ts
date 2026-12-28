@@ -75,6 +75,7 @@ export interface RawChannelRecord {
   username: string | null;
   active: number;
   is_completed: number;
+  noforwards?: number;
   last_verified_at: number | null;
   created_at: number;
   updated_at: number;
@@ -484,6 +485,7 @@ class TeleManagerDatabase {
         username TEXT,
         active INTEGER NOT NULL DEFAULT 1,
         is_completed INTEGER NOT NULL DEFAULT 0,
+        noforwards INTEGER NOT NULL DEFAULT 0,
         last_verified_at REAL,
         created_at REAL NOT NULL DEFAULT 0,
         updated_at REAL NOT NULL DEFAULT 0,
@@ -699,6 +701,7 @@ class TeleManagerDatabase {
     this.ensureColumn('channels', 'username', 'TEXT');
     this.ensureColumn('channels', 'active', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('channels', 'is_completed', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('channels', 'noforwards', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('channels', 'last_verified_at', 'REAL');
     this.ensureColumn('channels', 'created_at', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('channels', 'updated_at', 'REAL NOT NULL DEFAULT 0');
@@ -1254,6 +1257,13 @@ class TeleManagerDatabase {
            updated_at = excluded.updated_at`
       )
       .run(channelId, title || 'Untitled Channel', channelType, username || null, now, now);
+  }
+
+  public setChannelNoForwards(channelId: number, noforwards: boolean): void {
+    const now = Date.now() / 1000;
+    this.db
+      .prepare('UPDATE channels SET noforwards = ?, updated_at = ? WHERE channel_id = ?')
+      .run(noforwards ? 1 : 0, now, channelId);
   }
 
   public getChannel(channelId: number, channelType?: 'source' | 'destination'): RawChannelRecord | null {

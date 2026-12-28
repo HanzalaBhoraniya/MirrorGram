@@ -3111,6 +3111,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       title: { type: 'string', description: 'Display name or title' },
       username: { type: 'string', description: '@username if available' },
       type: { type: 'string', description: 'user | group | channel | me' },
+      noforwards: { type: 'boolean', description: 'True when chat restricts native forwarding (requires relay bridge)' },
     },
     validate: buildValidator({
       query: { type: 'string', required: true, maxLen: 200 },
@@ -3132,6 +3133,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         title: r.title,
         username: r.username,
         type: r.type,
+        noforwards: Boolean(r.noforwards),
       };
     },
   },
@@ -3288,7 +3290,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'msg',
     riskTier: 'read',
     status: 'core',
-    summary: 'Find where a course/series ends locally (up to 2,000 msgs) without dumping posts. Returns {start_id, end_id, total_posts, total_videos, totalSizeBytes, totalSizeBinary, totalSizeDecimal, countsByType, boundaryReason, boundaryId, sample_first, sample_last, next_topic_preview}.',
+    summary: 'Find where a course/series ends locally (up to 2,000 msgs) without dumping posts. Returns {start_id, end_id, total_posts, total_videos, totalSizeBytes, totalSizeBinary, totalSizeDecimal, countsByType, boundaryReason, boundaryId, noforwards, sample_first, sample_last, next_topic_preview}.',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -3314,6 +3316,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
       totalSizeDecimal: { type: 'string', description: 'Formatted decimal size (MB/GB)' },
       boundaryReason: { type: 'string', description: 'Why the boundary stopped' },
       boundaryId: { type: 'number', description: 'Boundary marker post ID when found' },
+      noforwards: { type: 'boolean', description: 'True when source restricts native forwarding (use relay)' },
     },
     validate: (rawParams) => {
       let preprocessed: unknown = rawParams;
@@ -3449,7 +3452,7 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
     domain: 'msg',
     riskTier: 'confirm',
     status: 'core',
-    summary: 'Forward or copy (drop_author:true) specific message IDs between peers (including "me").',
+    summary: 'Forward or copy (drop_author:true) specific message IDs between peers (including "me"). Automatically falls back to protected-content download & re-upload relay when source restricts forwarding (noforwards).',
     paramsSchema: {
       type: 'object',
       properties: {
@@ -3457,21 +3460,34 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         to: { type: 'string', description: 'Destination peer ID, @username, title, or "me"' },
         ids: { type: 'array', items: { type: 'number' }, description: 'Message IDs to forward' },
         drop_author: { type: 'boolean', description: 'Copy without forwarded-from header' },
+        relay_fallback: { type: 'boolean', description: 'Auto-switch to download & re-upload relay on noforwards/CHAT_FORWARDS_RESTRICTED (default true)' },
+        rebrand: { type: 'boolean', description: 'Apply active rebrand_rules.json when relaying' },
+        no_rebrand: { type: 'boolean', description: 'Disable rebrand_rules.json when relaying' },
         account: { type: 'string', description: 'Optional account selector' },
       },
       required: ['from', 'to', 'ids'],
       additionalProperties: false,
     },
     outputsSchema: {
-      ids: { type: 'number[]', description: 'Forwarded message IDs' },
-      count: { type: 'number', description: 'Number of forwarded messages' },
+      ids: { type: 'number[]', description: 'Forwarded/relayed message IDs' },
+      count: { type: 'number', description: 'Number of requested messages' },
+      from: { type: 'string', description: 'Source peer ID' },
+      fromTitle: { type: 'string', description: 'Source chat title' },
       to: { type: 'string', description: 'Destination peer ID' },
+      toTitle: { type: 'string', description: 'Destination chat title' },
+      method: { type: 'string', description: 'native | relay' },
+      relayReason: { type: 'string', description: 'noforwards when relayed' },
+      relayedCount: { type: 'number', description: 'Messages relayed via download & re-upload' },
+      failedCount: { type: 'number', description: 'Messages that failed to relay' },
     },
     validate: buildValidator({
       from: { type: 'string', required: true, maxLen: 200 },
       to: { type: 'string', required: true, maxLen: 200 },
       ids: { type: 'int[]', required: true, min: 1, maxItems: 50 },
       drop_author: { type: 'boolean' },
+      relay_fallback: { type: 'boolean' },
+      rebrand: { type: 'boolean' },
+      no_rebrand: { type: 'boolean' },
       account: { type: 'string', maxLen: 100 },
     }),
     buildCommand: (p) =>
@@ -3480,6 +3496,10 @@ export const ACTION_REGISTRY: readonly AgentActionDef[] = [
         optFlag('--to', p.to),
         Array.isArray(p.ids) ? optFlag('--ids', p.ids.join(',')) : optFlag('--ids', p.ids),
         boolFlag('--drop-author', p.drop_author),
+        boolFlag('--rebrand', p.rebrand),
+        boolFlag('--no-rebrand', p.no_rebrand),
+        boolFlag('--no-relay-fallback', p.relay_fallback === false),
+        optFlag('--account', p.account),
       ]),
     run: async (params, ctx) => forwardMessagesBetweenPeers(params, ctx.pool, ctx.dryRun),
   },

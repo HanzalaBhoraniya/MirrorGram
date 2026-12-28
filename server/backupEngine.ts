@@ -1598,3 +1598,380 @@ export async function checkCatchUpStatus(sourceId: number, destId: number): Prom
     }
   }
 }
+
+export interface RelayUploadCandidate {
+  client: TelegramClient;
+  peer: Api.TypeEntityLike;
+  label: string;
+  canPost?: boolean;
+}
+
+export interface RelaySpecificMessagesOptions {
+  sourceClient: TelegramClient;
+  sourcePeer: Api.TypeEntityLike;
+  destClient: TelegramClient;
+  destPeer: Api.TypeEntityLike;
+  ids: number[];
+  /** Explicit override: true = force rebrand rules on, false/undefined = follow rebrand_rules.json */
+  rebrand?: boolean;
+  /** Explicit opt-out: true = never apply rebrand rules even if enabled in rebrand_rules.json */
+  noRebrand?: boolean;
+  /** Optional standby uploader accounts (only used on FloodWait if canPost !== false) */
+  standbyUploaders?: RelayUploadCandidate[];
+  /** Optional temp root override (defaults to TEMP_FOLDER) */
+  tempRoot?: string;
+  /** Optional progress/status log hook */
+  onStatus?: (message: string) => void;
+  /** Optional abort signal */
+  signal?: AbortSignal;
+}
+
+export interface RelaySpecificMessagesResult {
+  relayedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  relayedIds: number[];
+  failedIds: Array<{ id: number; error: string }>;
+  destMessageIds: number[];
+  tempFilesCleaned: number;
+}
+
+function getTempRoot(custom?: string): string {
+  const root = custom ? path.resolve(custom) : TEMP_FOLDER;
+  if (!fs.existsSync(root)) {
+    fs.mkdirSync(root, { recursive: true });
+  }
+  return root;
+}
+
+function collectSentMessageId(sent: unknown): number | null {
+  if (!sent) return null;
+  if (typeof (sent as { id?: unknown }).id === 'number') {
+    return (sent as { id: number }).id;
+  }
+  const updates = (sent as { updates?: unknown[] })?.updates;
+  if (Array.isArray(updates)) {
+    for (const u of updates) {
+      if (u instanceof Api.UpdateMessageID && typeof u.id === 'number') return u.id;
+      const m = (u as { message?: unknown })?.message;
+      if (m && typeof (m as { id?: unknown }).id === 'number') return (m as { id: number }).id;
+    }
+  }
+  return null;
+}
+
+/**
+ * Relays an exact list of message IDs (contiguous or non-contiguous) using MirrorGram's
+ * protected-content download-and-reupload bridge:
+ * - Downloads each media file to a temp `.part` file inside TEMP_FOLDER
+ * - Uploads preserving media attributes, streaming metadata, caption entities, and order
+ * - Deletes temp `.part` files cleanly after every upload
+ * - Optionally applies `rebrand_rules.json` (honoring `noRebrand`)
+ * - Never advances or corrupts backup cursors in `tele_manager.db`
+ */
+export async function relaySpecificMessages(
+  opts: RelaySpecificMessagesOptions
+): Promise<RelaySpecificMessagesResult> {
+  const {
+    sourceClient,
+    sourcePeer,
+    destClient,
+    destPeer,
+    signal,
+    onStatus,
+  } = opts;
+
+  const uniqueIds = Array.from(
+    new Set(
+      opts.ids
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    )
+  );
+  if (uniqueIds.length === 0) {
+    return {
+      relayedCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      relayedIds: [],
+      failedIds: [],
+      destMessageIds: [],
+      tempFilesCleaned: 0,
+    };
+  }
+
+  const baseRules = loadRebrandRules();
+  const applyRebrand =
+    opts.noRebrand === true
+      ? false
+      : opts.rebrand === true
+        ? true
+        : Boolean(baseRules.enabled);
+  const rules: RebrandRules = { ...baseRules, enabled: applyRebrand };
+  const effectiveThumbPath =
+    applyRebrand && (rules.thumbnail_mode === 1 || rules.thumbnail_mode === 2)
+      ? resolveThumbnailPath(rules)
+      : null;
+
+  const uploadRoutes: Array<RelayUploadCandidate & { cooldownUntil: number }> = [
+    { client: destClient, peer: destPeer, label: 'primary', canPost: true, cooldownUntil: 0 },
+    ...(opts.standbyUploaders || [])
+      .filter((s) => s.canPost === true)
+      .map((s) => ({ ...s, cooldownUntil: 0 })),
+  ];
+
+  const pickRoute = (): RelayUploadCandidate & { cooldownUntil: number } => {
+    const now = Date.now();
+    const ready = uploadRoutes.find((r) => r.cooldownUntil <= now);
+    return ready || uploadRoutes[0];
+  };
+
+  await ensureConnected(sourceClient);
+  const fetched = await sourceClient.getMessages(sourcePeer, { ids: uniqueIds });
+  const byId = new Map<number, Api.Message>();
+  for (const m of fetched || []) {
+    if (m && typeof (m as { id?: unknown }).id === 'number') {
+      byId.set((m as { id: number }).id, m as Api.Message);
+    }
+  }
+
+  let relayedCount = 0;
+  let failedCount = 0;
+  let skippedCount = 0;
+  let tempFilesCleaned = 0;
+  const relayedIds: number[] = [];
+  const failedIds: Array<{ id: number; error: string }> = [];
+  const destMessageIds: number[] = [];
+
+  const tempRoot = getTempRoot(opts.tempRoot);
+
+  const invokeWithFloodRetry = async <T>(
+    label: string,
+    fn: (route: RelayUploadCandidate & { cooldownUntil: number }) => Promise<T>
+  ): Promise<T> => {
+    let attempts = 0;
+    while (true) {
+      if (signal?.aborted) throw new Error('Relay aborted');
+      const route = pickRoute();
+      try {
+        await ensureConnected(route.client);
+        return await fn(route);
+      } catch (err) {
+        const waitSec = extractFloodSeconds(err);
+        if (waitSec) {
+          if (uploadRoutes.length > 1) {
+            route.cooldownUntil = Date.now() + Math.max(30_000, (waitSec + FLOOD_PAD_SEC) * 1000);
+            const hasReady = uploadRoutes.some((r) => r.cooldownUntil <= Date.now());
+            if (hasReady) {
+              onStatus?.(`FloodWait ${waitSec}s on ${label} — failing over to standby uploader with post permission.`);
+              continue;
+            }
+          }
+          if (waitSec <= 60) {
+            onStatus?.(`FloodWait ${waitSec}s on ${label} — waiting before retry...`);
+            await new Promise((r) => setTimeout(r, (waitSec + FLOOD_PAD_SEC) * 1000));
+            continue;
+          }
+        }
+        attempts++;
+        if (isFatalTelegramError(err) || isTelegramPermissionError(err) || attempts >= 3) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, Math.min(10_000, 1500 * attempts)));
+      }
+    }
+  };
+
+  for (const id of uniqueIds) {
+    if (signal?.aborted) break;
+    const msg = byId.get(id);
+    if (!msg || (msg as unknown as { className?: string }).className === 'MessageService') {
+      skippedCount++;
+      continue;
+    }
+
+    const workDir = path.join(tempRoot, `relay_msg_${id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    try {
+      const media = msg.media;
+
+      // Special non-file media (contact / geo / venue)
+      if (media && !(media instanceof Api.MessageMediaWebPage) && !isDownloadableFileMedia(media)) {
+        if (media instanceof Api.MessageMediaContact) {
+          const res = await invokeWithFloodRetry(`Msg #${id}`, (route) =>
+            route.client.invoke(
+              new Api.messages.SendMedia({
+                peer: route.peer,
+                media: new Api.InputMediaContact({
+                  phoneNumber: media.phoneNumber || '',
+                  firstName: media.firstName || '',
+                  lastName: media.lastName || '',
+                  vcard: media.vcard || '',
+                }),
+                message: '',
+                randomId: helpers.generateRandomLong(),
+              })
+            )
+          );
+          const dId = collectSentMessageId(res);
+          if (dId !== null) destMessageIds.push(dId);
+          relayedCount++;
+          relayedIds.push(id);
+          continue;
+        }
+        if (media instanceof Api.MessageMediaGeo && media.geo instanceof Api.GeoPoint) {
+          const geo = media.geo;
+          const res = await invokeWithFloodRetry(`Msg #${id}`, (route) =>
+            route.client.invoke(
+              new Api.messages.SendMedia({
+                peer: route.peer,
+                media: new Api.InputMediaGeoPoint({
+                  geoPoint: new Api.InputGeoPoint({
+                    lat: geo.lat,
+                    long: geo.long,
+                    accuracyRadius: geo.accuracyRadius,
+                  }),
+                }),
+                message: '',
+                randomId: helpers.generateRandomLong(),
+              })
+            )
+          );
+          const dId = collectSentMessageId(res);
+          if (dId !== null) destMessageIds.push(dId);
+          relayedCount++;
+          relayedIds.push(id);
+          continue;
+        }
+        if (media instanceof Api.MessageMediaVenue && media.geo instanceof Api.GeoPoint) {
+          const geo = media.geo;
+          const res = await invokeWithFloodRetry(`Msg #${id}`, (route) =>
+            route.client.invoke(
+              new Api.messages.SendMedia({
+                peer: route.peer,
+                media: new Api.InputMediaVenue({
+                  geoPoint: new Api.InputGeoPoint({
+                    lat: geo.lat,
+                    long: geo.long,
+                    accuracyRadius: geo.accuracyRadius,
+                  }),
+                  title: media.title || '',
+                  address: media.address || '',
+                  provider: media.provider || '',
+                  venueId: media.venueId || '',
+                  venueType: media.venueType || '',
+                }),
+                message: '',
+                randomId: helpers.generateRandomLong(),
+              })
+            )
+          );
+          const dId = collectSentMessageId(res);
+          if (dId !== null) destMessageIds.push(dId);
+          relayedCount++;
+          relayedIds.push(id);
+          continue;
+        }
+        skippedCount++;
+        continue;
+      }
+
+      const rawText = msg.message || '';
+      const hasDownloadableMedia = isDownloadableFileMedia(media);
+      const caption = applyRebrand
+        ? applyRebrandCaption(rawText, rules, false, hasDownloadableMedia ? 1024 : 100_000)
+        : rawText;
+      const preserveEntities =
+        caption === rawText && Array.isArray(msg.entities) && msg.entities.length > 0;
+
+      if (!hasDownloadableMedia) {
+        if (!caption.trim()) {
+          skippedCount++;
+          continue;
+        }
+        const chunks = splitTelegramText(caption, 4096);
+        for (let ci = 0; ci < chunks.length; ci++) {
+          const entitiesForChunk = chunks.length === 1 && preserveEntities ? msg.entities : [];
+          const sent = await invokeWithFloodRetry(`Msg #${id}`, (route) =>
+            route.client.sendMessage(route.peer, {
+              message: chunks[ci],
+              formattingEntities: entitiesForChunk,
+              linkPreview: media instanceof Api.MessageMediaWebPage,
+            })
+          );
+          const dId = collectSentMessageId(sent);
+          if (dId !== null) destMessageIds.push(dId);
+        }
+        relayedCount++;
+        relayedIds.push(id);
+        continue;
+      }
+
+      // Download media to temp `.part` file, re-upload with preserved metadata, then delete
+      const fileSize = getMessageFileSize(msg);
+      if (fileSize > MAX_UPLOAD_BYTES) {
+        throw new Error(`File exceeds Telegram 2GB upload limit (${Math.round(fileSize / (1024 * 1024))} MB).`);
+      }
+
+      const fileName = getMessageFileName(msg);
+      const safeFileName = sanitizeTelegramFileName(fileName, `msg_${id}`, 'bin');
+      const safePartName = sanitizeTelegramFileName(`${safeFileName}.part`, `msg_${id}`, 'part');
+      fs.mkdirSync(workDir, { recursive: true });
+      const partPath = path.join(workDir, safePartName);
+      const uploadPath = path.join(workDir, safeFileName);
+
+      await ensureConnected(sourceClient);
+      await sourceClient.downloadMedia(msg, { outputFile: partPath });
+
+      if (!fs.existsSync(partPath) || fs.statSync(partPath).size === 0) {
+        skippedCount++;
+        continue;
+      }
+
+      if (partPath !== uploadPath) {
+        fs.renameSync(partPath, uploadPath);
+      }
+
+      const thumbPath = isVideoMessage(msg) ? effectiveThumbPath : null;
+      const mediaOpts = extractMediaUploadOptions(msg);
+      const sent = await invokeWithFloodRetry(`Msg #${id}`, (route) =>
+        route.client.sendFile(route.peer, {
+          file: uploadPath,
+          caption: caption || undefined,
+          formattingEntities: preserveEntities ? msg.entities : [],
+          thumb: thumbPath || undefined,
+          attributes: mediaOpts.attributes,
+          forceDocument: mediaOpts.forceDocument,
+          voiceNote: mediaOpts.voiceNote,
+          videoNote: mediaOpts.videoNote,
+          supportsStreaming: mediaOpts.supportsStreaming,
+        })
+      );
+      const dId = collectSentMessageId(sent);
+      if (dId !== null) destMessageIds.push(dId);
+      relayedCount++;
+      relayedIds.push(id);
+    } catch (err) {
+      failedCount++;
+      failedIds.push({
+        id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (fs.existsSync(workDir)) {
+        fs.rmSync(workDir, { recursive: true, force: true });
+        tempFilesCleaned++;
+      }
+    }
+  }
+
+  return {
+    relayedCount,
+    failedCount,
+    skippedCount,
+    relayedIds,
+    failedIds,
+    destMessageIds,
+    tempFilesCleaned,
+  };
+}
+

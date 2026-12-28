@@ -4,6 +4,11 @@ import { Api, type TelegramClient } from 'telegram';
 import type { AccountRecord } from '../../server/db.ts';
 import { redactText } from '../../server/paths.ts';
 import { accountDisplayName, toBigIntArg } from '../../server/telegramClient.ts';
+import {
+  relaySpecificMessages,
+  type RelaySpecificMessagesOptions,
+  type RelaySpecificMessagesResult,
+} from '../../server/backupEngine.ts';
 import { connectAccountClient } from './broadcaster.ts';
 import { db } from './db.ts';
 import {
@@ -36,6 +41,7 @@ export interface ResolvedPeerResult {
   username: string | null;
   type: ResolvedPeerType;
   peerKind: PeerHistoryKind;
+  noforwards: boolean;
   inputPeer: Api.TypeEntityLike;
   entity: unknown;
 }
@@ -123,6 +129,7 @@ export interface CourseBoundaryResult {
   next_topic_preview?: string;
   scanned_count: number;
   reached_scan_cap?: boolean;
+  noforwards?: boolean;
 }
 
 export interface MultiAccountFanOutResult<T> {
@@ -547,11 +554,12 @@ export async function resolvePeerRecord(
   const peerId = extractNumericPeerId(resolved.entity, resolved.isMe, query);
   const username = extractUsername(resolved.entity);
   const accessHashCached = hasCachedAccessHash(resolved.entity);
+  const entityObj = resolved.entity as { accessHash?: unknown; title?: string; username?: string | null; noforwards?: boolean };
+  let noforwards = Boolean(entityObj?.noforwards);
 
-  // Cache channel peers in tele_manager.db when access hash is present
+  // Cache channel peers and noforwards flag in tele_manager.db when access hash is present
   if (type === 'channel' && !resolved.isMe && peerId.startsWith('-100')) {
     try {
-      const entityObj = resolved.entity as { accessHash?: unknown; title?: string; username?: string | null };
       const existing = db.listChannelsRaw().find((c) => String(c.channel_id) === peerId);
       if (!existing && entityObj?.accessHash !== undefined) {
         db.addChannel(
@@ -560,6 +568,11 @@ export async function resolvePeerRecord(
           'source',
           username ? username.replace(/^@+/, '') : null
         );
+      }
+      if (typeof entityObj?.noforwards === 'boolean') {
+        db.setChannelNoForwards(Number(peerId), entityObj.noforwards);
+      } else if (existing?.noforwards) {
+        noforwards = true;
       }
     } catch {
       // Non-fatal caching error
@@ -574,6 +587,7 @@ export async function resolvePeerRecord(
     username,
     type,
     peerKind: resolved.peerKind,
+    noforwards,
     inputPeer: resolved.inputPeer,
     entity: resolved.entity,
     client,
@@ -1438,7 +1452,7 @@ export async function findCourseBoundaryInPeer(
         maxMessages,
       });
       if (probe.boundary_reason !== 'end_of_channel_or_scan' && probe.total_posts > 0) {
-        return probe;
+        return { ...probe, noforwards: Boolean(target.noforwards) };
       }
     }
 
@@ -1447,13 +1461,14 @@ export async function findCourseBoundaryInPeer(
     cursor = maxBatchId + 1;
   }
 
-  return findSequenceBoundary(collected, {
+  const finalBoundary = findSequenceBoundary(collected, {
     peer: target.peer,
     title: target.title,
     startId,
     anchorText,
     maxMessages,
   });
+  return { ...finalBoundary, noforwards: Boolean(target.noforwards) };
 }
 
 export async function listMembersInPeer(
@@ -1552,59 +1567,205 @@ export async function sendMessageToPeer(
   };
 }
 
+export interface ForwardMessagesResult {
+  ok: true;
+  dry_run?: boolean;
+  from: string;
+  fromTitle: string;
+  to: string;
+  toTitle: string;
+  ids: number[];
+  count: number;
+  drop_author: boolean;
+  method: 'native' | 'relay';
+  relayReason?: 'noforwards';
+  relayedCount: number;
+  failedCount: number;
+  skippedCount?: number;
+  destMessageIds?: number[];
+  message?: string;
+}
+
+export interface ForwardMessagesHooks {
+  onStatus?: (message: string) => void;
+  relayMessagesFn?: (opts: RelaySpecificMessagesOptions) => Promise<RelaySpecificMessagesResult>;
+  checkNoForwards?: (peerId: string, entity: unknown) => boolean;
+}
+
+function isChatForwardsRestrictedError(err: unknown): boolean {
+  const errMsg = String(
+    (err as { errorMessage?: string; message?: string })?.errorMessage ||
+      (err as Error)?.message ||
+      err ||
+      ''
+  );
+  return /CHAT_FORWARDS_RESTRICTED/i.test(errMsg);
+}
+
+function cachedChannelNoForwards(peerId: string): boolean {
+  if (!peerId.startsWith('-100')) return false;
+  try {
+    const numId = Number(peerId);
+    if (!Number.isSafeInteger(numId)) return false;
+    const row = db.getChannel(numId);
+    return Boolean(row?.noforwards);
+  } catch {
+    return false;
+  }
+}
+
 export async function forwardMessagesBetweenPeers(
   params: Record<string, unknown>,
   pool: Map<string, TelegramClient>,
-  dryRun: boolean
-): Promise<{ ok: true; dry_run?: boolean; from: string; to: string; ids: number[]; count: number; drop_author: boolean }> {
+  dryRun: boolean,
+  hooks: ForwardMessagesHooks = {}
+): Promise<ForwardMessagesResult> {
   const fromQuery = String(params.from || '');
   const toQuery = String(params.to || 'me');
   const ids = normalizeIdsParam(params.ids);
   const dropAuthor = Boolean(params.drop_author);
+  const relayFallbackEnabled =
+    params.relay_fallback === false ||
+    params.relayFallback === false ||
+    params.no_relay_fallback === true ||
+    params.noRelayFallback === true
+      ? false
+      : true;
+  const rebrand = params.rebrand === true ? true : undefined;
+  const noRebrand = params.no_rebrand === true || params.noRebrand === true ? true : undefined;
+  const onStatus =
+    hooks.onStatus ?? ((msg: string) => process.stderr.write(`${msg}\n`));
+  const relayFn = hooks.relayMessagesFn ?? relaySpecificMessages;
 
   if (ids.length === 0) {
     throw new Error('msg.forward requires at least one positive message ID in "ids".');
   }
 
+  const accountSelector = typeof params.account === 'string' ? params.account : undefined;
   const src = await resolvePeerRecord(fromQuery, pool, {
-    account: typeof params.account === 'string' ? params.account : undefined,
+    account: accountSelector,
   });
   const dst = await resolvePeerRecord(toQuery, pool, {
-    account: typeof params.account === 'string' ? params.account : undefined,
+    account: accountSelector,
   });
 
+  const sourceNoForwards = hooks.checkNoForwards
+    ? hooks.checkNoForwards(src.peer, src.entity)
+    : Boolean(src.noforwards) || cachedChannelNoForwards(src.peer);
+
+  const runRelayFallback = async (): Promise<ForwardMessagesResult> => {
+    onStatus('Source restricts forwarding (noforwards) → switching to download & re-upload relay...');
+    const relayRes = await relayFn({
+      sourceClient: src.client,
+      sourcePeer: src.inputPeer,
+      destClient: dst.client,
+      destPeer: dst.inputPeer,
+      ids,
+      rebrand,
+      noRebrand,
+      onStatus,
+    });
+    return {
+      ok: true,
+      from: src.peer,
+      fromTitle: src.title,
+      to: dst.peer,
+      toTitle: dst.title,
+      ids,
+      count: ids.length,
+      drop_author: true,
+      method: 'relay',
+      relayReason: 'noforwards',
+      relayedCount: relayRes.relayedCount,
+      failedCount: relayRes.failedCount,
+      skippedCount: relayRes.skippedCount,
+      destMessageIds: relayRes.destMessageIds,
+      message: `${relayRes.relayedCount} message(s) relayed via protected-content bridge (${src.title} → ${dst.title})`,
+    };
+  };
+
   if (dryRun) {
+    if (sourceNoForwards && relayFallbackEnabled) {
+      return {
+        ok: true,
+        dry_run: true,
+        from: src.peer,
+        fromTitle: src.title,
+        to: dst.peer,
+        toTitle: dst.title,
+        ids,
+        count: ids.length,
+        drop_author: true,
+        method: 'relay',
+        relayReason: 'noforwards',
+        relayedCount: 0,
+        failedCount: 0,
+        message: `${ids.length} messages would be relayed via download & re-upload (noforwards)`,
+      };
+    }
     return {
       ok: true,
       dry_run: true,
       from: src.peer,
+      fromTitle: src.title,
       to: dst.peer,
+      toTitle: dst.title,
       ids,
       count: ids.length,
       drop_author: dropAuthor,
+      method: 'native',
+      relayedCount: 0,
+      failedCount: 0,
+      message: `${ids.length} message(s) would be forwarded natively${dropAuthor ? ' (drop author)' : ''}`,
     };
+  }
+
+  // Preflight check: skip ForwardMessages entirely if source chat has noforwards=true and fallback is enabled
+  if (sourceNoForwards && relayFallbackEnabled) {
+    return runRelayFallback();
   }
 
   const randomIds = ids.map(() =>
     toBigIntArg(BigInt(Date.now()) * 1000n + BigInt(Math.floor(Math.random() * 1000000)))
   );
-  await src.client.invoke(
-    new Api.messages.ForwardMessages({
-      fromPeer: src.inputPeer as Api.TypeInputPeer,
-      id: ids,
-      randomId: randomIds,
-      toPeer: dst.inputPeer as Api.TypeInputPeer,
-      dropAuthor,
-    })
-  );
+  try {
+    await src.client.invoke(
+      new Api.messages.ForwardMessages({
+        fromPeer: src.inputPeer as Api.TypeInputPeer,
+        id: ids,
+        randomId: randomIds,
+        toPeer: dst.inputPeer as Api.TypeInputPeer,
+        dropAuthor,
+      })
+    );
+  } catch (err) {
+    if (isChatForwardsRestrictedError(err)) {
+      if (src.peer.startsWith('-100')) {
+        try {
+          db.setChannelNoForwards(Number(src.peer), true);
+        } catch {
+          // non-fatal caching error
+        }
+      }
+      if (relayFallbackEnabled) {
+        return runRelayFallback();
+      }
+    }
+    throw err;
+  }
 
   return {
     ok: true,
     from: src.peer,
+    fromTitle: src.title,
     to: dst.peer,
+    toTitle: dst.title,
     ids,
     count: ids.length,
     drop_author: dropAuthor,
+    method: 'native',
+    relayedCount: 0,
+    failedCount: 0,
   };
 }
 

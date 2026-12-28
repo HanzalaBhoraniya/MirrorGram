@@ -338,7 +338,108 @@ export function parseAgentDecisionText(text: string): AgentDecision {
 }
 
 const KNOWN_ERROR_CODE_RE =
-  /\b(CHANNEL_PRIVATE|FILE_REFERENCE_INVALID|FILE_REFERENCE_EXPIRED|FloodWaitError|FLOOD_WAIT_\d+|PEER_ID_INVALID|AUTH_KEY_UNREGISTERED|CHAT_ADMIN_REQUIRED|CHAT_WRITE_FORBIDDEN|USER_BANNED_IN_CHANNEL|EACCES|ENOSPC|EPERM|ENOENT|EROFS)\b/i;
+  /\b(CHAT_FORWARDS_RESTRICTED|CHANNEL_PRIVATE|FILE_REFERENCE_INVALID|FILE_REFERENCE_EXPIRED|FloodWaitError|FLOOD_WAIT_\d+|PEER_ID_INVALID|AUTH_KEY_UNREGISTERED|CHAT_ADMIN_REQUIRED|CHAT_WRITE_FORBIDDEN|USER_PRIVACY_RESTRICTED|MESSAGE_ID_INVALID|USER_BANNED_IN_CHANNEL|EACCES|ENOSPC|EPERM|ENOENT|EROFS)\b/i;
+
+export type ClassifiedErrorKind =
+  | 'telegram_restricted_forward'
+  | 'telegram_deterministic'
+  | 'ai_or_network';
+
+export interface ClassifiedExecutionError {
+  kind: ClassifiedErrorKind;
+  code: string;
+  explanation: string;
+  nextStep: string;
+}
+
+/**
+ * Classifies runtime errors so deterministic Telegram MTProto errors NEVER fall into
+ * Gemini model-failover / "Change model" / blind duplicate retry menus.
+ */
+export function classifyExecutionError(err: unknown): ClassifiedExecutionError {
+  const sanitized = sanitizeErrorForLlm(err);
+  const code = sanitized.code;
+
+  if (code === 'CHAT_FORWARDS_RESTRICTED') {
+    return {
+      kind: 'telegram_restricted_forward',
+      code,
+      explanation: 'Telegram blocked native forwarding because the source chat restricts forwarding (noforwards).',
+      nextStep: 'Retry using MirrorGram download & re-upload relay, or download locally instead.',
+    };
+  }
+  if (code === 'CHAT_WRITE_FORBIDDEN') {
+    return {
+      kind: 'telegram_deterministic',
+      code,
+      explanation: 'Telegram denied posting permission in the destination chat (CHAT_WRITE_FORBIDDEN).',
+      nextStep: 'Grant post/admin permission to this account in the destination chat, or pick another account/destination.',
+    };
+  }
+  if (code === 'CHANNEL_PRIVATE') {
+    return {
+      kind: 'telegram_deterministic',
+      code,
+      explanation: 'Telegram denied access to this channel (CHANNEL_PRIVATE) — you may not be a member or access expired.',
+      nextStep: 'Join/re-verify channel access with `mirrorgram channel repair`, or switch to a connected account with access.',
+    };
+  }
+  if (code === 'USER_PRIVACY_RESTRICTED') {
+    return {
+      kind: 'telegram_deterministic',
+      code,
+      explanation: 'The user’s Telegram privacy settings block this action (USER_PRIVACY_RESTRICTED).',
+      nextStep: 'Skip this recipient or contact them via an allowed method.',
+    };
+  }
+  if (code === 'MESSAGE_ID_INVALID') {
+    return {
+      kind: 'telegram_deterministic',
+      code,
+      explanation: 'One or more requested message IDs do not exist or were deleted in that chat (MESSAGE_ID_INVALID).',
+      nextStep: 'Re-scan the chat range with `msg.find_boundary` or `msg.read` to confirm valid message IDs.',
+    };
+  }
+  if (code === 'CHAT_ADMIN_REQUIRED') {
+    return {
+      kind: 'telegram_deterministic',
+      code,
+      explanation: 'Telegram requires admin rights in this chat to perform this action (CHAT_ADMIN_REQUIRED).',
+      nextStep: 'Use an admin account or grant admin permissions in Telegram.',
+    };
+  }
+  if (code === 'USER_BANNED_IN_CHANNEL') {
+    return {
+      kind: 'telegram_deterministic',
+      code,
+      explanation: 'This account is banned or restricted in the target channel (USER_BANNED_IN_CHANNEL).',
+      nextStep: 'Switch to a different connected account that has access.',
+    };
+  }
+  if (code === 'PEER_ID_INVALID') {
+    return {
+      kind: 'telegram_deterministic',
+      code,
+      explanation: 'Telegram could not find that chat or user handle for the active account (PEER_ID_INVALID).',
+      nextStep: 'Refresh dialogs or resolve the exact channel/username with `chat.resolve`.',
+    };
+  }
+  if (code === 'FloodWaitError') {
+    return {
+      kind: 'telegram_deterministic',
+      code,
+      explanation: `Telegram rate-limited this request (${sanitized.message}).`,
+      nextStep: 'Wait out the FloodWait cooldown before retrying, or switch to a standby account.',
+    };
+  }
+
+  return {
+    kind: 'ai_or_network',
+    code,
+    explanation: sanitized.message,
+    nextStep: 'Retry, switch AI model mode, or check network connectivity.',
+  };
+}
 
 /**
  * Extracts a safe, sanitized error code and message for passing to the LLM during recovery.
@@ -1085,6 +1186,42 @@ export async function runAgentLoop(options: {
 
 function defaultRecoveryDecision(err: SanitizedExecutionError): AskUserDecision {
   switch (err.code) {
+    case 'CHAT_FORWARDS_RESTRICTED':
+      return {
+        type: 'ask_user',
+        question: 'Source restricts forwarding (CHAT_FORWARDS_RESTRICTED). Native forwarding cannot work here — how would you like to continue?',
+        options: [
+          'Retry using download & re-upload relay',
+          'Download locally instead',
+          'Cancel',
+        ],
+        allow_custom: false,
+      };
+    case 'CHAT_WRITE_FORBIDDEN':
+      return {
+        type: 'ask_user',
+        question: 'Telegram denied posting in the destination chat (CHAT_WRITE_FORBIDDEN). Grant post permission or pick another destination/account.',
+        options: [
+          'Choose a different destination',
+          'Try another saved account',
+          'Cancel',
+        ],
+        allow_custom: false,
+      };
+    case 'USER_PRIVACY_RESTRICTED':
+      return {
+        type: 'ask_user',
+        question: 'The recipient’s privacy settings blocked this action (USER_PRIVACY_RESTRICTED).',
+        options: ['Cancel'],
+        allow_custom: false,
+      };
+    case 'MESSAGE_ID_INVALID':
+      return {
+        type: 'ask_user',
+        question: 'Requested message IDs were invalid or deleted (MESSAGE_ID_INVALID). Re-scan the chat to verify valid IDs.',
+        options: ['Cancel'],
+        allow_custom: false,
+      };
     case 'CHANNEL_PRIVATE':
       return {
         type: 'ask_user',

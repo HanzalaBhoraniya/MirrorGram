@@ -1071,9 +1071,10 @@ export function buildStage2SystemPrompt(
     '- Secrets/login/vault/API key=>handoff. NEVER pass empty strings ("") or placeholders—use ask_user.',
     '- Read checks=>call read tools then 1 direct_reply. Put chat.resolve in read phase (never put chat.resolve inside confirm_plan).',
     '- AI mode ask/smart ignores -y. Pipe steps via "$step<N>.<out>".',
-    ...(hasDomain('msg', 'download')
+    ...(hasDomain('msg', 'download', 'backup')
       ? [
           '- Course end/sizes: msg.find_boundary (past 100+ posts; canonical param fromId) or msg.scan_range/download.preflight ONCE—NEVER crawl forward with repeated msg.read.',
+          '- Protected/noforwards sources (noforwards:true in chat.resolve or msg.find_boundary): NEVER assume native-only forwarding works. For contiguous ranges prefer backup.run {source, dest, range:"start-end", relay_only:true}, or msg.forward (auto-switches to download & re-upload relay).',
           '- Scan-then-ask (even in Turbo): when asked to scan/find boundary/size AND vaguely "save it"/"help me save it"/"back it up" without specifying method (download/relay/both/export) AND destination folder/channel, run the read-only scan FIRST, report exact start/end IDs, boundary, file counts, and total size, then call ask_user. NEVER invent a folder from fs.inspect_folder("roots").',
           '- Multi-keyword: pass queries:[...] in 1 msg.search; max 1 fallback search if hits unrelated.',
           '- Ranges/threads: --from <= --to; --threads <1-8>. Original titles/order=>preserve_names:true or output:"%(id)s_%(title)s.%(ext)s".',

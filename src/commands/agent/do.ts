@@ -4,6 +4,7 @@ import readline from 'readline';
 import type { TelegramClient } from 'telegram';
 import { getActionByName } from '../../core/action_registry.ts';
 import {
+  classifyExecutionError,
   resolveStepReferences,
   runAgentErrorRecovery,
   runTwoStageAgentLoop,
@@ -103,12 +104,21 @@ export type AiFailureRecoveryChoice =
   | 'exit';
 
 export function buildAiFailureRecoveryOptions(
-  options: { modelMode?: 'auto' | 'manual' } = {}
+  options: { modelMode?: 'auto' | 'manual'; reason?: string } = {}
 ): Array<{
   value: AiFailureRecoveryChoice;
   label: string;
   hint: string;
 }> {
+  if (options.reason) {
+    const classified = classifyExecutionError(options.reason);
+    if (classified.kind !== 'ai_or_network') {
+      return [
+        { value: 'manual', label: 'Browse Commands (Manual)', hint: 'Open the manual command menu' },
+        { value: 'exit', label: 'Cancel', hint: classified.nextStep },
+      ];
+    }
+  }
   const opts: Array<{
     value: AiFailureRecoveryChoice;
     label: string;
@@ -163,12 +173,23 @@ export function isCallLimitError(outcome: Pick<AgentRequestOutcome, 'status' | '
   return /per-turn model call limit|per-turn token budget|stopped repeating .* identical arguments/i.test(msg);
 }
 
+export type ErrorRecoveryActionId =
+  | 'partial'
+  | 'scan_range'
+  | 'relay_retry'
+  | 'download_local'
+  | 'cancel'
+  | 'retry'
+  | 'switch_auto'
+  | 'change_model'
+  | 'manual';
+
 export function buildErrorRecoveryOptions(
   outcome: Pick<AgentRequestOutcome, 'status' | 'reason'>,
   options: { modelMode?: 'auto' | 'manual' } = {}
 ): {
   options: string[];
-  ids: Array<'partial' | 'scan_range' | 'cancel' | 'retry' | 'switch_auto' | 'change_model' | 'manual'>;
+  ids: ErrorRecoveryActionId[];
 } {
   if (isCallLimitError(outcome)) {
     return {
@@ -180,8 +201,30 @@ export function buildErrorRecoveryOptions(
       ids: ['partial', 'scan_range', 'cancel'],
     };
   }
+
+  const classified = classifyExecutionError(outcome.reason || '');
+  if (classified.kind === 'telegram_restricted_forward') {
+    return {
+      options: [
+        'Retry using download & re-upload relay',
+        'Download locally instead',
+        'Cancel',
+      ],
+      ids: ['relay_retry', 'download_local', 'cancel'],
+    };
+  }
+  if (classified.kind === 'telegram_deterministic') {
+    return {
+      options: [
+        'Open Manual menu',
+        'Cancel',
+      ],
+      ids: ['manual', 'cancel'],
+    };
+  }
+
   const labels = ['Retry'];
-  const ids: Array<'partial' | 'scan_range' | 'cancel' | 'retry' | 'switch_auto' | 'change_model' | 'manual'> = ['retry'];
+  const ids: ErrorRecoveryActionId[] = ['retry'];
   if (options.modelMode !== 'auto') {
     labels.push('Switch to Auto mode');
     ids.push('switch_auto');
@@ -665,7 +708,21 @@ function formatStepDetailLine(step: ValidatedPlanStep): string | null {
     const from = p.from !== undefined ? String(p.from) : '?';
     const to = p.to !== undefined ? String(p.to) : '?';
     const ids = Array.isArray(p.ids) ? p.ids.join(',') : String(p.ids ?? '?');
-    const mode = p.drop_author ? ' (copy without author)' : '';
+    let sourceRestricted = false;
+    if (from.startsWith('-100')) {
+      try {
+        const ch = db.getChannel(Number(from));
+        sourceRestricted = Boolean(ch?.noforwards);
+      } catch {
+        sourceRestricted = false;
+      }
+    }
+    const mode =
+      sourceRestricted && p.relay_fallback !== false
+        ? ' · Method: download & re-upload relay (source has forwarding restricted)'
+        : p.drop_author
+          ? ' (copy without author)'
+          : '';
     return `From: ${from} → To: ${to} · IDs: ${ids}${mode}`;
   }
   if (step.tool === 'msg.delete') {
@@ -1862,6 +1919,39 @@ export function formatExecutedPlanOutputs(
       if (parts.length > 0) {
         sections.push(parts.join(' · '));
       }
+    } else if (tool === 'msg.forward') {
+      const fromTitle = typeof out.fromTitle === 'string' && out.fromTitle.trim() ? out.fromTitle.trim() : String(out.from ?? stepParams.from ?? '?');
+      const toTitle = typeof out.toTitle === 'string' && out.toTitle.trim() ? out.toTitle.trim() : String(out.to ?? stepParams.to ?? '?');
+      const idsArr = Array.isArray(out.ids) ? out.ids : Array.isArray(stepParams.ids) ? stepParams.ids : [];
+      const rangeLabel =
+        idsArr.length > 1 &&
+        idsArr.every((v, idx) => idx === 0 || Number(v) === Number(idsArr[idx - 1]) + 1)
+          ? `#${idsArr[0]}–#${idsArr[idsArr.length - 1]}`
+          : idsArr.length > 0
+            ? idsArr.map((v) => `#${v}`).join(', ')
+            : '';
+      const methodLabel =
+        out.method === 'relay' ? 'protected-content relay' : out.drop_author ? 'native copy (no author)' : 'native forward';
+      const parts = [`${fromTitle} → ${toTitle}`];
+      if (rangeLabel) parts.push(`IDs: ${rangeLabel}`);
+      parts.push(`Method: ${methodLabel}`);
+      if (out.method === 'relay') {
+        const saved = typeof out.relayedCount === 'number' ? out.relayedCount : 0;
+        const failed = typeof out.failedCount === 'number' ? out.failedCount : 0;
+        parts.push(`Saved: ${saved}, Failed: ${failed}`);
+      } else if (typeof out.count === 'number') {
+        parts.push(`Sent: ${out.count}`);
+      }
+      sections.push(parts.join(' · '));
+    } else if (tool === 'backup.run') {
+      const srcLabel = String(out.source_title ?? stepParams.source ?? '?');
+      const dstLabel = String(out.dest_title ?? stepParams.dest ?? '?');
+      const parts = [`${srcLabel} → ${dstLabel}`];
+      if (stepParams.range) parts.push(`Range: ${String(stepParams.range)}`);
+      if (stepParams.relay_only === true || stepParams.relay === true) {
+        parts.push('Method: protected-content relay');
+      }
+      sections.push(parts.join(' · '));
     }
   }
   if (sections.length === 0) return null;
@@ -2649,8 +2739,13 @@ export async function executeAgentAction(
 
           if (outcome.status !== 'error' && outcome.status !== 'max_turns') break;
 
-          const reason = outcome.reason || 'Gemini could not complete this request.';
-          chatUi.onError(reason);
+          const rawReason = outcome.reason || 'Gemini could not complete this request.';
+          const classified = classifyExecutionError(rawReason);
+          const displayReason =
+            classified.kind === 'ai_or_network'
+              ? rawReason
+              : `${classified.explanation}\nNext step: ${classified.nextStep}`;
+          chatUi.onError(displayReason);
           const menu = buildErrorRecoveryOptions(outcome, { modelMode: activeAiConfig.modelMode });
           const recovery = await chatUi.askChoice({
             title: 'How would you like to continue?',
@@ -2675,9 +2770,22 @@ export async function executeAgentAction(
             turnLlmCalls = 0;
             continue;
           }
+          if (actionId === 'relay_retry') {
+            reqToRun = `Source restricts forwarding (noforwards). Do NOT use native-only forwarding; use protected-content download & re-upload relay (backup.run with relay_only:true or msg.forward with relay_fallback:true) to complete: ${input.text}`;
+            turnToolCalls = 0;
+            turnLlmCalls = 0;
+            continue;
+          }
+          if (actionId === 'download_local') {
+            reqToRun = `Source restricts forwarding (noforwards). Ask the user where to save the files locally and download them instead of forwarding: ${input.text}`;
+            turnToolCalls = 0;
+            turnLlmCalls = 0;
+            continue;
+          }
           if (actionId === 'retry') {
             continue;
           }
+          const reason = rawReason;
           if (actionId === 'switch_auto') {
             if (activeAiConfig.chat.model) {
               turnExcludedModels.add(activeAiConfig.chat.model);
@@ -2777,12 +2885,17 @@ export async function executeAgentAction(
         }),
       onErrorDisplay: (reason) => {
         clearActiveProgress();
-        p.log.error(reason);
+        const classified = classifyExecutionError(reason);
+        p.log.error(
+          classified.kind === 'ai_or_network'
+            ? reason
+            : `${classified.explanation}\nNext step: ${classified.nextStep}`
+        );
       },
-      pickRecovery: async () => {
+      pickRecovery: async (reason) => {
         const picked = await p.select({
           message: 'How would you like to continue?',
-          options: buildAiFailureRecoveryOptions({ modelMode: activeAiConfig.modelMode }),
+          options: buildAiFailureRecoveryOptions({ modelMode: activeAiConfig.modelMode, reason }),
         });
         if (p.isCancel(picked)) return 'exit';
         return picked as AiFailureRecoveryChoice;
