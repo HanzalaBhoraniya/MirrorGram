@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="240" height="240" fill="none">
+  <rect width="24" height="24" rx="4" fill="#000000"/>
+  <!-- Left chevron '>' -->
+  <path d="M5 7L9.5 12L5 17" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>
+  <!-- Center vertical hairline cursor '|' -->
+  <line x1="12" y1="5.5" x2="12" y2="18.5" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="square"/>
+  <!-- Right opposing chevron '<' -->
+  <path d="M19 7L14.5 12L19 17" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"/>
+</svg>
