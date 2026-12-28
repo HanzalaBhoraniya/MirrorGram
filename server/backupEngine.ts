@@ -46,6 +46,21 @@ function getMessageFileSize(msg: Api.Message): number {
   if (msg.document && msg.document instanceof Api.Document) {
     return Number(msg.document.size?.toString() || 0);
   }
+  if (msg.photo && msg.photo instanceof Api.Photo && Array.isArray(msg.photo.sizes)) {
+    let best = 0;
+    for (const s of msg.photo.sizes) {
+      if ('size' in s && typeof s.size === 'number' && s.size > best) {
+        best = s.size;
+      } else if ('sizes' in s && Array.isArray(s.sizes) && s.sizes.length > 0) {
+        const last = s.sizes[s.sizes.length - 1];
+        if (typeof last === 'number' && last > best) best = last;
+      } else if ('bytes' in s && s.bytes && typeof (s.bytes as Buffer).length === 'number') {
+        const len = (s.bytes as Buffer).length;
+        if (len > best) best = len;
+      }
+    }
+    return best;
+  }
   return 0;
 }
 
@@ -264,6 +279,75 @@ export interface BackupDryRunReport {
   total_pending: number;
 }
 
+export type BackupProgressPhase =
+  | 'downloading'
+  | 'rebranding'
+  | 'uploading'
+  | 'waiting'
+  | 'paused';
+
+export type BackupProgressEvent =
+  | {
+      type: 'plan';
+      mode: 'relay' | 'forward';
+      total: number;
+      sourceTitle: string;
+      destTitle: string;
+      range?: { start: number; end: number } | null;
+      firstId?: number;
+      lastId?: number;
+    }
+  | {
+      type: 'phase';
+      msgId: number;
+      index: number;
+      total: number;
+      phase: BackupProgressPhase;
+      fileName: string;
+      bytesDone?: number;
+      bytesTotal?: number;
+      speedBytesPerSec?: number;
+      waitLabel?: string;
+      waitRemainingSec?: number;
+    }
+  | {
+      type: 'failover';
+      from: string;
+      to: string;
+      reason: string;
+    }
+  | {
+      type: 'item_done';
+      status: 'saved' | 'skipped' | 'failed';
+      msgId: number;
+      index: number;
+      total: number;
+      remaining: number;
+      fileName: string;
+      bytes: number;
+      dlMs: number;
+      ulMs: number;
+      waitMs: number;
+      reason?: string;
+    }
+  | {
+      type: 'log';
+      level: 'info' | 'warn' | 'error' | 'success';
+      message: string;
+    };
+
+export interface BackupRunStats {
+  saved: number;
+  forwarded: number;
+  relayed: number;
+  skipped: number;
+  failed: number;
+  totalBytes: number;
+  elapsedMs: number;
+  mode: 'relay' | 'forward';
+  aborted: boolean;
+}
+
 export async function runBackupJob(params: {
   sourceId: number;
   destId: number;
@@ -282,6 +366,8 @@ export async function runBackupJob(params: {
   prediscoveredRoles?: Awaited<ReturnType<typeof discoverRolesForPair>>;
   skipHeadCount?: boolean;
   onDryRunReport?: (report: BackupDryRunReport) => void;
+  onProgress?: (event: BackupProgressEvent) => void;
+  onStats?: (stats: BackupRunStats) => void;
   captionTransform?: (
     caption: string,
     msg: Api.Message,
@@ -294,6 +380,64 @@ export async function runBackupJob(params: {
   ) => Promise<string> | string;
 }): Promise<string> {
   const { sourceId, destId, signal, range, filter, topicId } = params;
+  const runStartedAt = Date.now();
+  const emitProgress = (ev: BackupProgressEvent) => {
+    try {
+      params.onProgress?.(ev);
+    } catch {
+      // Never let progress UI errors interrupt transfers
+    }
+  };
+  let runForwarded = 0;
+  let runRelayed = 0;
+  let runSkipped = 0;
+  let runFailed = 0;
+  let runTotalBytes = 0;
+  let runTotalExpected = 0;
+  let runDoneIndex = 0;
+  const logEvent = (level: 'info' | 'warn' | 'error' | 'success', message: string) => {
+    jobManager.log(level, message);
+    if (params.onProgress) {
+      emitProgress({ type: 'log', level, message });
+    }
+  };
+  const sleepWithCountdown = async (
+    ms: number,
+    msgId: number,
+    index: number,
+    fileName: string,
+    label: string,
+    phase: 'waiting' | 'paused'
+  ): Promise<number> => {
+    if (ms <= 0) return 0;
+    const started = Date.now();
+    const targetEnd = started + ms;
+    const emitTick = () => {
+      const remSec = Math.max(0, Math.ceil((targetEnd - Date.now()) / 1000));
+      emitProgress({
+        type: 'phase',
+        msgId,
+        index,
+        total: runTotalExpected,
+        phase,
+        fileName,
+        waitLabel: label,
+        waitRemainingSec: remSec,
+      });
+    };
+    emitTick();
+    let timer: ReturnType<typeof setInterval> | null = null;
+    if (phase === 'paused' || ms >= 1500) {
+      timer = setInterval(emitTick, 1000);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
+    try {
+      await jobManager.sleepWithAbort(ms, signal, phase === 'paused' ? label : undefined);
+    } finally {
+      if (timer) clearInterval(timer);
+    }
+    return Math.max(0, Date.now() - started);
+  };
   const fetchSmallRangeMessages = async (
     client: TelegramClient,
     peer: Api.InputPeerChannel
@@ -417,7 +561,7 @@ export async function runBackupJob(params: {
           floodTimes: [],
           cooldownUntil: 0,
         });
-        jobManager.log('info', `Adaptive upload failover armed with standby: ${accountDisplayName(standbyUploader)}`);
+        logEvent('info', `Adaptive upload failover armed with standby: ${accountDisplayName(standbyUploader)}`);
       } catch {
         // standby optional
       }
@@ -500,10 +644,17 @@ export async function runBackupJob(params: {
       failedRoute.cooldownUntil = Date.now() + 30 * 60 * 1000;
       const hasBackup = uploadRoutes.some((r) => !disabledRoutes.has(r));
       if (hasBackup) {
-        jobManager.log(
-          'warn',
-          `${failedRoute.label} hit CHANNEL_INVALID (${contextLabel}). Failing over to standby uploader.`
-        );
+        const nextRoute = uploadRoutes.find((r) => !disabledRoutes.has(r));
+        const msg = `${failedRoute.label} hit CHANNEL_INVALID (${contextLabel}). Failing over to standby uploader.`;
+        logEvent('warn', msg);
+        if (nextRoute) {
+          emitProgress({
+            type: 'failover',
+            from: failedRoute.label,
+            to: nextRoute.label,
+            reason: `CHANNEL_INVALID (${contextLabel})`,
+          });
+        }
         return true;
       }
       return false;
@@ -695,6 +846,44 @@ export async function runBackupJob(params: {
 
     const relaySingleMessage = async (msg: Api.Message): Promise<void> => {
       if (signal.aborted) throw new Error('Job aborted');
+      const itemIndex = runDoneIndex + 1;
+      const itemLabel = isDownloadableFileMedia(msg.media) ? getMessageFileName(msg) : `msg_${msg.id}`;
+      let itemDlMs = 0;
+      let itemUlMs = 0;
+      let itemWaitMs = 0;
+      let itemBytes = getMessageFileSize(msg);
+      const recordItemDone = (
+        status: 'saved' | 'skipped' | 'failed',
+        fileName: string,
+        bytes: number,
+        reason?: string
+      ) => {
+        runDoneIndex++;
+        if (status === 'saved') {
+          runRelayed++;
+          runTotalBytes += Math.max(0, bytes);
+        } else if (status === 'skipped') {
+          runSkipped++;
+        } else {
+          runFailed++;
+        }
+        const remaining = runTotalExpected > 0 ? Math.max(0, runTotalExpected - runDoneIndex) : 0;
+        emitProgress({
+          type: 'item_done',
+          status,
+          msgId: msg.id,
+          index: runDoneIndex,
+          total: runTotalExpected,
+          remaining,
+          fileName,
+          bytes: Math.max(0, bytes),
+          dlMs: itemDlMs,
+          ulMs: itemUlMs,
+          waitMs: itemWaitMs,
+          reason,
+        });
+      };
+
       if ((msg as unknown as { className?: string }).className === 'MessageService') {
         db.upsertTransferRecord({
           source_id: sourceId,
@@ -708,10 +897,12 @@ export async function runBackupJob(params: {
           overall_done: processedSet.size,
           skipped_count: jobManager.getState().skipped_count + 1,
         });
+        recordItemDone('skipped', itemLabel, 0, 'service message');
         return;
       }
 
       if (await relaySpecialNonFileMedia(msg)) {
+        recordItemDone('saved', itemLabel, 0);
         return;
       }
 
@@ -738,7 +929,8 @@ export async function runBackupJob(params: {
           overall_done: processedSet.size,
           protected_done: jobManager.getState().protected_done + 1,
         });
-        jobManager.log('info', `Msg #${msg.id} already exists at destination (#${existing.id}); reconciled.`);
+        logEvent('info', `Msg #${msg.id} already exists at destination (#${existing.id}); reconciled.`);
+        recordItemDone('skipped', itemLabel, 0, 'already exists');
         return;
       }
 
@@ -790,6 +982,7 @@ export async function runBackupJob(params: {
             overall_done: processedSet.size,
             skipped_count: jobManager.getState().skipped_count + 1,
           });
+          recordItemDone('skipped', itemLabel, 0, 'empty text');
           return;
         }
 
@@ -878,6 +1071,7 @@ export async function runBackupJob(params: {
             relayed_count: jobManager.getState().relayed_count + 1,
             protected_done: jobManager.getState().protected_done + 1,
           });
+          recordItemDone('saved', `text_${msg.id}`, Buffer.byteLength(caption, 'utf8'));
         } else if (sentMessages.length > 0) {
           db.upsertTransferRecord({
             source_id: sourceId,
@@ -955,6 +1149,18 @@ export async function runBackupJob(params: {
           },
         });
 
+        emitProgress({
+          type: 'phase',
+          msgId: msg.id,
+          index: itemIndex,
+          total: runTotalExpected,
+          phase: 'downloading',
+          fileName,
+          bytesDone: 0,
+          bytesTotal: fileSize,
+          speedBytesPerSec: 0,
+        });
+
         let downloaded = false;
         let dlAttempts = 0;
         while (!downloaded && !signal.aborted) {
@@ -972,13 +1178,24 @@ export async function runBackupJob(params: {
                 const now = Date.now();
                 const doneBytes = Number(received.toString());
                 const totalBytes = Number(total.toString()) || fileSize;
-                if (now - lastSampleAt >= 350 || (totalBytes > 0 && doneBytes >= totalBytes)) {
+                if (now - lastSampleAt >= 120 || (totalBytes > 0 && doneBytes >= totalBytes)) {
                   const dt = Math.max(0.05, (now - lastSampleAt) / 1000);
                   currentSpeed = Math.max(0, doneBytes - lastSampleBytes) / dt / (1024 * 1024);
                   lastSampleAt = now;
                   lastSampleBytes = doneBytes;
                 }
                 const avgSpeed = doneBytes / Math.max(0.1, (now - dlStarted) / 1000) / (1024 * 1024);
+                emitProgress({
+                  type: 'phase',
+                  msgId: msg.id,
+                  index: itemIndex,
+                  total: runTotalExpected,
+                  phase: 'downloading',
+                  fileName,
+                  bytesDone: doneBytes,
+                  bytesTotal: totalBytes,
+                  speedBytesPerSec: currentSpeed * 1024 * 1024,
+                });
                 jobManager.update({
                   download_progress: {
                     active: true,
@@ -1009,9 +1226,12 @@ export async function runBackupJob(params: {
                 skipped_count: jobManager.getState().skipped_count + 1,
                 download_progress: null,
               });
+              itemDlMs = Math.max(0, Date.now() - dlStarted);
+              recordItemDone('skipped', fileName, 0, 'no downloadable media');
               return;
             }
             downloaded = true;
+            itemDlMs = Math.max(0, Date.now() - dlStarted);
           } catch (dlErr) {
             if (signal.aborted) return;
             const waitSec = extractFloodSeconds(dlErr);
@@ -1020,15 +1240,29 @@ export async function runBackupJob(params: {
                 flood_count: jobManager.getState().flood_count + 1,
                 flood_seconds_total: jobManager.getState().flood_seconds_total + waitSec + FLOOD_PAD_SEC,
               });
-              jobManager.log('warn', `Download FloodWait ${waitSec}s on Msg #${msg.id}.`);
-              await jobManager.sleepWithAbort((waitSec + FLOOD_PAD_SEC) * 1000, signal, `Download FloodWait (${waitSec}s)`);
+              logEvent('warn', `Download FloodWait ${waitSec}s on Msg #${msg.id}.`);
+              itemWaitMs += await sleepWithCountdown(
+                (waitSec + FLOOD_PAD_SEC) * 1000,
+                msg.id,
+                itemIndex,
+                fileName,
+                `FloodWait`,
+                'paused'
+              );
               continue;
             }
             dlAttempts++;
             if (isFatalTelegramError(dlErr) || isTelegramPermissionError(dlErr) || dlAttempts >= 5) {
               throw dlErr;
             }
-            await jobManager.sleepWithAbort(Math.min(30_000, 3000 * dlAttempts), signal, `Download retry ${dlAttempts}/5`);
+            itemWaitMs += await sleepWithCountdown(
+              Math.min(30_000, 3000 * dlAttempts),
+              msg.id,
+              itemIndex,
+              fileName,
+              `Download retry ${dlAttempts}/5`,
+              'waiting'
+            );
           }
         }
         jobManager.update({ download_progress: null });
@@ -1038,6 +1272,19 @@ export async function runBackupJob(params: {
 
         // 2. Upload media with adaptive failover & optional custom video thumbnail
         const localSize = fs.statSync(localPath).size;
+        itemBytes = localSize || fileSize;
+        if (rules.enabled) {
+          emitProgress({
+            type: 'phase',
+            msgId: msg.id,
+            index: itemIndex,
+            total: runTotalExpected,
+            phase: 'rebranding',
+            fileName,
+            bytesDone: 0,
+            bytesTotal: itemBytes,
+          });
+        }
         const thumbPath =
           (rules.enabled || Boolean(params.coverPathOverride)) &&
           (rules.thumbnail_mode === 1 || rules.thumbnail_mode === 2) &&
@@ -1061,6 +1308,18 @@ export async function runBackupJob(params: {
           let ulSampleAt = ulStarted;
           let ulSampleBytes = 0;
           let ulSpeed = 0;
+
+          emitProgress({
+            type: 'phase',
+            msgId: msg.id,
+            index: itemIndex,
+            total: runTotalExpected,
+            phase: 'uploading',
+            fileName,
+            bytesDone: 0,
+            bytesTotal: localSize,
+            speedBytesPerSec: 0,
+          });
 
           jobManager.update({
             action: `Uploading Msg #${msg.id} via ${route.label}`,
@@ -1091,13 +1350,24 @@ export async function runBackupJob(params: {
               progressCallback: (progress) => {
                 const now = Date.now();
                 const doneBytes = Math.round(progress * localSize);
-                if (now - ulSampleAt >= 350 || progress >= 1) {
+                if (now - ulSampleAt >= 120 || progress >= 1) {
                   const dt = Math.max(0.05, (now - ulSampleAt) / 1000);
                   ulSpeed = Math.max(0, doneBytes - ulSampleBytes) / dt / (1024 * 1024);
                   ulSampleAt = now;
                   ulSampleBytes = doneBytes;
                 }
                 const avgSpeed = doneBytes / Math.max(0.1, (now - ulStarted) / 1000) / (1024 * 1024);
+                emitProgress({
+                  type: 'phase',
+                  msgId: msg.id,
+                  index: itemIndex,
+                  total: runTotalExpected,
+                  phase: 'uploading',
+                  fileName,
+                  bytesDone: doneBytes,
+                  bytesTotal: localSize,
+                  speedBytesPerSec: ulSpeed * 1024 * 1024,
+                });
                 jobManager.update({
                   upload_progress: {
                     active: true,
@@ -1112,6 +1382,7 @@ export async function runBackupJob(params: {
               },
             });
 
+            itemUlMs = Math.max(0, Date.now() - ulStarted);
             db.upsertTransferRecord({
               source_id: sourceId,
               dest_id: destId,
@@ -1136,7 +1407,19 @@ export async function runBackupJob(params: {
               upload_progress: null,
             });
             uploaded = true;
-            await jobManager.sleepWithAbort(800 + Math.random() * 700, signal);
+            const hasMore = runTotalExpected <= 0 || runDoneIndex + 1 < runTotalExpected;
+            if (hasMore && !signal.aborted) {
+              const paceMs = Math.round(800 + Math.random() * 700);
+              itemWaitMs += await sleepWithCountdown(
+                paceMs,
+                msg.id,
+                itemIndex,
+                fileName,
+                `Waiting ${(paceMs / 1000).toFixed(1)}s before next post...`,
+                'waiting'
+              );
+            }
+            recordItemDone('saved', fileName, itemBytes);
           } catch (ulErr) {
             if (signal.aborted) break;
             const waitSec = extractFloodSeconds(ulErr);
@@ -1152,14 +1435,30 @@ export async function runBackupJob(params: {
               if (uploadRoutes.length > 1 && route.floodTimes.length >= UPLOAD_FAILOVER_AFTER_FLOODS) {
                 const restMs = Math.max(UPLOAD_FAILOVER_REST_MS, (waitSec + FLOOD_PAD_SEC) * 1000);
                 route.cooldownUntil = now + restMs;
-                jobManager.log(
+                const nextRoute = uploadRoutes.find((r) => !disabledRoutes.has(r) && r.cooldownUntil <= now);
+                logEvent(
                   'warn',
                   `${route.label} hit ${route.floodTimes.length} upload FloodWaits in 2m. Resting for ${Math.round(restMs / 1000)}s and switching to standby uploader.`
                 );
+                if (nextRoute) {
+                  emitProgress({
+                    type: 'failover',
+                    from: route.label,
+                    to: nextRoute.label,
+                    reason: `${route.floodTimes.length} upload FloodWaits`,
+                  });
+                }
                 continue;
               }
-              jobManager.log('warn', `Upload FloodWait ${waitSec}s on Msg #${msg.id}.`);
-              await jobManager.sleepWithAbort((waitSec + FLOOD_PAD_SEC) * 1000, signal, `Upload FloodWait (${waitSec}s)`);
+              logEvent('warn', `Upload FloodWait ${waitSec}s on Msg #${msg.id}.`);
+              itemWaitMs += await sleepWithCountdown(
+                (waitSec + FLOOD_PAD_SEC) * 1000,
+                msg.id,
+                itemIndex,
+                fileName,
+                `FloodWait`,
+                'paused'
+              );
               continue;
             }
             if (isChannelInvalidError(ulErr)) {
@@ -1178,12 +1477,20 @@ export async function runBackupJob(params: {
                 account_phone: route.account.phone,
                 source_fingerprint: messageFingerprint(msg),
               });
+              recordItemDone('failed', fileName, 0, ulErr instanceof Error ? ulErr.message : String(ulErr));
               jobManager.markPausedUncertain(
                 `Upload of Msg #${msg.id} became uncertain. Review and resolve it with \`mirrorgram backup audit\`.`
               );
               return;
             }
-            await jobManager.sleepWithAbort(Math.min(30_000, 3000 * ulAttempts), signal, `Upload retry ${ulAttempts}/5`);
+            itemWaitMs += await sleepWithCountdown(
+              Math.min(30_000, 3000 * ulAttempts),
+              msg.id,
+              itemIndex,
+              fileName,
+              `Upload retry ${ulAttempts}/5`,
+              'waiting'
+            );
           }
         }
       } finally {
@@ -1194,10 +1501,33 @@ export async function runBackupJob(params: {
 
     // ---- MODE A: WHOLE-CHANNEL RELAY ----
     if (forceRelay) {
-      jobManager.log('info', `Whole-channel relay active: ${accountDisplayName(downloader)} ↓ → ${accountDisplayName(uploader!)} ↑`);
+      logEvent('info', `Whole-channel relay active: ${accountDisplayName(downloader)} ↓ → ${accountDisplayName(uploader!)} ↑`);
       const directBatch = await fetchSmallRangeMessages(dlClient, sDlPeer);
+      const pendingDirect = directBatch
+        ? directBatch.filter((m) => {
+            if (!(m instanceof Api.Message) || processedSet.has(m.id)) return false;
+            if (range && (m.id < range.start || m.id > range.end)) return false;
+            if (filter && !matchesTelegramMessage(m, filter)) return false;
+            return true;
+          })
+        : null;
+      runTotalExpected = pendingDirect
+        ? pendingDirect.length
+        : range
+          ? Math.max(0, range.end - range.start + 1)
+          : totalMessages ?? 0;
+      emitProgress({
+        type: 'plan',
+        mode: 'relay',
+        total: runTotalExpected,
+        sourceTitle: sourceChan.title,
+        destTitle: destChan.title,
+        range: range ?? null,
+        firstId: pendingDirect && pendingDirect.length > 0 ? pendingDirect[0].id : range?.start,
+        lastId: pendingDirect && pendingDirect.length > 0 ? pendingDirect[pendingDirect.length - 1].id : range?.end,
+      });
       const relayIter: AsyncIterable<Api.Message> | Api.Message[] =
-        directBatch ?? dlClient.iterMessages(sDlPeer, { offsetId: resumeOffset, reverse: true });
+        pendingDirect ?? dlClient.iterMessages(sDlPeer, { offsetId: resumeOffset, reverse: true });
       for await (const msg of relayIter) {
         if (signal.aborted) break;
         if (!(msg instanceof Api.Message) || processedSet.has(msg.id)) continue;
@@ -1289,6 +1619,8 @@ export async function runBackupJob(params: {
                 verified: resolvedDestId !== null,
               });
               processedSet.add(srcMsg.id);
+              runForwarded++;
+              runDoneIndex++;
 
               // Post-forward caption rewrite when Rebranding Engine is active
               const hasMedia = Boolean(srcMsg.media && !(srcMsg.media instanceof Api.MessageMediaWebPage));
@@ -1525,9 +1857,31 @@ export async function runBackupJob(params: {
           relayed_count: finalRelayed,
         });
       }
+      params.onStats?.({
+        saved: runForwarded + runRelayed,
+        forwarded: runForwarded,
+        relayed: runRelayed,
+        skipped: runSkipped,
+        failed: runFailed,
+        totalBytes: runTotalBytes,
+        elapsedMs: Math.max(0, Date.now() - runStartedAt),
+        mode: forceRelay ? 'relay' : 'forward',
+        aborted: false,
+      });
       return `Backup completed for "${destChan.title}" (${finalForwarded} forwarded, ${finalRelayed} relayed).`;
     }
 
+    params.onStats?.({
+      saved: runForwarded + runRelayed,
+      forwarded: runForwarded,
+      relayed: runRelayed,
+      skipped: runSkipped,
+      failed: runFailed,
+      totalBytes: runTotalBytes,
+      elapsedMs: Math.max(0, Date.now() - runStartedAt),
+      mode: forceRelay ? 'relay' : 'forward',
+      aborted: true,
+    });
     return `Stopped safely at message #${resumeOffset.toLocaleString()}.`;
   } finally {
     if (!params.sharedPool) {
