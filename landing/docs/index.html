@@ -6,7 +6,7 @@
   <title>Guide — mirrorgram</title>
   <meta
     name="description"
-    content="Step-by-step plain-English guide to mirrorgram. Written for your first day in a terminal—with expandable flags, JSON automation, and MCP guides for power users."
+    content="Step-by-step plain-English guide to mirrorgram. Written for your very first day in a terminal—with expandable flags, JSON schemas, config layering, and MCP guides for power users."
   />
   <meta property="og:title" content="Guide — mirrorgram" />
   <meta
@@ -19,7 +19,7 @@
   <meta name="twitter:title" content="Guide — mirrorgram" />
   <meta
     name="twitter:description"
-    content="Complete guide to installing and using mirrorgram on Windows, macOS, Linux, and Android Termux."
+    content="Complete dual-level guide to installing and using mirrorgram on Windows, macOS, Linux, and Android Termux."
   />
   <link rel="canonical" href="https://mirrorgram.vercel.app/docs" />
   <meta name="theme-color" content="#000000" />
@@ -91,6 +91,67 @@
     html { scroll-behavior: smooth; scroll-padding-top: 84px; }
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    details > summary { list-style: none; cursor: pointer; }
+    details > summary::-webkit-details-marker { display: none; }
+    details[open] .disclosure-glyph::before { content: '−'; }
+    details:not([open]) .disclosure-glyph::before { content: '+'; }
+    .doc-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .doc-table { width: 100%; border-collapse: collapse; min-width: 480px; }
+    .doc-table th {
+      text-align: left;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      font-weight: 500;
+      color: #8B8B94;
+      padding: 0 12px 10px 0;
+      border-bottom: 1px solid #27272A;
+      white-space: nowrap;
+    }
+    .doc-table td {
+      font-size: 13px;
+      line-height: 1.55;
+      color: #A1A1AA;
+      padding: 10px 12px 10px 0;
+      border-bottom: 1px solid #1F1F23;
+      vertical-align: top;
+    }
+    .doc-table tr:last-child td { border-bottom: 0; }
+    .doc-code-inline {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      color: #FFFFFF;
+      background: #0E0E10;
+      border: 1px solid #1F1F23;
+      border-radius: 4px;
+      padding: 1px 5px;
+    }
+    .kbd {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      color: #FFFFFF;
+      background: #0A0A0C;
+      border: 1px solid #27272A;
+      border-radius: 4px;
+      padding: 1px 6px;
+      white-space: nowrap;
+    }
+    .copy-btn {
+      flex-shrink: 0;
+      padding: 4px 10px;
+      border-radius: 4px;
+      border: 1px solid #27272A;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      color: #A1A1AA;
+      background: #000000;
+      transition: color 120ms, border-color 120ms, background 120ms;
+      white-space: nowrap;
+    }
+    .copy-btn:hover { color: #FFFFFF; border-color: #3F3F46; background: #18181B; }
+    .copy-btn:focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; }
+    @media (max-width: 639px) {
+      .hero-heading-mobile { font-size: 28px; line-height: 1.15; }
+    }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         animation-duration: 0.01ms !important;
@@ -104,7 +165,7 @@
 
   <!-- 1. Sticky Minimal Top Bar (64px, #000000/85 blur, 1px #1F1F23 bottom rule) -->
   <header class="sticky top-0 z-40 h-16 w-full bg-canvas/85 backdrop-blur-md border-b border-hairline-subtle">
-    <div class="max-w-[1200px] mx-auto h-full px-5 sm:px-8 flex items-center justify-between gap-6">
+    <div class="max-w-[1200px] mx-auto h-full px-5 sm:px-8 flex items-center justify-between gap-4 sm:gap-6">
       <!-- Left: >|< mirrorgram / Guide -->
       <div class="flex items-center gap-2.5 shrink-0">
         <a href="/" class="flex items-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-sm">
@@ -122,16 +183,17 @@
       <button
         type="button"
         id="open-search-btn"
-        class="hidden sm:flex items-center justify-between gap-8 px-3.5 py-1.5 w-64 rounded-md bg-band border border-hairline text-body-sm text-ink-muted hover:text-ink hover:border-hairline-strong transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+        class="hidden sm:flex items-center justify-between gap-6 px-3.5 py-1.5 w-64 rounded-md bg-band border border-hairline text-body-sm text-ink-muted hover:text-ink hover:border-hairline-strong transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
       >
         <span>Search guide...</span>
         <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm border border-hairline text-ink-muted">Ctrl K</kbd>
       </button>
 
       <!-- Right: Minimal nav links -->
-      <nav aria-label="Primary" class="flex items-center gap-5 sm:gap-6 shrink-0">
+      <nav aria-label="Primary" class="flex items-center gap-4 sm:gap-6 shrink-0">
         <button type="button" id="open-search-btn-mobile" aria-label="Search guide" class="sm:hidden text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Search</button>
-        <a href="/" class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Home</a>
+        <button type="button" id="open-toc-drawer-btn" aria-label="Open chapters" aria-expanded="false" aria-controls="mobile-toc-drawer" class="lg:hidden text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Chapters</button>
+        <a href="/" class="hidden sm:inline text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Home</a>
         <a href="/#downloads" class="hidden md:inline text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Downloads</a>
         <a href="https://github.com/HanzalaBhoraniya/MirrorGram" target="_blank" rel="noopener noreferrer" class="hidden md:inline text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">GitHub</a>
         <button type="button" data-open-support class="text-body-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-sm">Support</button>
@@ -139,475 +201,1245 @@
     </div>
   </header>
 
-  <!-- 2-Column Reading Layout (Left Sticky 240px Sidebar + Centered 720px Main Column) -->
-  <div class="max-w-[1200px] mx-auto px-5 sm:px-8 flex flex-col lg:flex-row gap-10 lg:gap-16">
-
-    <!-- 2. Left Sticky Sidebar (240px, faint 1px #1F1F23 right edge) -->
-    <aside class="lg:w-60 shrink-0 lg:border-r lg:border-hairline-subtle lg:pr-8 pt-8 lg:py-10 lg:sticky lg:top-16 lg:self-start flex flex-col gap-7">
-
-      <!-- Beginner | Power User Segmented Toggle -->
-      <div class="inline-flex w-full rounded-sm border border-hairline bg-band p-0.5 font-mono text-mono-xs" role="group" aria-label="Reading mode">
+  <!-- Mobile Chapters Drawer -->
+  <div id="mobile-toc-drawer" class="hidden lg:hidden fixed inset-0 z-50 bg-canvas/80 backdrop-blur-sm">
+    <div class="w-[290px] max-w-[85vw] h-full bg-band border-r border-hairline p-6 flex flex-col gap-6 overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <span class="font-mono text-mono-sm text-ink font-medium">Guide Chapters</span>
+        <button type="button" id="close-toc-drawer-btn" aria-label="Close chapters" class="w-8 h-8 rounded-sm flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-hover">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+        </button>
+      </div>
+      <div class="inline-flex w-full rounded-sm border border-hairline bg-canvas p-0.5 font-mono text-mono-xs" role="group" aria-label="Reading mode">
         <button type="button" data-level-toggle="beginner" class="flex-1 py-1.5 rounded-sm bg-ink text-canvas font-medium transition-colors whitespace-nowrap">Beginner</button>
         <button type="button" data-level-toggle="power" class="flex-1 py-1.5 rounded-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Power User</button>
       </div>
+      <nav aria-label="Mobile chapters list" class="flex flex-col gap-5 text-body-sm">
+        <div class="flex flex-col gap-1">
+          <span class="font-mono text-mono-xs text-ink-dim pb-1">Start here</span>
+          <a href="#terminal-basics" data-drawer-link class="py-1 text-ink-secondary hover:text-ink">0. Terminal basics</a>
+          <a href="#install" data-drawer-link class="py-1 text-ink-secondary hover:text-ink">1. Install &amp; verify</a>
+          <a href="#auth" data-drawer-link class="py-1 text-ink-secondary hover:text-ink">2. Sign in safely</a>
+          <a href="#modes" data-drawer-link class="py-1 text-ink-secondary hover:text-ink">3. Two ways to use</a>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span class="font-mono text-mono-xs text-ink-dim pb-1">Core workflows</span>
+          <a href="#channels" data-drawer-link class="py-1 text-ink-secondary hover:text-ink">4. Channels &amp; relay</a>
+          <a href="#downloads" data-drawer-link class="py-1 text-ink-secondary hover:text-ink">5. Downloads &amp; archives</a>
+          <a href="#extras" data-drawer-link class="py-1 text-ink-secondary hover:text-ink">6. Daily extras</a>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span class="font-mono text-mono-xs text-ink-dim pb-1">Power users</span>
+          <a href="#automation" data-drawer-link class="py-1 text-ink-secondary hover:text-ink">7. Scripting, AI &amp; MCP</a>
+          <a href="#updates" data-drawer-link class="py-1 text-ink-secondary hover:text-ink">8. Updates &amp; fixes</a>
+        </div>
+        <div class="pt-4 border-t border-hairline-subtle flex flex-col gap-2">
+          <a href="/" class="py-1 text-ink-muted hover:text-ink">Home</a>
+          <a href="/#downloads" class="py-1 text-ink-muted hover:text-ink">Downloads</a>
+          <a href="https://github.com/HanzalaBhoraniya/MirrorGram" target="_blank" rel="noopener noreferrer" class="py-1 text-ink-muted hover:text-ink">GitHub</a>
+        </div>
+      </nav>
+    </div>
+  </div>
 
-      <!-- Clean Grouped Chapter List -->
+  <!-- 2-Column Reading Layout (Left Sticky 240px Sidebar + Centered 720px Main Column) -->
+  <div class="max-w-[1200px] mx-auto px-5 sm:px-8 flex flex-col lg:flex-row gap-8 lg:gap-16">
+
+    <!-- 2. Left Sticky Sidebar (240px, faint 1px #1F1F23 right edge) -->
+    <aside class="lg:w-60 shrink-0 lg:border-r lg:border-hairline-subtle lg:pr-8 pt-6 lg:py-10 lg:sticky lg:top-16 lg:self-start flex flex-col gap-6">
+
+      <!-- Beginner | Power User Segmented Toggle -->
+      <div class="inline-flex w-full rounded-sm border border-hairline bg-band p-0.5 font-mono text-mono-xs" role="group" aria-label="Reading mode">
+        <button type="button" data-level-toggle="beginner" aria-pressed="true" class="flex-1 py-1.5 rounded-sm bg-ink text-canvas font-medium transition-colors whitespace-nowrap">Beginner</button>
+        <button type="button" data-level-toggle="power" aria-pressed="false" class="flex-1 py-1.5 rounded-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Power User</button>
+      </div>
+
+      <!-- Clean Grouped Chapter List (Desktop) -->
       <nav aria-label="Guide chapters" class="hidden lg:flex flex-col gap-7 text-body-sm">
         <div class="flex flex-col gap-1.5">
           <span class="font-mono text-mono-xs text-ink-dim pb-1">Start here</span>
-          <a href="#step-0" data-toc-link="step-0" class="pl-3 text-ink font-medium py-0.5 transition-colors">0. Terminal basics</a>
-          <a href="#step-1" data-toc-link="step-1" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">1. Install &amp; verify</a>
-          <a href="#step-2" data-toc-link="step-2" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">2. Sign in safely</a>
-          <a href="#step-3" data-toc-link="step-3" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">3. Two ways to use</a>
+          <a href="#terminal-basics" data-toc-link="terminal-basics" class="pl-3 text-ink font-medium py-0.5 transition-colors">0. Terminal basics</a>
+          <a href="#install" data-toc-link="install" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">1. Install &amp; verify</a>
+          <a href="#auth" data-toc-link="auth" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">2. Sign in safely</a>
+          <a href="#modes" data-toc-link="modes" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">3. Two ways to use</a>
         </div>
 
         <div class="flex flex-col gap-1.5">
           <span class="font-mono text-mono-xs text-ink-dim pb-1">Core workflows</span>
-          <a href="#step-4" data-toc-link="step-4" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">4. Channels &amp; relay</a>
-          <a href="#step-5" data-toc-link="step-5" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">5. Downloads &amp; archives</a>
-          <a href="#step-6" data-toc-link="step-6" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">6. Daily extras</a>
+          <a href="#channels" data-toc-link="channels" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">4. Channels &amp; relay</a>
+          <a href="#downloads" data-toc-link="downloads" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">5. Downloads &amp; archives</a>
+          <a href="#extras" data-toc-link="extras" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">6. Daily extras</a>
         </div>
 
         <div class="flex flex-col gap-1.5">
           <span class="font-mono text-mono-xs text-ink-dim pb-1">Power users</span>
-          <a href="#step-7" data-toc-link="step-7" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">7. Scripting, AI &amp; MCP</a>
-          <a href="#step-8" data-toc-link="step-8" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">8. Updates &amp; fixes</a>
+          <a href="#automation" data-toc-link="automation" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">7. Scripting, AI &amp; MCP</a>
+          <a href="#updates" data-toc-link="updates" class="pl-3 text-ink-muted hover:text-ink py-0.5 transition-colors">8. Updates &amp; fixes</a>
         </div>
       </nav>
 
       <!-- Mobile Horizontal Chapter Strip -->
       <nav aria-label="Guide chapters mobile" class="flex lg:hidden items-center gap-4 overflow-x-auto no-scrollbar pb-3 border-b border-hairline-subtle font-mono text-mono-xs">
-        <a href="#step-0" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">0. Basics</a>
-        <a href="#step-1" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">1. Install</a>
-        <a href="#step-2" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">2. Sign in</a>
-        <a href="#step-3" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">3. Modes</a>
-        <a href="#step-4" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">4. Relay</a>
-        <a href="#step-5" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">5. Downloads</a>
-        <a href="#step-6" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">6. Extras</a>
-        <a href="#step-7" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">7. AI &amp; MCP</a>
-        <a href="#step-8" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">8. Fixes</a>
+        <a href="#terminal-basics" data-toc-link="terminal-basics" class="text-ink font-medium whitespace-nowrap shrink-0">0. Basics</a>
+        <a href="#install" data-toc-link="install" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">1. Install</a>
+        <a href="#auth" data-toc-link="auth" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">2. Sign in</a>
+        <a href="#modes" data-toc-link="modes" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">3. Modes</a>
+        <a href="#channels" data-toc-link="channels" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">4. Relay</a>
+        <a href="#downloads" data-toc-link="downloads" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">5. Downloads</a>
+        <a href="#extras" data-toc-link="extras" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">6. Extras</a>
+        <a href="#automation" data-toc-link="automation" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">7. AI &amp; MCP</a>
+        <a href="#updates" data-toc-link="updates" class="text-ink-muted hover:text-ink whitespace-nowrap shrink-0">8. Fixes</a>
       </nav>
     </aside>
 
     <!-- 3. Main Reading Column (max-w-720px, centered in remaining space) -->
     <main class="flex-1 min-w-0 flex justify-center">
-      <div class="w-full max-w-[720px] py-8 lg:py-16 flex flex-col">
+      <div class="w-full max-w-[720px] py-6 lg:py-14 flex flex-col">
 
         <!-- Top Intro -->
         <header class="pb-12 border-b border-hairline-subtle flex flex-col gap-4">
-          <h1 class="font-display text-section-title text-ink text-balance">
+          <h1 class="font-display text-section-title hero-heading-mobile text-ink text-balance">
             How to use mirrorgram.
           </h1>
           <p class="text-body-lead text-ink-muted text-pretty">
-            Written for your very first day in a terminal—with expandable flags, JSON schemas, and MCP guides for power users.
+            Written for your very first day in a terminal—with expandable flags, JSON schemas, config layering, and MCP guides for power users.
           </p>
           <div class="pt-2 flex flex-wrap items-center gap-3">
             <span class="font-mono text-mono-xs text-ink-muted">Reading mode:</span>
-            <div class="inline-flex rounded-sm border border-hairline bg-band p-0.5 font-mono text-mono-xs">
-              <button type="button" data-level-toggle="beginner" class="px-2.5 py-1 rounded-sm bg-ink text-canvas font-medium transition-colors whitespace-nowrap">Beginner</button>
-              <button type="button" data-level-toggle="power" class="px-2.5 py-1 rounded-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Power User</button>
+            <div class="inline-flex rounded-sm border border-hairline bg-band p-0.5 font-mono text-mono-xs" role="group" aria-label="Reading mode header">
+              <button type="button" data-level-toggle="beginner" aria-pressed="true" class="px-2.5 py-1 rounded-sm bg-ink text-canvas font-medium transition-colors whitespace-nowrap">Beginner</button>
+              <button type="button" data-level-toggle="power" aria-pressed="false" class="px-2.5 py-1 rounded-sm text-ink-muted hover:text-ink transition-colors whitespace-nowrap">Power User</button>
             </div>
+            <span id="mode-hint" class="font-mono text-mono-xs text-ink-dim">Showing plain-English steps · technical blocks collapsed</span>
           </div>
         </header>
 
-        <!-- Step 0 — First time in a terminal -->
-        <section id="step-0" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
+        <!-- ================================================================ -->
+        <!-- STEP 0 · Terminal basics -->
+        <!-- ================================================================ -->
+        <a id="step-0" class="block h-0" aria-hidden="true"></a>
+        <section id="terminal-basics" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
           <div class="flex flex-col gap-2">
             <span class="font-mono text-mono-xs text-ink-dim">Step 0</span>
-            <h2 class="font-display text-sub-title text-ink">First time in a terminal</h2>
+            <h2 class="font-display text-sub-title text-ink">Terminal basics</h2>
             <p class="text-body-md text-ink-secondary text-pretty">
-              A terminal is just a text window where you paste one command and press <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Enter</kbd>. Pick your device below to open it.
+              <strong class="text-ink font-medium">Goal:</strong> Open a terminal window on your device and paste your first command without worrying about breaking anything.
+            </p>
+            <p class="text-body-md text-ink-secondary text-pretty">
+              A <strong class="text-ink font-medium">terminal</strong> is just a text window where you paste a command and press <kbd class="kbd">Enter</kbd> instead of clicking buttons. It has different names depending on your device, and simply opening it cannot harm your computer or phone.
             </p>
           </div>
 
-          <div class="flex items-center gap-6 border-b border-hairline-subtle font-mono text-mono-xs overflow-x-auto no-scrollbar" role="tablist" aria-label="Operating system">
-            <button type="button" role="tab" aria-selected="true" data-os-tab="win" class="py-2.5 border-b border-ink text-ink transition-colors whitespace-nowrap shrink-0">Windows</button>
-            <button type="button" role="tab" aria-selected="false" data-os-tab="mac" class="py-2.5 border-b border-transparent text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">macOS</button>
-            <button type="button" role="tab" aria-selected="false" data-os-tab="linux" class="py-2.5 border-b border-transparent text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">Linux</button>
-            <button type="button" role="tab" aria-selected="false" data-os-tab="termux" class="py-2.5 border-b border-transparent text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">Termux</button>
+          <!-- OS Tabs (Windows | macOS | Linux | Termux) -->
+          <div class="flex flex-col gap-4" data-os-group="basics">
+            <div class="flex items-center gap-6 border-b border-hairline-subtle font-mono text-mono-xs overflow-x-auto no-scrollbar" role="tablist" aria-label="Operating system for terminal basics">
+              <button type="button" role="tab" aria-selected="true" data-os-tab="win" class="py-2.5 border-b border-ink text-ink transition-colors whitespace-nowrap shrink-0">Windows</button>
+              <button type="button" role="tab" aria-selected="false" data-os-tab="mac" class="py-2.5 border-b border-transparent text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">macOS</button>
+              <button type="button" role="tab" aria-selected="false" data-os-tab="linux" class="py-2.5 border-b border-transparent text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">Linux</button>
+              <button type="button" role="tab" aria-selected="false" data-os-tab="termux" class="py-2.5 border-b border-transparent text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">Termux</button>
+            </div>
+
+            <ol data-os-panel="win" class="flex flex-col gap-3 text-body-md text-ink-secondary">
+              <li>1. Press the <kbd class="kbd">Win</kbd> key, type <code class="doc-code-inline">PowerShell</code>, and press <kbd class="kbd">Enter</kbd>. Pick regular <strong class="text-ink font-medium">Windows PowerShell</strong> (you do <strong class="text-ink font-medium">not</strong> need "Run as administrator").</li>
+              <li>2. Right-click inside the window (or press <kbd class="kbd">Ctrl + V</kbd>) to paste a copied command, then press <kbd class="kbd">Enter</kbd> to run it.</li>
+              <li>3. Ready indicator: a line ending in <code class="doc-code-inline">&gt;</code> (for example, <code class="doc-code-inline">PS C:\Users\You&gt;</code>).</li>
+            </ol>
+
+            <ol data-os-panel="mac" class="hidden flex flex-col gap-3 text-body-md text-ink-secondary">
+              <li>1. Press <kbd class="kbd">Cmd + Space</kbd> to open Spotlight, type <code class="doc-code-inline">Terminal</code>, and press <kbd class="kbd">Enter</kbd>.</li>
+              <li>2. Press <kbd class="kbd">Cmd + V</kbd> to paste a copied command, then press <kbd class="kbd">Enter</kbd> (Return) to run it.</li>
+              <li>3. Ready indicator: a line ending in <code class="doc-code-inline">%</code> or <code class="doc-code-inline">$</code>.</li>
+            </ol>
+
+            <ol data-os-panel="linux" class="hidden flex flex-col gap-3 text-body-md text-ink-secondary">
+              <li>1. Press <kbd class="kbd">Ctrl + Alt + T</kbd> (on most desktops like Ubuntu, Debian, Mint, Pop!_OS), or search your app menu for <strong class="text-ink font-medium">Terminal</strong>.</li>
+              <li>2. Press <kbd class="kbd">Ctrl + Shift + V</kbd> to paste (plain <kbd class="kbd">Ctrl + V</kbd> does not paste in most Linux terminals), then press <kbd class="kbd">Enter</kbd>.</li>
+              <li>3. Ready indicator: a line ending in <code class="doc-code-inline">$</code>.</li>
+            </ol>
+
+            <div data-os-panel="termux" class="hidden flex flex-col gap-3 text-body-md text-ink-secondary">
+              <ol class="flex flex-col gap-3">
+                <li>1. Install Termux from <a href="https://f-droid.org/packages/com.termux/" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2">F-Droid</a> or <a href="https://github.com/termux/termux-app/releases" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2">GitHub Releases</a>. Avoid the outdated Google Play Store version.</li>
+                <li>2. Long-press anywhere on the black screen, tap <strong class="text-ink font-medium">Paste</strong>, then tap <kbd class="kbd">Enter</kbd>.</li>
+                <li>3. If Termux says <code class="doc-code-inline">command not found: curl</code>, run the line below first:</li>
+              </ol>
+              <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
+                <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ pkg update &amp;&amp; pkg install curl</code>
+                <button type="button" class="copy-btn" data-copy-text="pkg update && pkg install curl">Copy</button>
+              </div>
+            </div>
           </div>
 
-          <ol data-os-panel="win" class="flex flex-col gap-3 text-body-md text-ink-secondary">
-            <li>1. Press the <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Win</kbd> key, type <code class="font-mono text-mono-sm text-ink">PowerShell</code>, and press <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Enter</kbd>.</li>
-            <li>2. Right-click inside the window to paste a copied command, then press <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Enter</kbd>.</li>
-            <li>3. Need to stop a running command? Press <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Ctrl + C</kbd> anytime.</li>
-          </ol>
-
-          <ol data-os-panel="mac" class="hidden flex flex-col gap-3 text-body-md text-ink-secondary">
-            <li>1. Press <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Cmd + Space</kbd>, type <code class="font-mono text-mono-sm text-ink">Terminal</code>, and press <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Enter</kbd>.</li>
-            <li>2. Paste with <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Cmd + V</kbd> and press <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Enter</kbd>.</li>
-            <li>3. Press <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Ctrl + C</kbd> to cancel any active task.</li>
-          </ol>
-
-          <ol data-os-panel="linux" class="hidden flex flex-col gap-3 text-body-md text-ink-secondary">
-            <li>1. Open your terminal app or press <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Ctrl + Alt + T</kbd>.</li>
-            <li>2. Paste with <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Ctrl + Shift + V</kbd> and press <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Enter</kbd>.</li>
-            <li>3. Stop any running job cleanly with <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Ctrl + C</kbd>.</li>
-          </ol>
-
-          <ol data-os-panel="termux" class="hidden flex flex-col gap-3 text-body-md text-ink-secondary">
-            <li>1. Install Termux from F-Droid or GitHub Releases (skip the outdated Play Store build).</li>
-            <li>2. Long-press anywhere in the window, tap <span class="text-ink">Paste</span>, and tap <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">Enter</kbd>.</li>
-            <li>3. Use the on-screen <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">CTRL</kbd> key + <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-band border border-hairline text-ink">C</kbd> to stop a job.</li>
-          </ol>
-
-          <div class="rounded-md bg-band border border-hairline-subtle px-4 py-3.5 text-body-sm text-ink-muted text-pretty">
-            When mirrorgram asks for your Telegram 2FA or vault password, nothing appears as you type—no dots, no stars. That is normal terminal privacy; type it and press <kbd class="font-mono text-mono-xs px-1.5 py-0.5 rounded-sm bg-canvas border border-hairline text-ink">Enter</kbd>.
+          <!-- 5 normal beginner surprises -->
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">5 completely normal things that surprise beginners</h3>
+            <ol class="flex flex-col gap-2.5 text-body-md text-ink-secondary">
+              <li><span class="font-mono text-mono-xs text-ink-dim mr-2">01</span><strong class="text-ink font-medium">Nothing runs until you press <kbd class="kbd">Enter</kbd>.</strong> Pasting only places text on the line.</li>
+              <li><span class="font-mono text-mono-xs text-ink-dim mr-2">02</span><strong class="text-ink font-medium">Passwords look completely invisible.</strong> When mirrorgram asks for your Telegram 2FA or vault password, no dots or stars appear. Just type carefully and press <kbd class="kbd">Enter</kbd>.</li>
+              <li><span class="font-mono text-mono-xs text-ink-dim mr-2">03</span><strong class="text-ink font-medium">Stop anything safely with <kbd class="kbd">Ctrl + C</kbd>.</strong> In a running transfer or listener, <kbd class="kbd">Ctrl + C</kbd> aborts gracefully. Inside the AI Assistant chat, press <kbd class="kbd">Ctrl + C</kbd> twice within 2 seconds to exit.</li>
+              <li><span class="font-mono text-mono-xs text-ink-dim mr-2">04</span><strong class="text-ink font-medium">Open a fresh window after installing.</strong> Your computer only notices newly installed apps inside a newly opened terminal window.</li>
+              <li><span class="font-mono text-mono-xs text-ink-dim mr-2">05</span><strong class="text-ink font-medium">Wrap names containing spaces in quotes.</strong> Write <code class="doc-code-inline">"Course Vault"</code>, not <code class="doc-code-inline">Course Vault</code>, so mirrorgram reads it as one channel name.</li>
+            </ol>
           </div>
+
+          <!-- Collapsible mini glossary -->
+          <details class="rounded-md border border-hairline bg-band overflow-hidden" data-doc-details>
+            <summary class="px-4 py-3 flex items-center justify-between gap-4 font-mono text-mono-xs text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors">
+              <span>Mini glossary — 6 terminal words in plain English</span>
+              <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted" aria-hidden="true"></span>
+            </summary>
+            <div class="px-4 pb-4 pt-2 border-t border-hairline-subtle doc-table-wrap">
+              <table class="doc-table">
+                <thead>
+                  <tr><th>Term</th><th>Plain-English meaning</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td class="text-ink font-medium whitespace-nowrap">Command</td><td>One line of text you paste and press <kbd class="kbd">Enter</kbd> to run (like <code class="doc-code-inline">mirrorgram</code>).</td></tr>
+                  <tr><td class="text-ink font-medium whitespace-nowrap">Flag</td><td>An optional switch starting with <code class="doc-code-inline">-</code> or <code class="doc-code-inline">--</code> (like <code class="doc-code-inline">--dry-run</code>).</td></tr>
+                  <tr><td class="text-ink font-medium whitespace-nowrap">Standalone binary</td><td>One self-contained app file. No Python, Node.js, or FFmpeg required.</td></tr>
+                  <tr><td class="text-ink font-medium whitespace-nowrap">PATH</td><td>The list of folders your computer checks so typing <code class="doc-code-inline">mirrorgram</code> works from anywhere.</td></tr>
+                  <tr><td class="text-ink font-medium whitespace-nowrap"><code class="doc-code-inline">--dry-run</code></td><td>Practice mode. Shows what mirrorgram <em>would</em> do without changing Telegram or your files.</td></tr>
+                  <tr><td class="text-ink font-medium whitespace-nowrap">Fuzzy name</td><td>Typing part of a channel title (like <code class="doc-code-inline">"Physics"</code>) instead of a 14-digit <code class="doc-code-inline">-100...</code> ID.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
+
+          <!-- Power User Block -->
+          <details class="power-user-block rounded-md border border-hairline bg-band overflow-hidden" data-power-block>
+            <summary class="px-4 py-3 flex items-center justify-between gap-4 font-mono text-mono-xs text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors">
+              <span>Power user: Terminal notes (wt.exe, TTY detection, Termux wake-lock, portable workspace)</span>
+              <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted" aria-hidden="true"></span>
+            </summary>
+            <div class="px-4 pb-4 pt-3 border-t border-hairline-subtle flex flex-col gap-3 text-body-sm text-ink-secondary">
+              <ul class="flex flex-col gap-2">
+                <li><strong class="text-ink font-medium">Windows Terminal (<code class="doc-code-inline">wt.exe</code>):</strong> Recommended over legacy <code class="doc-code-inline">conhost.exe</code> for truecolor ANSI rendering, Unicode hairline glyphs, <kbd class="kbd">Shift+Enter</kbd> multiline editing, <code class="doc-code-inline">OSC 9;4</code> taskbar progress, and <code class="doc-code-inline">OSC 52</code> clipboard copy.</li>
+                <li><strong class="text-ink font-medium">Pipe detection:</strong> mirrorgram inspects <code class="doc-code-inline">process.stdout.isTTY</code> / <code class="doc-code-inline">process.stdin.isTTY</code> and <code class="doc-code-inline">TERM=dumb</code>. When piped or redirected, spinners and ANSI redraws disable automatically and progress switches to timestamped lines.</li>
+                <li><strong class="text-ink font-medium">Termux long jobs:</strong> Run <code class="doc-code-inline">termux-wake-lock</code> before multi-GB downloads, <code class="doc-code-inline">backup</code>, or <code class="doc-code-inline">watch</code> so Android does not suspend the process when your screen turns off.</li>
+                <li><strong class="text-ink font-medium">Portable workspace tip:</strong> Put <code class="doc-code-inline">mirrorgram</code> next to a <code class="doc-code-inline">mirrorgram.conf</code> file inside a dedicated folder to keep separate accounts, DBs, and configs completely isolated.</li>
+              </ul>
+            </div>
+          </details>
         </section>
 
-        <!-- Step 1 — Install & verify -->
-        <section id="step-1" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
+        <!-- ================================================================ -->
+        <!-- STEP 1 · Install & verify -->
+        <!-- ================================================================ -->
+        <a id="step-1" class="block h-0" aria-hidden="true"></a>
+        <section id="install" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
           <div class="flex flex-col gap-2">
             <span class="font-mono text-mono-xs text-ink-dim">Step 1</span>
             <h2 class="font-display text-sub-title text-ink">Install &amp; verify</h2>
             <p class="text-body-md text-ink-secondary text-pretty">
-              Run the one-line installer for your system. It places a single standalone binary in your user folder with no admin prompt and no Python or FFmpeg setup.
+              <strong class="text-ink font-medium">Goal:</strong> Put the single <code class="doc-code-inline">mirrorgram</code> executable on your device in under 30 seconds.
+            </p>
+            <p class="text-body-md text-ink-secondary text-pretty">
+              mirrorgram ships as one self-contained file for Windows, Linux, macOS, and Android Termux. You do <strong class="text-ink font-medium">not</strong> need Python, Node.js, npm, or FFmpeg—unlike <code class="doc-code-inline">yt-dlp</code>, Telegram stores videos as complete <code class="doc-code-inline">.mp4</code> files that mirrorgram transfers directly.
             </p>
           </div>
 
-          <div class="flex flex-col gap-3">
-            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
-              <code class="font-mono text-mono-sm text-ink truncate select-all">$ irm https://mirrorgram.vercel.app/w | iex</code>
-              <button type="button" data-copy-text="irm https://mirrorgram.vercel.app/w | iex" class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors">Copy</button>
+          <!-- OS Tabs (Windows 1-line | Windows .exe | macOS / Linux / Termux) -->
+          <div class="flex flex-col gap-4" data-os-group="install">
+            <div class="flex items-center gap-6 border-b border-hairline-subtle font-mono text-mono-xs overflow-x-auto no-scrollbar" role="tablist" aria-label="Install method">
+              <button type="button" role="tab" aria-selected="true" data-os-tab="win-line" class="py-2.5 border-b border-ink text-ink transition-colors whitespace-nowrap shrink-0">Windows (1-line)</button>
+              <button type="button" role="tab" aria-selected="false" data-os-tab="win-exe" class="py-2.5 border-b border-transparent text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">Windows (.exe)</button>
+              <button type="button" role="tab" aria-selected="false" data-os-tab="unix" class="py-2.5 border-b border-transparent text-ink-muted hover:text-ink transition-colors whitespace-nowrap shrink-0">macOS / Linux / Termux</button>
             </div>
-            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
-              <code class="font-mono text-mono-sm text-ink truncate select-all">$ curl -fsSL https://mirrorgram.vercel.app/i | bash</code>
-              <button type="button" data-copy-text="curl -fsSL https://mirrorgram.vercel.app/i | bash" class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors">Copy</button>
+
+            <div data-os-panel="win-line" class="flex flex-col gap-4">
+              <p class="text-body-sm text-ink-muted">Recommended, no Admin required. Paste into PowerShell and press <kbd class="kbd">Enter</kbd>.</p>
+              <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
+                <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ irm https://mirrorgram.vercel.app/w | iex</code>
+                <button type="button" class="copy-btn" data-copy-text="irm https://mirrorgram.vercel.app/w | iex">Copy</button>
+              </div>
+              <p class="text-body-md text-ink-secondary">
+                Downloads the latest Windows binary, verifies its SHA-256 checksum, installs into <code class="doc-code-inline">%LOCALAPPDATA%\MirrorGram\bin</code>, and adds it to your User <code class="doc-code-inline">PATH</code>. Close PowerShell and open a new window when finished.
+              </p>
+              <ul class="flex flex-col gap-1.5 text-body-sm text-ink-muted">
+                <li>Prefer to read the script first? Open <a href="/install.ps1" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2">/install.ps1</a>.</li>
+                <li><strong class="text-ink-secondary font-medium">Ad blocker note:</strong> Tools like uBlock Origin may flag copy buttons containing <code class="doc-code-inline">irm ... | iex</code> (ClickFix protection). Use the direct <strong class="text-ink-secondary font-medium">Windows (.exe)</strong> tab, inspect <code class="doc-code-inline">/install.ps1</code> first, or select and copy the line manually.</li>
+              </ul>
+            </div>
+
+            <div data-os-panel="win-exe" class="hidden flex flex-col gap-3 text-body-md text-ink-secondary">
+              <p class="text-body-sm text-ink-muted">No PowerShell required.</p>
+              <ol class="flex flex-col gap-2.5">
+                <li>1. Download <a href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-windows-x64.exe" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2 font-mono text-mono-sm">mirrorgram-windows-x64.exe</a> from GitHub Releases.</li>
+                <li>2. Double-click it. mirrorgram detects it is not in <code class="doc-code-inline">PATH</code> yet and offers one-keystroke installation into your User <code class="doc-code-inline">PATH</code>.</li>
+                <li>3. If Windows shows <em>"Windows protected your PC"</em> (SmartScreen), click <strong class="text-ink font-medium">More info → Run anyway</strong>. This appears for most new open-source binaries without a paid code-signing certificate; every release includes <a href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2">SHA256SUMS.txt</a> and public source code.</li>
+              </ol>
+            </div>
+
+            <div data-os-panel="unix" class="hidden flex flex-col gap-4">
+              <p class="text-body-sm text-ink-muted">macOS (Apple Silicon M1–M4), Linux x64, and Android Termux ARM64.</p>
+              <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
+                <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ curl -fsSL https://mirrorgram.vercel.app/i | bash</code>
+                <button type="button" class="copy-btn" data-copy-text="curl -fsSL https://mirrorgram.vercel.app/i | bash">Copy</button>
+              </div>
+              <p class="text-body-md text-ink-secondary">
+                Automatically picks <code class="doc-code-inline">mirrorgram-linux-x64</code>, <code class="doc-code-inline">mirrorgram-macos-arm64</code>, or <code class="doc-code-inline">mirrorgram-android-arm64</code>, verifies <code class="doc-code-inline">SHA256SUMS.txt</code>, sets executable permissions, and updates <code class="doc-code-inline">~/.bashrc</code> / <code class="doc-code-inline">~/.zshrc</code> (or <code class="doc-code-inline">$PREFIX/bin</code> on Termux).
+              </p>
+              <p class="text-body-sm text-ink-muted">
+                Prefer to inspect first? Open <a href="/install.sh" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2">/install.sh</a>.
+              </p>
             </div>
           </div>
 
-          <div class="border-t border-hairline-subtle pt-4">
-            <button type="button" data-disclosure-btn aria-expanded="false" class="w-full flex items-center justify-between gap-4 text-left font-mono text-mono-xs text-ink-secondary hover:text-ink transition-colors">
-              <span>Power user: Inspect script, checksums &amp; portable setup</span>
-              <span data-disclosure-icon>+</span>
-            </button>
-            <div data-disclosure-body class="hidden pt-4 flex flex-col gap-3 text-body-sm text-ink-muted">
-              <p>Download <a href="https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2">SHA256SUMS.txt</a> from Releases to verify the binary before running, or inspect <a href="/install.ps1" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2">/install.ps1</a> and <a href="/install.sh" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2">/install.sh</a>. Pass <code class="font-mono text-mono-xs text-ink">--portable</code> to store sessions beside the executable.</p>
-              <div class="rounded-md bg-band border border-hairline px-4 py-2.5 flex items-center justify-between gap-4">
-                <code class="font-mono text-mono-xs text-ink truncate select-all">$ Invoke-WebRequest https://mirrorgram.vercel.app/install.ps1 -OutFile install.ps1</code>
-                <button type="button" data-copy-text="Invoke-WebRequest https://mirrorgram.vercel.app/install.ps1 -OutFile install.ps1" class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors">Copy</button>
-              </div>
-              <div class="rounded-md bg-band border border-hairline px-4 py-2.5 font-mono text-mono-xs text-ink overflow-x-auto no-scrollbar">
-                $ certutil -hashfile mirrorgram-windows-x64.exe SHA256
-              </div>
-              <div class="rounded-md bg-band border border-hairline px-4 py-2.5 font-mono text-mono-xs text-ink overflow-x-auto no-scrollbar">
-                $ sha256sum -c SHA256SUMS.txt --ignore-missing
-              </div>
+          <!-- Verify the install -->
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">Verify the install</h3>
+            <p class="text-body-md text-ink-secondary">Open a <strong class="text-ink font-medium">fresh</strong> terminal window and run:</p>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
+              <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ mirrorgram --version</code>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram --version">Copy</button>
             </div>
+            <p class="text-body-sm text-ink-muted">
+              If it prints a version number (like <code class="doc-code-inline">1.0.24</code>), you are ready for Step 2. If it says <em>"not recognized"</em> or <em>"command not found"</em>, close and reopen your terminal, or jump to <a href="#updates" class="text-ink underline underline-offset-2">Step 8 · Updates &amp; fixes</a>.
+            </p>
           </div>
+
+          <!-- Power User Block -->
+          <details class="power-user-block rounded-md border border-hairline bg-band overflow-hidden" data-power-block>
+            <summary class="px-4 py-3 flex items-center justify-between gap-4 font-mono text-mono-xs text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors">
+              <span>Power user: Inspect-first PowerShell, SHA-256 checksums, ARM64, Gatekeeper &amp; source build</span>
+              <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted" aria-hidden="true"></span>
+            </summary>
+            <div class="px-4 pb-4 pt-4 border-t border-hairline-subtle flex flex-col gap-4 text-body-sm text-ink-secondary">
+              <div class="flex flex-col gap-2">
+                <p class="text-ink font-medium">Inspect-first on Windows (2-step PowerShell):</p>
+                <div class="rounded-md bg-canvas border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+                  <pre class="font-mono text-mono-xs text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">Invoke-WebRequest https://mirrorgram.vercel.app/install.ps1 -OutFile install.ps1
+notepad install.ps1
+.\install.ps1</pre>
+                  <button type="button" class="copy-btn" data-copy-text="Invoke-WebRequest https://mirrorgram.vercel.app/install.ps1 -OutFile install.ps1&#10;notepad install.ps1&#10;.\install.ps1">Copy</button>
+                </div>
+              </div>
+              <div class="flex flex-col gap-2">
+                <p class="text-ink font-medium">Manual binary + SHA-256 verification (Linux / macOS):</p>
+                <div class="rounded-md bg-canvas border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+                  <pre class="font-mono text-mono-xs text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">curl -fsSLO https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-linux-x64
+curl -fsSLO https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/SHA256SUMS.txt
+grep mirrorgram-linux-x64 SHA256SUMS.txt | sha256sum -c -
+chmod +x mirrorgram-linux-x64</pre>
+                  <button type="button" class="copy-btn" data-copy-text="curl -fsSLO https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/mirrorgram-linux-x64&#10;curl -fsSLO https://github.com/HanzalaBhoraniya/MirrorGram/releases/latest/download/SHA256SUMS.txt&#10;grep mirrorgram-linux-x64 SHA256SUMS.txt | sha256sum -c -&#10;chmod +x mirrorgram-linux-x64">Copy</button>
+                </div>
+              </div>
+              <ul class="flex flex-col gap-1.5 text-ink-muted">
+                <li><strong class="text-ink font-medium">Windows ARM64:</strong> Runs <code class="doc-code-inline">mirrorgram-windows-x64.exe</code> under Windows x64 emulation.</li>
+                <li><strong class="text-ink font-medium">macOS Gatekeeper (manual downloads):</strong> Right-click → <strong class="text-ink font-medium">Open</strong>, or run <code class="doc-code-inline">xattr -d com.apple.quarantine ./mirrorgram-macos-arm64</code>.</li>
+                <li><strong class="text-ink font-medium">Source build / development:</strong> Requires Node.js <code class="doc-code-inline">&gt;= 22.13.0</code> (<code class="doc-code-inline">npm install</code>, <code class="doc-code-inline">npm run build</code>, <code class="doc-code-inline">npm test</code>, <code class="doc-code-inline">npm run dev</code>).</li>
+              </ul>
+            </div>
+          </details>
         </section>
 
-        <!-- Step 2 — Sign in safely -->
-        <section id="step-2" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
+        <!-- ================================================================ -->
+        <!-- STEP 2 · Sign in safely -->
+        <!-- ================================================================ -->
+        <a id="step-2" class="block h-0" aria-hidden="true"></a>
+        <section id="auth" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
           <div class="flex flex-col gap-2">
             <span class="font-mono text-mono-xs text-ink-dim">Step 2</span>
             <h2 class="font-display text-sub-title text-ink">Sign in safely</h2>
             <p class="text-body-md text-ink-secondary text-pretty">
-              Grab your free <code class="font-mono text-mono-sm text-ink">api_id</code> and <code class="font-mono text-mono-sm text-ink">api_hash</code> once from <a href="https://my.telegram.org" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2">my.telegram.org</a> (under API development tools), then connect via phone code or QR login. Sessions stay strictly on your local disk.
+              <strong class="text-ink font-medium">Goal:</strong> Connect your Telegram account once—and keep your login encrypted on your own device.
             </p>
+          </div>
+
+          <div class="rounded-md bg-band border border-hairline px-4 py-3.5 text-body-sm text-ink-secondary">
+            <strong class="text-ink font-medium">100% local privacy:</strong> mirrorgram connects directly from your device to Telegram. Your phone number, OTP code, 2FA password, <code class="doc-code-inline">api_hash</code>, and session tokens are saved only inside your local <code class="doc-code-inline">tele_manager.db</code> file and are <strong class="text-ink font-medium">never</strong> sent to Gemini or any third-party server.
           </div>
 
           <div class="flex flex-col gap-3">
-            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
-              <code class="font-mono text-mono-sm text-ink truncate select-all">$ mirrorgram auth login</code>
-              <button type="button" data-copy-text="mirrorgram auth login" class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors">Copy</button>
-            </div>
-            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
-              <code class="font-mono text-mono-sm text-ink truncate select-all">$ mirrorgram auth vault --encrypt</code>
-              <button type="button" data-copy-text="mirrorgram auth vault --encrypt" class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors">Copy</button>
-            </div>
-          </div>
-
-          <div data-power-block class="hidden text-body-sm text-ink-muted">
-            Check all connected accounts and FloodWait status anytime with <code class="font-mono text-mono-xs text-ink">mirrorgram auth status --json</code>. Repeat <code class="font-mono text-mono-xs text-ink">auth login</code> to add backup accounts for automatic failover.
-          </div>
-        </section>
-
-        <!-- Step 3 — Two ways to use -->
-        <section id="step-3" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
-          <div class="flex flex-col gap-2">
-            <span class="font-mono text-mono-xs text-ink-dim">Step 3</span>
-            <h2 class="font-display text-sub-title text-ink">Two ways to use mirrorgram</h2>
-            <p class="text-body-md text-ink-secondary text-pretty">
-              Type <code class="font-mono text-mono-sm text-ink">mirrorgram</code> with no flags for the guided menu, ask the built-in AI Operator in plain English, or run direct subcommands for scripts.
+            <h3 class="font-display text-body-md font-semibold text-ink">Part A · Get your free Telegram API keys (one time ever)</h3>
+            <p class="text-body-md text-ink-secondary">
+              Telegram requires every personal desktop tool to identify itself with an <code class="doc-code-inline">api_id</code> and <code class="doc-code-inline">api_hash</code>. You only create these <strong class="text-ink font-medium">once</strong>—mirrorgram saves and reuses them across every account you add.
+            </p>
+            <ol class="flex flex-col gap-2.5 text-body-md text-ink-secondary">
+              <li>1. Open <a href="https://my.telegram.org" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2">my.telegram.org</a> in your browser and enter your phone number with country code (for example <code class="doc-code-inline">+919876543210</code> or <code class="doc-code-inline">+15551234567</code>).</li>
+              <li>2. Look inside your <strong class="text-ink font-medium">Telegram app</strong> (chat named <strong class="text-ink font-medium">Telegram</strong> with a blue verified badge)—not SMS—for the login code.</li>
+              <li>3. Click <strong class="text-ink font-medium">API development tools</strong>.</li>
+              <li>4. Enter any simple letters for <strong class="text-ink font-medium">App title</strong> and <strong class="text-ink font-medium">Short name</strong> (no spaces or symbols), choose <strong class="text-ink font-medium">Desktop</strong>, and click <strong class="text-ink font-medium">Create application</strong>.</li>
+              <li>5. Copy <strong class="text-ink font-medium">App api_id</strong> (digits only) and <strong class="text-ink font-medium">App api_hash</strong> (long string of letters and numbers). Never share your <code class="doc-code-inline">api_hash</code>.</li>
+            </ol>
+            <p class="text-body-sm text-ink-muted">
+              Seeing a popup that just says <code class="doc-code-inline">ERROR</code> on <code class="doc-code-inline">my.telegram.org</code>? Turn off your VPN or ad blocker, try incognito, or open the site on mobile data.
             </p>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-6">
-            <div class="rounded-md bg-band border border-hairline p-5 flex flex-col gap-2">
-              <code class="font-mono text-mono-sm text-ink">mirrorgram</code>
-              <p class="text-body-sm text-ink-muted">Interactive arrow-key menu. Pick channels by name, preview plans, and run backups without memorizing flags.</p>
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">Part B · Log in (QR Code is fastest)</h3>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
+              <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ mirrorgram auth login</code>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram auth login">Copy</button>
             </div>
-            <div class="rounded-md bg-band border border-hairline p-5 flex flex-col gap-2">
-              <code class="font-mono text-mono-sm text-ink">mirrorgram do "…"</code>
-              <p class="text-body-sm text-ink-muted">Plain-English operator with Ask, Smart, and Turbo confirmation modes—plus session memory across turns.</p>
-            </div>
+            <ol class="flex flex-col gap-2.5 text-body-md text-ink-secondary">
+              <li>1. First login only: paste your <code class="doc-code-inline">api_id</code> and <code class="doc-code-inline">api_hash</code> (masked input). mirrorgram saves them locally so future accounts skip this step.</li>
+              <li>2. Pick your sign-in method:
+                <ul class="mt-2 ml-4 flex flex-col gap-1.5 text-body-sm text-ink-secondary">
+                  <li><strong class="text-ink font-medium">QR Code (fastest, ~5 seconds):</strong> Open Telegram on your phone → <strong class="text-ink font-medium">Settings → Devices → Link Desktop Device</strong> → scan the QR code shown in your terminal. Enter your 2FA password only if enabled (typing looks invisible).</li>
+                  <li><strong class="text-ink font-medium">Phone number + OTP:</strong> Best for headless servers without a camera. Enter <code class="doc-code-inline">+countrycode</code> phone → 5-digit code from the Telegram app → optional 2FA password.</li>
+                  <li><strong class="text-ink font-medium">Import StringSession:</strong> Paste an existing session string (masked input) to restore or migrate without an OTP.</li>
+                </ul>
+              </li>
+            </ol>
+            <p class="text-body-sm text-ink-muted">
+              Run <code class="doc-code-inline">mirrorgram auth login</code> again anytime to add a 2nd or 3rd account—extra accounts act as automatic failover relays during <code class="doc-code-inline">FloodWait</code> and speed up parallel swarm downloads.
+            </p>
           </div>
+
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">Check health or lock saved logins with a password</h3>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+              <pre class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">$ mirrorgram auth status
+$ mirrorgram auth vault --encrypt</pre>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram auth status&#10;mirrorgram auth vault --encrypt">Copy</button>
+            </div>
+            <ul class="flex flex-col gap-1.5 text-body-sm text-ink-secondary">
+              <li><code class="doc-code-inline">auth status</code> checks all saved accounts at once (<code class="doc-code-inline">active</code>, <code class="doc-code-inline">logged_out</code>, <code class="doc-code-inline">unreachable</code>, and Premium status).</li>
+              <li><code class="doc-code-inline">auth vault --encrypt</code> wraps stored <code class="doc-code-inline">api_hash</code> and <code class="doc-code-inline">session_string</code> values in <strong class="text-ink font-medium">AES-256-GCM + scrypt</strong> encryption using a master passphrase you choose.</li>
+            </ul>
+          </div>
+
+          <!-- Power User Block -->
+          <details class="power-user-block rounded-md border border-hairline bg-band overflow-hidden" data-power-block>
+            <summary class="px-4 py-3 flex items-center justify-between gap-4 font-mono text-mono-xs text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors">
+              <span>Power user: auth flags, credential priority &amp; vault internals</span>
+              <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted" aria-hidden="true"></span>
+            </summary>
+            <div class="px-4 pb-4 pt-4 border-t border-hairline-subtle flex flex-col gap-4 text-body-sm text-ink-secondary">
+              <div>
+                <p class="text-ink font-medium mb-2">API credential resolution order (highest wins):</p>
+                <ol class="flex flex-col gap-1 text-ink-muted">
+                  <li>1. CLI flags: <code class="doc-code-inline">--api-id &lt;id&gt;</code>, <code class="doc-code-inline">--api-hash &lt;hash&gt;</code></li>
+                  <li>2. Environment variables: <code class="doc-code-inline">TG_API_ID</code>, <code class="doc-code-inline">TG_API_HASH</code></li>
+                  <li>3. Portable/global config: <code class="doc-code-inline">api_id</code> / <code class="doc-code-inline">api_hash</code> in <code class="doc-code-inline">mirrorgram.conf</code> (unless <code class="doc-code-inline">--ignore-config</code>)</li>
+                  <li>4. Saved credentials in <code class="doc-code-inline">tele_manager.db</code></li>
+                  <li>5. Interactive prompt (only if none exist, or when <code class="doc-code-inline">--new-api</code> is passed)</li>
+                </ol>
+              </div>
+              <div class="doc-table-wrap">
+                <table class="doc-table">
+                  <thead>
+                    <tr><th>Command / Flag</th><th>Description</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">auth login --qr</code></td><td>Launch terminal QR login directly</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">auth login --phone &lt;+num&gt;</code></td><td>Classic phone OTP + 2FA flow in international format</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">auth login --session-stdin</code></td><td>Read <code class="doc-code-inline">StringSession</code> from stdin (keeps token out of shell history)</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">auth login --session &lt;token&gt;</code></td><td>Import an existing <code class="doc-code-inline">StringSession</code> directly</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">auth login --new-api</code></td><td>Ignore saved API credentials and enter a new <code class="doc-code-inline">api_id</code> &amp; <code class="doc-code-inline">api_hash</code></td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">auth status [--phone &lt;num&gt;] [--offline] [--json]</code></td><td>Probe all (or one) saved account(s); <code class="doc-code-inline">--offline</code> reads cached DB state</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">auth logout [account]</code></td><td>Sign out and remove a saved account from <code class="doc-code-inline">tele_manager.db</code></td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">auth vault --encrypt | --decrypt | --status</code></td><td>Encrypt/decrypt <code class="doc-code-inline">enc:v1:</code> vault (supports <code class="doc-code-inline">MIRRORGRAM_MASTER_KEY</code> env var)</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="rounded-md bg-canvas border border-hairline px-3.5 py-3 flex flex-col gap-1.5 text-ink-muted">
+                <p><strong class="text-ink font-medium">At-rest key file warning:</strong> Local encryption (<code class="doc-code-inline">mgenc:v1:</code>) stores the random data key outside SQLite at <code class="doc-code-inline">&lt;data dir&gt;/.mirrorgram-data-key</code> (override with <code class="doc-code-inline">MIRRORGRAM_DATA_KEY</code> base64 32-byte key or <code class="doc-code-inline">MIRRORGRAM_DATA_KEY_FILE</code>). <strong class="text-ink font-medium">Back up <code class="doc-code-inline">.mirrorgram-data-key</code> separately from database exports</strong>—losing it makes stored sessions unrecoverable.</p>
+                <p><strong class="text-ink font-medium">Public repo warning:</strong> Never hardcode or publish your <code class="doc-code-inline">api_id</code>/<code class="doc-code-inline">api_hash</code> on GitHub; Telegram blocks shared IDs with <code class="doc-code-inline">400 API_ID_PUBLISHED_FLOOD</code>.</p>
+                <p><strong class="text-ink font-medium">QR token security:</strong> QR tokens auto-refresh before expiry and are never written to <code class="doc-code-inline">backup.log</code>.</p>
+              </div>
+            </div>
+          </details>
         </section>
 
-        <!-- Step 4 — Channels & protected relay -->
-        <section id="step-4" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
+        <!-- ================================================================ -->
+        <!-- STEP 3 · Two ways to use -->
+        <!-- ================================================================ -->
+        <a id="step-3" class="block h-0" aria-hidden="true"></a>
+        <section id="modes" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
           <div class="flex flex-col gap-2">
-            <span class="font-mono text-mono-xs text-ink-dim">Step 4</span>
-            <h2 class="font-display text-sub-title text-ink">Channels &amp; protected relay</h2>
+            <span class="font-mono text-mono-xs text-ink-dim">Step 3</span>
+            <h2 class="font-display text-sub-title text-ink">Two ways to use</h2>
             <p class="text-body-md text-ink-secondary text-pretty">
-              Import your channels once with <code class="font-mono text-mono-sm text-ink">mirrorgram channel import</code> so you can reference them by name. For copy-protected (<code class="font-mono text-mono-sm text-ink">noforwards</code>) channels, mirrorgram downloads each post into a local <code class="font-mono text-mono-sm text-ink">.part</code> queue and uploads cleanly to your destination.
+              <strong class="text-ink font-medium">Goal:</strong> Choose between the guided arrow-key menu, plain-English AI Operator, or direct typed commands—all inside one app.
             </p>
           </div>
 
           <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
-            <code class="font-mono text-mono-sm text-ink truncate select-all">$ mirrorgram backup run -s -100198273645 -d "Private Vault" --relay --dry-run</code>
-            <button type="button" data-copy-text='mirrorgram backup run -s -100198273645 -d "Private Vault" --relay --dry-run' class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors">Copy</button>
+            <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ mirrorgram</code>
+            <button type="button" class="copy-btn" data-copy-text="mirrorgram">Copy</button>
           </div>
 
-          <div data-power-block class="hidden flex flex-col gap-3">
-            <span class="font-mono text-mono-xs text-ink-dim">Key flags</span>
-            <div class="w-full overflow-x-auto border-t border-hairline-subtle">
-              <table class="w-full text-left border-collapse">
+          <p class="text-body-md text-ink-secondary">Running <code class="doc-code-inline">mirrorgram</code> by itself opens a <strong class="text-ink font-medium">two-door launcher</strong>:</p>
+          <ul class="flex flex-col gap-2 text-body-md text-ink-secondary">
+            <li><strong class="text-ink font-medium">Manual Mode (Browse Commands):</strong> Works 100% offline with <strong class="text-ink font-medium">zero AI key</strong>. Navigate domains with <kbd class="kbd">↑</kbd> / <kbd class="kbd">↓</kbd> and <kbd class="kbd">Enter</kbd>, or skip menus completely by typing direct commands like <code class="doc-code-inline">mirrorgram download ...</code>.</li>
+            <li><strong class="text-ink font-medium">AI Assistant Mode (Plain English):</strong> Tell mirrorgram what you want done in normal English (or run <code class="doc-code-inline">mirrorgram do "your request"</code> directly). It inspects real state, asks a quick clarifying question if anything is unclear, shows the exact equivalent command, and runs only typed internal tools—never random shell scripts.</li>
+          </ul>
+
+          <!-- Permission modes table -->
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">Permission modes (<code class="doc-code-inline">Ask</code> | <code class="doc-code-inline">Smart</code> | <code class="doc-code-inline">Turbo</code>)</h3>
+            <p class="text-body-sm text-ink-muted">
+              Inside AI Assistant mode, you control how freely mirrorgram acts. <em>(This is separate from Gemini's <strong class="text-ink-secondary font-medium">Auto</strong> model picker.)</em>
+            </p>
+            <div class="doc-table-wrap rounded-md border border-hairline bg-band p-4">
+              <table class="doc-table">
                 <thead>
-                  <tr class="border-b border-hairline-subtle font-mono text-mono-xs text-ink-muted">
-                    <th class="py-3 pr-4 font-medium">Flag</th>
-                    <th class="py-3 px-4 font-medium">Default</th>
-                    <th class="py-3 pl-4 font-medium">What it does</th>
+                  <tr>
+                    <th>Mode</th>
+                    <th>Read-only checks</th>
+                    <th>Local wizards (<code class="doc-code-inline">auth login</code>, <code class="doc-code-inline">ai setup</code>)</th>
+                    <th>Reversible (<code class="doc-code-inline">download</code>, <code class="doc-code-inline">backup</code>, <code class="doc-code-inline">export</code>)</th>
+                    <th>Sends &amp; destructive (<code class="doc-code-inline">msg.send</code>, <code class="doc-code-inline">clean</code>, <code class="doc-code-inline">broadcast</code>)</th>
                   </tr>
                 </thead>
-                <tbody class="divide-y divide-hairline-subtle text-body-sm">
+                <tbody>
                   <tr>
-                    <td class="py-3 pr-4 font-mono text-mono-xs text-ink">--relay</td>
-                    <td class="py-3 px-4 font-mono text-mono-xs text-ink-muted">off</td>
-                    <td class="py-3 pl-4 text-ink-secondary">Streams restricted posts via local disk instead of server forward.</td>
+                    <td class="text-ink font-medium whitespace-nowrap">Ask <span class="text-ink-dim font-normal">(default)</span></td>
+                    <td>Auto-run</td>
+                    <td>Confirm (1/2/3)</td>
+                    <td>Confirm (1/2/3)</td>
+                    <td>Dry-run preview + confirm</td>
                   </tr>
                   <tr>
-                    <td class="py-3 pr-4 font-mono text-mono-xs text-ink">--rebrand</td>
-                    <td class="py-3 px-4 font-mono text-mono-xs text-ink-muted">off</td>
-                    <td class="py-3 pl-4 text-ink-secondary">Replaces source handles while preserving bold/italic/code entities.</td>
+                    <td class="text-ink font-medium whitespace-nowrap">Smart</td>
+                    <td>Auto-run</td>
+                    <td>Auto-launch locally</td>
+                    <td>Auto-run</td>
+                    <td>Confirm (dry-run on destructive)</td>
                   </tr>
                   <tr>
-                    <td class="py-3 pr-4 font-mono text-mono-xs text-ink">--dry-run</td>
-                    <td class="py-3 px-4 font-mono text-mono-xs text-ink-muted">off</td>
-                    <td class="py-3 pl-4 text-ink-secondary">Previews matched posts and byte count without uploading anything.</td>
-                  </tr>
-                  <tr>
-                    <td class="py-3 pr-4 font-mono text-mono-xs text-ink">--sync-list</td>
-                    <td class="py-3 px-4 font-mono text-mono-xs text-ink-muted">off</td>
-                    <td class="py-3 pl-4 text-ink-secondary">Registers the pair so <code class="font-mono text-mono-xs text-ink">backup sync --all</code> keeps it updated.</td>
+                    <td class="text-ink font-medium whitespace-nowrap">Turbo</td>
+                    <td>Auto-run</td>
+                    <td>Auto-launch locally</td>
+                    <td>Auto-run</td>
+                    <td>Auto-run (prints 1-line preview first)</td>
                   </tr>
                 </tbody>
               </table>
             </div>
+            <ul class="flex flex-col gap-1.5 text-body-sm text-ink-muted">
+              <li>Switch anytime by pressing <kbd class="kbd">Shift + Tab</kbd>, typing <code class="doc-code-inline">/mode turbo</code> (or <code class="doc-code-inline">/mode ask</code>, <code class="doc-code-inline">/mode smart</code>), or saying it in plain English.</li>
+              <li><strong class="text-ink-secondary font-medium">Hard guardrails stay active even in Turbo:</strong> <code class="doc-code-inline">--dry-run</code> still prevents changes, invalid/empty arguments are rejected, personal credentials never touch Gemini, and mirrorgram cannot read arbitrary file contents (<code class="doc-code-inline">.env</code>, SSH keys) or delete/move existing PC files.</li>
+            </ul>
           </div>
 
-          <div class="rounded-md bg-band border border-hairline-subtle px-4 py-3.5 text-body-sm text-ink-secondary text-pretty">
-            <strong class="text-ink font-medium">Safety rule:</strong> Always test a new source/destination pair with <code class="font-mono text-mono-xs text-ink">--dry-run</code> first to confirm post counts and caption rules before writing to your backup channel.
+          <!-- Everyday AI examples -->
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">6 everyday AI Assistant examples</h3>
+            <ul class="flex flex-col gap-2 text-body-sm text-ink-secondary font-mono">
+              <li class="rounded-sm bg-band border border-hairline-subtle px-3.5 py-2 flex flex-wrap justify-between gap-2"><span class="text-ink">list channels</span><span class="text-ink-dim">0 tok · local</span></li>
+              <li class="rounded-sm bg-band border border-hairline-subtle px-3.5 py-2"><span class="text-ink">find noisy channels and help me clean up my account</span></li>
+              <li class="rounded-sm bg-band border border-hairline-subtle px-3.5 py-2"><span class="text-ink">scan "Course Vault" from #100 — where does it end and what's the total size?</span></li>
+              <li class="rounded-sm bg-band border border-hairline-subtle px-3.5 py-2"><span class="text-ink">download videos from #100 to #147 into D:\Courses\SystemDesign</span></li>
+              <li class="rounded-sm bg-band border border-hairline-subtle px-3.5 py-2 flex flex-wrap justify-between gap-2"><span class="text-ink">do you remember the start link I shared earlier?</span><span class="text-ink-dim">RAM session recall</span></li>
+              <li class="rounded-sm bg-band border border-hairline-subtle px-3.5 py-2 flex flex-wrap justify-between gap-2"><span class="text-ink">update mirrorgram</span><span class="text-ink-dim">0 tok · local</span></li>
+            </ul>
           </div>
 
-          <!-- Interactive inline t.me/c/ Link -> -100 ID Converter -->
-          <div class="rounded-md bg-band border border-hairline p-5 flex flex-col gap-3">
-            <div class="flex items-center justify-between gap-4">
-              <span class="font-mono text-mono-xs text-ink">t.me/c/ link → -100 channel ID</span>
-              <span class="font-mono text-mono-xs text-ink-muted">Local converter</span>
-            </div>
-            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-              <input
-                id="link-converter-input"
-                type="text"
-                value="https://t.me/c/198273645/42"
-                placeholder="Paste https://t.me/c/123456789/1"
-                aria-label="Telegram private post link"
-                class="flex-1 rounded-sm bg-canvas border border-hairline px-3 py-2 font-mono text-mono-xs text-ink placeholder:text-ink-muted focus:border-ink focus:outline-none focus:ring-0"
-              />
-              <div class="flex items-center justify-between gap-3 rounded-sm bg-canvas border border-hairline px-3 py-2 shrink-0">
-                <code id="link-converter-output" class="font-mono text-mono-xs text-ink select-all">-100198273645</code>
-                <button type="button" id="copy-converted-id" class="font-mono text-mono-xs text-ink-secondary hover:text-ink transition-colors">Copy</button>
+          <!-- Power User Block -->
+          <details class="power-user-block rounded-md border border-hairline bg-band overflow-hidden" data-power-block>
+            <summary class="px-4 py-3 flex items-center justify-between gap-4 font-mono text-mono-xs text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors">
+              <span>Power user: Slash commands, shortcuts, agent CLI flags, memory &amp; circuit breakers</span>
+              <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted" aria-hidden="true"></span>
+            </summary>
+            <div class="px-4 pb-4 pt-4 border-t border-hairline-subtle flex flex-col gap-4 text-body-sm text-ink-secondary">
+              <div class="doc-table-wrap">
+                <table class="doc-table">
+                  <thead>
+                    <tr><th>Slash command</th><th>Action</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td><code class="doc-code-inline">/mode [ask|smart|turbo]</code></td><td>View or switch permission mode</td></tr>
+                    <tr><td><code class="doc-code-inline">/model [model_id]</code></td><td>Switch Gemini/Gemma model or open picker</td></tr>
+                    <tr><td><code class="doc-code-inline">/auto</code></td><td>Return to <strong class="text-ink font-medium">Auto</strong> model selection (dynamic discovery + live failover)</td></tr>
+                    <tr><td><code class="doc-code-inline">/status</code></td><td>Live version, mode, model health pool, token totals, account/channel counts</td></tr>
+                    <tr><td><code class="doc-code-inline">/tokens</code></td><td>Per-call token breakdown (<code class="doc-code-inline">in · cached · think · out · calls</code>) at <code class="doc-code-inline">0 tok · local</code></td></tr>
+                    <tr><td><code class="doc-code-inline">/memory</code></td><td>Inspect RAM-only session archive &amp; append-only entity ledger</td></tr>
+                    <tr><td><code class="doc-code-inline">/compact</code></td><td>Toggle compact spacing / compact active session context</td></tr>
+                    <tr><td><code class="doc-code-inline">/theme [auto|dark|light|high-contrast]</code></td><td>Switch &amp; persist terminal theme</td></tr>
+                    <tr><td><code class="doc-code-inline">/copy</code></td><td>Copy last reply or CLI command (<code class="doc-code-inline">OSC 52</code> + native fallback)</td></tr>
+                    <tr><td><code class="doc-code-inline">/clear</code></td><td>Wipe RAM session memory, entity ledger &amp; cold archive (<code class="doc-code-inline">0 tok · local</code>)</td></tr>
+                    <tr><td><code class="doc-code-inline">/clear-history</code></td><td>Clear saved redacted prompt history</td></tr>
+                    <tr><td><code class="doc-code-inline">/manual</code></td><td>Return to the Manual arrow-key domain launcher</td></tr>
+                    <tr><td><code class="doc-code-inline">/help</code> (or <code class="doc-code-inline">?</code> on empty line)</td><td>Toggle keyboard shortcut sheet (<code class="doc-code-inline">0 tok · local</code>)</td></tr>
+                    <tr><td><code class="doc-code-inline">/exit</code> (alias <code class="doc-code-inline">/quit</code>)</td><td>Exit AI Assistant cleanly</td></tr>
+                  </tbody>
+                </table>
               </div>
+              <p class="text-ink-muted">
+                <strong class="text-ink font-medium"><code class="doc-code-inline">agent</code> / <code class="doc-code-inline">do</code> CLI flags:</strong>
+                <code class="doc-code-inline">--account &lt;selector&gt;</code>, <code class="doc-code-inline">--mode &lt;ask|smart|turbo&gt;</code>, <code class="doc-code-inline">--turbo</code>, <code class="doc-code-inline">--max-turns &lt;1-20&gt;</code> (default <code class="doc-code-inline">12</code>), <code class="doc-code-inline">--model &lt;id&gt;</code>, <code class="doc-code-inline">--no-history</code>.
+              </p>
+              <p class="text-ink-muted">
+                <strong class="text-ink font-medium">Keyboard shortcuts:</strong> <kbd class="kbd">Enter</kbd> submit · <kbd class="kbd">Shift+Enter</kbd> / <kbd class="kbd">Ctrl+J</kbd> / <kbd class="kbd">\+Enter</kbd> newline · <kbd class="kbd">Shift+Tab</kbd> cycle <code class="doc-code-inline">ask → smart → turbo</code> · <code class="doc-code-inline">@</code> fuzzy saved-channel autocomplete · <kbd class="kbd">Tab</kbd> complete <code class="doc-code-inline">/command</code>, <code class="doc-code-inline">@channel</code>, folder path, or ghost hint · <kbd class="kbd">Ctrl+O</kbd> expand/collapse blocks &gt; 15 lines · <kbd class="kbd">c</kbd> copy CLI command on confirmation cards · <kbd class="kbd">↑</kbd>/<kbd class="kbd">↓</kbd> history &amp; menus · <kbd class="kbd">Esc</kbd> cancel active request / dismiss menu (double-<kbd class="kbd">Esc</kbd> clears draft) · <kbd class="kbd">Ctrl+C</kbd> ×2 exit (<kbd class="kbd">Ctrl+D</kbd> on empty) · <kbd class="kbd">Ctrl+L</kbd> redraw screen.
+              </p>
+              <ul class="flex flex-col gap-1.5 text-ink-muted">
+                <li><strong class="text-ink font-medium">Prompt-injection guardrail:</strong> External LLM tool calls (e.g., while reading untrusted Telegram captions) can <strong class="text-ink font-medium">never</strong> silently escalate permission mode to <code class="doc-code-inline">turbo</code>—only direct user keyboard input (<code class="doc-code-inline">/mode turbo</code>, <kbd class="kbd">Shift+Tab</kbd>, or typed prompt) can enable <code class="doc-code-inline">turbo</code>.</li>
+                <li><strong class="text-ink font-medium">Safe local folder boundary:</strong> <code class="doc-code-inline">fs.inspect_folder</code> returns roots, subfolder names, counts, writable status, and <code class="doc-code-inline">freeSpaceGB</code> only—never arbitrary filenames or file contents. <code class="doc-code-inline">fs.ensure_output_dir</code> creates missing output directories for <code class="doc-code-inline">download</code>/<code class="doc-code-inline">export</code>/<code class="doc-code-inline">catalog</code> while blocking OS directories (<code class="doc-code-inline">C:\Windows</code>, <code class="doc-code-inline">Program Files</code>, <code class="doc-code-inline">/etc</code>, <code class="doc-code-inline">/usr</code>, <code class="doc-code-inline">/System</code>), reserved Windows names, and <code class="doc-code-inline">..</code> traversal.</li>
+                <li><strong class="text-ink font-medium">RAM-only 3-tier SessionMemory &amp; circuit breakers:</strong> Wiped on exit or <code class="doc-code-inline">/clear</code>. Normal turns keep only the hot window (<code class="doc-code-inline">&lt;= 450</code> estimated tokens via <code class="doc-code-inline">MAX_SESSION_TOKENS</code>); explicit recall queries search the cold archive + append-only entity ledger (<code class="doc-code-inline">session.recall</code>). Hard per-turn guards enforce <code class="doc-code-inline">MAX_LLM_CALLS_PER_TURN = 6</code> and <code class="doc-code-inline">MAX_TOKENS_PER_TURN = 15,000</code>.</li>
+              </ul>
             </div>
-          </div>
+          </details>
         </section>
 
-        <!-- Step 5 — Downloads & archives -->
-        <section id="step-5" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
+        <!-- ================================================================ -->
+        <!-- STEP 4 · Channels & relay -->
+        <!-- ================================================================ -->
+        <a id="step-4" class="block h-0" aria-hidden="true"></a>
+        <section id="channels" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
           <div class="flex flex-col gap-2">
-            <span class="font-mono text-mono-xs text-ink-dim">Step 5</span>
-            <h2 class="font-display text-sub-title text-ink">Downloads, PDF catalogs &amp; offline archives</h2>
+            <span class="font-mono text-mono-xs text-ink-dim">Step 4</span>
+            <h2 class="font-display text-sub-title text-ink">Channels &amp; relay</h2>
             <p class="text-body-md text-ink-secondary text-pretty">
-              Download large media with parallel workers and resume-safe <code class="font-mono text-mono-sm text-ink">.part</code> files, keep original titles via <code class="font-mono text-mono-sm text-ink">--preserve-names</code>, or generate clickable A4 PDF catalogs and searchable offline HTML exports.
+              <strong class="text-ink font-medium">Goal:</strong> Import channels once so you can use plain names, then mirror any channel—even copy-protected (<code class="doc-code-inline">noforwards</code>) ones.
             </p>
           </div>
 
           <div class="flex flex-col gap-3">
+            <h3 class="font-display text-body-md font-semibold text-ink">1. Import your channels (skip memorizing <code class="doc-code-inline">-100...</code> IDs)</h3>
             <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
-              <code class="font-mono text-mono-sm text-ink truncate select-all">$ mirrorgram download run -s "Course Vault" --types video,doc --threads 4 --preserve-names</code>
-              <button type="button" data-copy-text='mirrorgram download run -s "Course Vault" --types video,doc --threads 4 --preserve-names' class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors">Copy</button>
+              <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ mirrorgram channel import</code>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram channel import">Copy</button>
             </div>
-            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
-              <code class="font-mono text-mono-sm text-ink truncate select-all">$ mirrorgram catalog pdf -s "My Backup" --mode catalog</code>
-              <button type="button" data-copy-text='mirrorgram catalog pdf -s "My Backup" --mode catalog' class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors">Copy</button>
+            <p class="text-body-md text-ink-secondary">
+              Use <kbd class="kbd">↑</kbd> / <kbd class="kbd">↓</kbd> to browse your Telegram dialogs, <kbd class="kbd">Space</kbd> to select them, and <kbd class="kbd">Enter</kbd> to save. Mark channels you copy <em>from</em> as <strong class="text-ink font-medium">SOURCE</strong> and your own backup channel as <strong class="text-ink font-medium">DESTINATION</strong> (where your account is owner or admin with <em>Post Messages</em> permission).
+            </p>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+              <pre class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">$ mirrorgram channel create --title "My Backup"
+$ mirrorgram channel permissions</pre>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram channel create --title &quot;My Backup&quot;&#10;mirrorgram channel permissions">Copy</button>
             </div>
+            <ul class="flex flex-col gap-1.5 text-body-sm text-ink-secondary">
+              <li><code class="doc-code-inline">channel create</code> creates 1–20 channels, invites your other logged-in accounts, and promotes them to Co-Admin. Add <code class="doc-code-inline">--with-list</code> to also create matching <code class="doc-code-inline">&lt;Title&gt; list</code> image-index channels.</li>
+              <li><code class="doc-code-inline">channel permissions</code> verifies <code class="doc-code-inline">is_owner</code>, <code class="doc-code-inline">is_admin</code>, <code class="doc-code-inline">can_post</code>, <code class="doc-code-inline">can_read</code>, and <code class="doc-code-inline">noforwards</code> across every account × channel pair.</li>
+            </ul>
+          </div>
+
+          <!-- Interactive t.me/c/ Link-to-ID Converter -->
+          <div class="rounded-md bg-band border border-hairline p-5 flex flex-col gap-3">
+            <div class="flex flex-col gap-1">
+              <span class="font-mono text-mono-xs text-ink-muted">Interactive Link-to-ID Converter · runs locally in your browser</span>
+              <p class="text-body-sm text-ink-secondary">
+                Channel not showing up in <code class="doc-code-inline">channel import</code>? Right-click any post in that private channel → <strong class="text-ink font-medium">Copy Post Link</strong> → paste it below:
+              </p>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-3">
+              <input
+                id="link-converter-input"
+                type="text"
+                value="https://t.me/c/2149837102/48"
+                placeholder="https://t.me/c/2149837102/48"
+                aria-label="Private Telegram post link"
+                class="flex-1 rounded-sm bg-canvas border border-hairline px-3 py-2 font-mono text-mono-sm text-ink placeholder:text-ink-dim focus:border-ink focus:ring-0 focus:outline-none"
+              />
+              <div class="flex items-center justify-between gap-3 rounded-sm bg-canvas border border-hairline px-3 py-2 min-w-[200px]">
+                <code id="link-converter-output" class="font-mono text-mono-sm text-ink select-all">-1002149837102</code>
+                <button type="button" id="copy-converted-id" class="copy-btn">Copy</button>
+              </div>
+            </div>
+            <p id="link-converter-meta" class="font-mono text-mono-xs text-ink-dim">
+              Detected post #48 · run: mirrorgram channel import --manual -1002149837102
+            </p>
+          </div>
+
+          <!-- 2. Backup run -->
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">2. Back up or mirror a channel (<code class="doc-code-inline">backup run</code>)</h3>
+            <p class="text-body-sm text-ink-muted">Always preview first with <code class="doc-code-inline">--dry-run</code>:</p>
             <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
-              <code class="font-mono text-mono-sm text-ink truncate select-all">$ mirrorgram export run -s "Course Vault" --format html</code>
-              <button type="button" data-copy-text='mirrorgram export run -s "Course Vault" --format html' class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors">Copy</button>
+              <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ mirrorgram backup run -s "Course Vault" -d "My Backup" --dry-run</code>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram backup run -s &quot;Course Vault&quot; -d &quot;My Backup&quot; --dry-run">Copy</button>
+            </div>
+            <p class="text-body-sm text-ink-muted">Then run it live:</p>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
+              <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ mirrorgram backup run -s "Course Vault" -d "My Backup" --relay-only --rebrand --sync-list</code>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram backup run -s &quot;Course Vault&quot; -d &quot;My Backup&quot; --relay-only --rebrand --sync-list">Copy</button>
+            </div>
+            <ul class="flex flex-col gap-1.5 text-body-sm text-ink-secondary">
+              <li><strong class="text-ink font-medium">Normal channels:</strong> Forward natively at high speed, keeping multi-photo albums together and stripping "Forwarded from" headers.</li>
+              <li><strong class="text-ink font-medium">Copy-protected channels (<code class="doc-code-inline">noforwards</code>):</strong> Automatically downloads each post to a resume-safe <code class="doc-code-inline">.part</code> queue and re-uploads it to your backup channel. If one account hits <code class="doc-code-inline">FloodWait</code>, another logged-in standby account takes over automatically.</li>
+            </ul>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+              <pre class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">$ mirrorgram backup sync --all
+$ mirrorgram backup audit</pre>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram backup sync --all&#10;mirrorgram backup audit">Copy</button>
             </div>
           </div>
+
+          <!-- 3. Watch -->
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">3. Keep a backup synced live (<code class="doc-code-inline">watch</code>)</h3>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
+              <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ mirrorgram watch start -s "Course Vault" -d "My Backup" --rebrand</code>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram watch start -s &quot;Course Vault&quot; -d &quot;My Backup&quot; --rebrand">Copy</button>
+            </div>
+            <p class="text-body-sm text-ink-muted">Leave the terminal open; every new post arriving in <code class="doc-code-inline">"Course Vault"</code> mirrors straight into <code class="doc-code-inline">"My Backup"</code> within seconds. Press <kbd class="kbd">Ctrl + C</kbd> anytime to stop cleanly.</p>
+          </div>
+
+          <!-- Power User Block -->
+          <details class="power-user-block rounded-md border border-hairline bg-band overflow-hidden" data-power-block>
+            <summary class="px-4 py-3 flex items-center justify-between gap-4 font-mono text-mono-xs text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors">
+              <span>Power user: Full channel, backup &amp; watch flags + relay engine internals</span>
+              <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted" aria-hidden="true"></span>
+            </summary>
+            <div class="px-4 pb-4 pt-4 border-t border-hairline-subtle flex flex-col gap-4 text-body-sm text-ink-secondary">
+              <div class="doc-table-wrap">
+                <table class="doc-table">
+                  <thead>
+                    <tr><th>Command / Flag</th><th>What it does</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">channel list [--role source|dest] [--json]</code></td><td>List saved channels, <code class="doc-code-inline">-100...</code> IDs, <code class="doc-code-inline">noforwards</code> flags, and cursors</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">channel import [--account &lt;id&gt;] [--manual &lt;peer&gt;] [--role source|dest]</code></td><td>Import from dialogs or register a single peer manually</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">channel create [--title &lt;name&gt;] [-s &lt;src&gt;] [--count 1-20] [--with-list]</code></td><td>Bulk-create backup + optional list channels with Co-Admin setup</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">channel permissions [--offline]</code></td><td>Audit Account × Channel permissions (or read cached DB matrix)</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">channel repair [channel] [--toggle-role] [--role source|dest]</code></td><td>Refresh stale <code class="doc-code-inline">access_hash</code> entities and flip <code class="doc-code-inline">SOURCE</code>/<code class="doc-code-inline">DESTINATION</code> roles</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">backup run -u &lt;t.me_link&gt; --range &lt;start-end&gt;</code></td><td>Target a post range directly without prior DB registration</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--relay-only</code> / <code class="doc-code-inline">--rebrand</code> / <code class="doc-code-inline">--cover &lt;path&gt;</code></td><td>Force <code class="doc-code-inline">.part</code> relay, apply <code class="doc-code-inline">rebrand_rules.json</code>, or override JPEG video cover</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--topic &lt;id&gt;</code> / <code class="doc-code-inline">--sync-list</code> / <code class="doc-code-inline">--offline</code></td><td>Route into Forum Topic, update linked list channel, or skip live scan on <code class="doc-code-inline">--dry-run</code></td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">backup sync [-d &lt;dest&gt;] [--all] [--offline]</code></td><td>Incremental catch-up past saved SQLite cursor</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">backup audit [-d &lt;dest&gt;] [--retry-uncertain | --skip-uncertain]</code></td><td>Verify cursors against dest posts and resolve isolated <code class="doc-code-inline">uncertain</code> rows</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">watch start ... --ai-filter "&lt;rule&gt;" --ai-fail-mode skip|allow</code></td><td>Filter live mirrored posts semantically with Gemini</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">watch start ... --translate &lt;lang&gt; --ai-rename</code></td><td>URL-safe caption translation (forces relay) &amp; clean readable document filenames</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <ul class="flex flex-col gap-1.5 text-ink-muted">
+                <li><strong class="text-ink font-medium">Relay reliability:</strong> Adaptive <code class="doc-code-inline">ForwardTuner</code> tunes batch size (5–50) and delays dynamically; uploads use 4 parallel <code class="doc-code-inline">SaveBigFilePartRequest</code> workers with deterministic <code class="doc-code-inline">random_id</code> deduplication and a 90s byte-progress stall watchdog; <code class="doc-code-inline">uncertain</code> isolation prevents silent skips on dropped connections.</li>
+                <li><strong class="text-ink font-medium">Shared smart filters:</strong> <code class="doc-code-inline">--types</code>, <code class="doc-code-inline">--ext</code>, <code class="doc-code-inline">--min-size</code>, <code class="doc-code-inline">--max-size</code>, <code class="doc-code-inline">--after</code>, <code class="doc-code-inline">--before</code>, <code class="doc-code-inline">--match</code>, and <code class="doc-code-inline">--exclude-match</code> work consistently on <code class="doc-code-inline">backup run</code>, <code class="doc-code-inline">download</code>, and <code class="doc-code-inline">watch</code>.</li>
+                <li><strong class="text-ink font-medium">Least-privilege tip:</strong> Helper relay accounts only need permission to read source and post messages in destination—not ban users or manage other admins.</li>
+              </ul>
+            </div>
+          </details>
         </section>
 
-        <!-- Step 6 — Daily extras -->
-        <section id="step-6" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
+        <!-- ================================================================ -->
+        <!-- STEP 5 · Downloads & archives -->
+        <!-- ================================================================ -->
+        <a id="step-5" class="block h-0" aria-hidden="true"></a>
+        <section id="downloads" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
+          <div class="flex flex-col gap-2">
+            <span class="font-mono text-mono-xs text-ink-dim">Step 5</span>
+            <h2 class="font-display text-sub-title text-ink">Downloads &amp; archives</h2>
+            <p class="text-body-md text-ink-secondary text-pretty">
+              <strong class="text-ink font-medium">Goal:</strong> Save Telegram videos/files to your device at high speed, rewrite captions cleanly, generate clickable PDFs, or export offline websites.
+            </p>
+          </div>
+
+          <div class="flex flex-col gap-3">
+            <h3 class="font-display text-body-md font-semibold text-ink">1. Download media to your computer or phone (<code class="doc-code-inline">download</code>)</h3>
+            <p class="text-body-sm text-ink-muted">Interactive video-range + folder picker (works with zero AI key):</p>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
+              <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ mirrorgram download --pick</code>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram download --pick">Copy</button>
+            </div>
+            <p class="text-body-sm text-ink-muted">Or run directly, resume-safe across Wi-Fi drops:</p>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+              <pre class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">$ mirrorgram download run -s "Course Vault" --types video,doc --threads 4
+$ mirrorgram download --from https://t.me/c/123456789/10 --to https://t.me/c/123456789/35 --dir ./lectures --types video</pre>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram download run -s &quot;Course Vault&quot; --types video,doc --threads 4&#10;mirrorgram download --from https://t.me/c/123456789/10 --to https://t.me/c/123456789/35 --dir ./lectures --types video">Copy</button>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">2. Rebrand captions &amp; custom video covers (<code class="doc-code-inline">rebrand</code>)</h3>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+              <pre class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">$ mirrorgram rebrand config --swap "@old=@mine" --footer "Saved with MirrorGram"
+$ mirrorgram rebrand preview -t "Join @old for updates"</pre>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram rebrand config --swap &quot;@old=@mine&quot; --footer &quot;Saved with MirrorGram&quot;&#10;mirrorgram rebrand preview -t &quot;Join @old for updates&quot;">Copy</button>
+            </div>
+            <p class="text-body-sm text-ink-muted">Use <code class="doc-code-inline">mirrorgram rebrand toggle --enable</code> or <code class="doc-code-inline">--disable</code> anytime. Rules live locally in <code class="doc-code-inline">Resources/rebrand_rules.json</code> (enforcing Telegram's 1,024-character media caption limit while preserving formatting and links).</p>
+          </div>
+
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">3. Clickable PDF catalogs &amp; Image List Channels (<code class="doc-code-inline">catalog</code>)</h3>
+            <p class="text-body-sm text-ink-muted">Best for <strong class="text-ink-secondary font-medium">large multi-course channels</strong> or photo archives (skip for a single short course):</p>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+              <pre class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">$ mirrorgram catalog pdf -s "My Backup" --mode catalog
+$ mirrorgram catalog list-channel -s "My Backup"</pre>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram catalog pdf -s &quot;My Backup&quot; --mode catalog&#10;mirrorgram catalog list-channel -s &quot;My Backup&quot;">Copy</button>
+            </div>
+            <p class="text-body-sm text-ink-muted"><code class="doc-code-inline">--mode catalog</code> builds an image + caption + clickable <code class="doc-code-inline">t.me</code> link PDF in <code class="doc-code-inline">Resources/PDFs/</code>; <code class="doc-code-inline">--mode photo-book</code> builds a clean full-page visual gallery.</p>
+          </div>
+
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">4. Searchable offline archive (<code class="doc-code-inline">export</code>)</h3>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
+              <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ mirrorgram export run -s "My Backup" --format html --with-media</code>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram export run -s &quot;My Backup&quot; --format html --with-media">Copy</button>
+            </div>
+            <p class="text-body-sm text-ink-muted">Saves a self-contained dark-mode searchable webpage (plus <code class="doc-code-inline">json</code>, <code class="doc-code-inline">ndjson</code>, <code class="doc-code-inline">md</code>, and <code class="doc-code-inline">mirrorgram export members -s "My Group" --format json</code> where member visibility is permitted).</p>
+          </div>
+
+          <!-- Power User Block -->
+          <details class="power-user-block rounded-md border border-hairline bg-band overflow-hidden" data-power-block>
+            <summary class="px-4 py-3 flex items-center justify-between gap-4 font-mono text-mono-xs text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors">
+              <span>Power user: Output templates, smart filters, swarming, archive flags &amp; cover modes</span>
+              <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted" aria-hidden="true"></span>
+            </summary>
+            <div class="px-4 pb-4 pt-4 border-t border-hairline-subtle flex flex-col gap-4 text-body-sm text-ink-secondary">
+              <div>
+                <p class="text-ink font-medium mb-1">Output template placeholders (<code class="doc-code-inline">-o, --output &lt;template&gt;</code>):</p>
+                <p class="text-ink-muted mb-1">Default: <code class="doc-code-inline">./Downloads/%(channel)s/%(date)s_%(id)s.%(ext)s</code> · With <code class="doc-code-inline">--preserve-names</code>: <code class="doc-code-inline">./Downloads/%(channel)s/%(id)s_%(title)s.%(ext)s</code></p>
+                <p class="text-ink-muted">Supported: <code class="doc-code-inline">%(channel)s</code>, <code class="doc-code-inline">%(channel_id)s</code>, <code class="doc-code-inline">%(id)s</code>, <code class="doc-code-inline">%(date)s</code> (<code class="doc-code-inline">YYYY-MM-DD</code> UTC), <code class="doc-code-inline">%(filename)s</code>, <code class="doc-code-inline">%(title)s</code>, <code class="doc-code-inline">%(caption)s</code>, <code class="doc-code-inline">%(ext)s</code>, <code class="doc-code-inline">%(type)s</code> (OS-illegal chars and reserved device names sanitized automatically).</p>
+              </div>
+              <div class="doc-table-wrap">
+                <table class="doc-table">
+                  <thead>
+                    <tr><th>Filter flag</th><th>Example</th><th>Notes</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--types &lt;list&gt;</code></td><td><code class="doc-code-inline">--types video,doc</code></td><td><code class="doc-code-inline">photo</code>, <code class="doc-code-inline">video</code>, <code class="doc-code-inline">doc</code>, <code class="doc-code-inline">audio</code>, <code class="doc-code-inline">voice</code>, <code class="doc-code-inline">animation</code>, <code class="doc-code-inline">text</code></td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--ext &lt;list&gt;</code></td><td><code class="doc-code-inline">--ext .pdf,.mkv</code></td><td>Case-insensitive, leading dot optional</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--min-size</code> / <code class="doc-code-inline">--max-size</code></td><td><code class="doc-code-inline">--min-size 10MB --max-size 2GB</code></td><td>Human units (<code class="doc-code-inline">KB</code>, <code class="doc-code-inline">MB</code>, <code class="doc-code-inline">GB</code>) or raw bytes</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--after</code> / <code class="doc-code-inline">--before</code></td><td><code class="doc-code-inline">--after 2026-01-01</code></td><td>ISO dates (<code class="doc-code-inline">YYYY-MM-DD</code>)</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--match</code> / <code class="doc-code-inline">--exclude-match</code></td><td><code class="doc-code-inline">--match "Week 1" --exclude-match "draft"</code></td><td>Case-insensitive regex on caption or filename</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <ul class="flex flex-col gap-1.5 text-ink-muted">
+                <li><strong class="text-ink font-medium"><code class="doc-code-inline">--threads &lt;1-8&gt;</code> (default <code class="doc-code-inline">4</code>):</strong> Concurrent <code class="doc-code-inline">1 MiB</code> aligned DC chunk requests via <code class="doc-code-inline">upload.getFile</code> written directly at byte offsets in <code class="doc-code-inline">.part</code>.</li>
+                <li><strong class="text-ink font-medium"><code class="doc-code-inline">--accounts &lt;all|list&gt;</code> swarming:</strong> Opt-in multi-account striped swarming. Each participating account <strong class="text-ink font-medium">must be inside the source channel</strong> and fetches its own account-bound <code class="doc-code-inline">file_reference</code> independently (preventing <code class="doc-code-inline">FILE_REFERENCE_INVALID</code>). Standby accounts absorb blocks on <code class="doc-code-inline">FloodWait</code>.</li>
+                <li><strong class="text-ink font-medium"><code class="doc-code-inline">--download-archive &lt;file&gt;</code> / <code class="doc-code-inline">--force</code>:</strong> Persistent skip list alongside SQLite tracking; pass <code class="doc-code-inline">--force</code> to re-download.</li>
+                <li><strong class="text-ink font-medium">Rebrand &amp; cover modes:</strong> <code class="doc-code-inline">rebrand config</code> accepts <code class="doc-code-inline">--swap "old=new"</code>, <code class="doc-code-inline">--remove-swap "old"</code>, <code class="doc-code-inline">--footer "..."</code>, <code class="doc-code-inline">--strip-unlisted on|off</code>, <code class="doc-code-inline">--cover-mode 0|1|2</code>, and <code class="doc-code-inline">--cover &lt;path.jpg&gt;</code> (&lt;= 512 KB). Modes: <code class="doc-code-inline">0</code> Off · <code class="doc-code-inline">1</code> Hybrid (relayed/protected videos only) · <code class="doc-code-inline">2</code> Full Video Rebrand.</li>
+                <li><strong class="text-ink font-medium">Catalog &amp; export flags:</strong> <code class="doc-code-inline">catalog pdf</code> (<code class="doc-code-inline">--mode photo-book|catalog</code>, <code class="doc-code-inline">--photos-only</code>, <code class="doc-code-inline">-o &lt;dir&gt;</code>) · <code class="doc-code-inline">catalog list-channel</code> (<code class="doc-code-inline">-d</code>, <code class="doc-code-inline">--photos-only</code>, <code class="doc-code-inline">--reset</code>) · <code class="doc-code-inline">export run</code> (<code class="doc-code-inline">-u</code>, <code class="doc-code-inline">--range</code>, <code class="doc-code-inline">--format json|ndjson|md|html</code>, <code class="doc-code-inline">--with-media</code>, <code class="doc-code-inline">--members</code>, <code class="doc-code-inline">-o</code>, <code class="doc-code-inline">--threads</code>) · <code class="doc-code-inline">export members</code> fails cleanly when a group hides members.</li>
+              </ul>
+            </div>
+          </details>
+        </section>
+
+        <!-- ================================================================ -->
+        <!-- STEP 6 · Daily extras -->
+        <!-- ================================================================ -->
+        <a id="step-6" class="block h-0" aria-hidden="true"></a>
+        <section id="extras" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
           <div class="flex flex-col gap-2">
             <span class="font-mono text-mono-xs text-ink-dim">Step 6</span>
             <h2 class="font-display text-sub-title text-ink">Daily extras</h2>
             <p class="text-body-md text-ink-secondary text-pretty">
-              Keep backup channels live-synced, triage unread chats, inspect deleted accounts safely with <code class="font-mono text-mono-sm text-ink">--dry-run</code>, or send quick notes to Saved Messages.
+              <strong class="text-ink font-medium">Goal:</strong> Optional inbox, cleanup, contact-group, broadcast, scheduling, auto-reply, and group-check utilities.
             </p>
+            <p class="text-body-sm text-ink-muted">Everything in Steps 1–5 works without touching these. Always add <code class="doc-code-inline">--dry-run</code> first before running any cleanup or messaging command, and test on a spare chat.</p>
           </div>
 
-          <div class="w-full overflow-x-auto border-t border-hairline-subtle">
-            <table class="w-full text-left border-collapse">
-              <tbody class="divide-y divide-hairline-subtle text-body-sm">
+          <div class="doc-table-wrap rounded-md border border-hairline bg-band p-4">
+            <table class="doc-table">
+              <thead>
+                <tr><th>Tool</th><th>Plain-English purpose</th><th>Starter command</th></tr>
+              </thead>
+              <tbody>
                 <tr>
-                  <td class="py-3 pr-4 font-mono text-mono-xs text-ink whitespace-nowrap">mirrorgram watch start</td>
-                  <td class="py-3 pl-4 text-ink-secondary">Live-mirrors new posts as they arrive with optional rebranding.</td>
+                  <td class="text-ink font-medium whitespace-nowrap">inbox</td>
+                  <td>Read unread DMs, bulk mark noisy chats read, mute inactive chats</td>
+                  <td><code class="doc-code-inline">mirrorgram inbox unread --type dm --interactive</code></td>
                 </tr>
                 <tr>
-                  <td class="py-3 pr-4 font-mono text-mono-xs text-ink whitespace-nowrap">mirrorgram inbox unread</td>
-                  <td class="py-3 pl-4 text-ink-secondary">Lists unread chats ranked by count with type filters and quick reply.</td>
+                  <td class="text-ink font-medium whitespace-nowrap">clean</td>
+                  <td>Delete your own old messages, join/leave notices, or dead-account DMs</td>
+                  <td><code class="doc-code-inline">mirrorgram clean service -c "My Group" --dry-run</code></td>
                 </tr>
                 <tr>
-                  <td class="py-3 pr-4 font-mono text-mono-xs text-ink whitespace-nowrap">mirrorgram clean deleted-accounts --dry-run</td>
-                  <td class="py-3 pl-4 text-ink-secondary">Counts deleted-account DMs before you decide to purge anything.</td>
+                  <td class="text-ink font-medium whitespace-nowrap">group + broadcast</td>
+                  <td>Saved contact lists + paced personalized DMs with flood protection</td>
+                  <td><code class="doc-code-inline">mirrorgram broadcast run -g "VIP" -m "{Hi|Hey} {first_name}!" --dry-run</code></td>
                 </tr>
                 <tr>
-                  <td class="py-3 pr-4 font-mono text-mono-xs text-ink whitespace-nowrap">mirrorgram note "Buy milk"</td>
-                  <td class="py-3 pl-4 text-ink-secondary">Sends a quick timestamped note straight to Saved Messages.</td>
+                  <td class="text-ink font-medium whitespace-nowrap">schedule &amp; note</td>
+                  <td>Schedule messages on Telegram servers (even when PC is off) or save quick notes to Saved Messages</td>
+                  <td><code class="doc-code-inline">mirrorgram schedule add -t @alice --at "+2h" -m "Checking in!"</code></td>
                 </tr>
                 <tr>
-                  <td class="py-3 pr-4 font-mono text-mono-xs text-ink whitespace-nowrap">mirrorgram away start</td>
-                  <td class="py-3 pl-4 text-ink-secondary">Enables cooldown-protected auto-replies while you are offline.</td>
+                  <td class="text-ink font-medium whitespace-nowrap">away</td>
+                  <td>Cooldown-protected auto-reply for private DMs while offline</td>
+                  <td><code class="doc-code-inline">mirrorgram away -m "Back in a few hours!" --until 4h --contacts-only</code></td>
+                </tr>
+                <tr>
+                  <td class="text-ink font-medium whitespace-nowrap">launch check</td>
+                  <td>Inspect a group's slowmode, hidden members, permissions, and mod bots before posting</td>
+                  <td><code class="doc-code-inline">mirrorgram launch check -c @community_group</code></td>
                 </tr>
               </tbody>
             </table>
           </div>
+
+          <div class="rounded-md bg-band border border-hairline px-4 py-3.5 text-body-sm text-ink-secondary">
+            <strong class="text-ink font-medium">Account safety note:</strong> Cold-messaging strangers causes Telegram <code class="doc-code-inline">PEER_FLOOD</code> limits. <code class="doc-code-inline">broadcast</code> stops immediately on <code class="doc-code-inline">PEER_FLOOD</code> (never keeps retrying) so you can check <code class="doc-code-inline">@SpamBot</code> before resuming.
+          </div>
+
+          <!-- Power User Block -->
+          <details class="power-user-block rounded-md border border-hairline bg-band overflow-hidden" data-power-block>
+            <summary class="px-4 py-3 flex items-center justify-between gap-4 font-mono text-mono-xs text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors">
+              <span>Power user: Exact subcommands, spintax, variables, pacing &amp; safety guardrails</span>
+              <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted" aria-hidden="true"></span>
+            </summary>
+            <div class="px-4 pb-4 pt-4 border-t border-hairline-subtle flex flex-col gap-3 text-body-sm text-ink-muted">
+              <p><strong class="text-ink font-medium">inbox:</strong> <code class="doc-code-inline">inbox unread [--type dm|group|channel|bot|all] [--limit &lt;n&gt;] [--sort-by default|unread_desc] [--summary-only|--compact] [--interactive] [--account &lt;id|all&gt;]</code> · <code class="doc-code-inline">inbox read</code> (alias <code class="doc-code-inline">mark-read</code>) <code class="doc-code-inline">[--channels] [--bots] [--groups] [--dms] [-c &lt;chat&gt;]</code> · <code class="doc-code-inline">inbox mute [--inactive 30d] [-c &lt;chat&gt;] [--unmute]</code>.</p>
+              <p><strong class="text-ink font-medium">clean (Tier 3 destructive — AI mode always previews first and ignores <code class="doc-code-inline">-y</code>):</strong> <code class="doc-code-inline">clean my-messages -c @alice [--before YYYY-MM-DD] [--match &lt;regex&gt;] [--limit 500]</code> · <code class="doc-code-inline">clean service -c "My Group" [--limit 500]</code> · <code class="doc-code-inline">clean deleted-accounts [--remove-from-groups] [--count-only]</code>.</p>
+              <p><strong class="text-ink font-medium">group:</strong> <code class="doc-code-inline">group create [name] [-d &lt;desc&gt;]</code> · <code class="doc-code-inline">group add [name] [--from-dialogs] [--mutual] [--users &lt;list&gt;] [--account &lt;id&gt;]</code> · <code class="doc-code-inline">group list</code> · <code class="doc-code-inline">group show [name]</code> · <code class="doc-code-inline">group remove [name] [--users &lt;list&gt;]</code>.</p>
+              <p><strong class="text-ink font-medium">broadcast:</strong> Variables: <code class="doc-code-inline">{first_name}</code> (fallback <code class="doc-code-inline">"there"</code>), <code class="doc-code-inline">{last_name}</code>, <code class="doc-code-inline">{full_name}</code>, <code class="doc-code-inline">{username}</code>. Nested spintax: <code class="doc-code-inline">{Hi|Hey {there|friend}}</code>. Flags: <code class="doc-code-inline">-g "A,B"</code> (deduplicated), <code class="doc-code-inline">--all-chats</code>, <code class="doc-code-inline">--mutual-only</code>, <code class="doc-code-inline">--to &lt;users&gt;</code>, <code class="doc-code-inline">-n &lt;name&gt;</code>, <code class="doc-code-inline">--message-file &lt;path&gt;</code>, <code class="doc-code-inline">--file &lt;path&gt;</code>, <code class="doc-code-inline">--min-delay 35</code>, <code class="doc-code-inline">--max-delay 75</code>, <code class="doc-code-inline">--limit &lt;n&gt;</code>, <code class="doc-code-inline">--skip-replied</code>, <code class="doc-code-inline">--resume &lt;campaign_id&gt;</code>, <code class="doc-code-inline">--account &lt;id&gt;</code>. History: <code class="doc-code-inline">broadcast history [--id &lt;campaign_id&gt;]</code>. Circuit breaker waits out <code class="doc-code-inline">FloodWait &lt;= 120s</code> (+5s buffer); immediately halts (<code class="doc-code-inline">paused_peer_flood</code>) on <code class="doc-code-inline">PEER_FLOOD</code> or <code class="doc-code-inline">FloodWait &gt; 120s</code>.</p>
+              <p><strong class="text-ink font-medium">schedule &amp; note:</strong> <code class="doc-code-inline">schedule add [-t &lt;peer|group&gt;] [-g &lt;groups&gt;] --at &lt;"+2h"|"YYYY-MM-DD HH:mm"&gt; -m &lt;text&gt; [--message-file] [--file] [--min-delay 10] [--max-delay 20]</code> · <code class="doc-code-inline">schedule list [-t me] [--account &lt;id|all&gt;] [--json]</code> · <code class="doc-code-inline">schedule remove [-t me] --id 42,43</code> · <code class="doc-code-inline">mirrorgram note "text" [--file ./report.pdf]</code> (also accepts stdin).</p>
+              <p><strong class="text-ink font-medium">away:</strong> Private DMs only; skips bots, <code class="doc-code-inline">777000</code> (Telegram service), and groups. Flags: <code class="doc-code-inline">-m &lt;text&gt;</code>, <code class="doc-code-inline">--cooldown &lt;hrs&gt;</code> (default <code class="doc-code-inline">12</code>), <code class="doc-code-inline">--until &lt;dur|datetime&gt;</code>, <code class="doc-code-inline">--contacts-only</code>, <code class="doc-code-inline">--mutual-only</code>, <code class="doc-code-inline">--exclude &lt;users&gt;</code>, <code class="doc-code-inline">--account &lt;id&gt;</code>.</p>
+              <p><strong class="text-ink font-medium">launch check:</strong> <code class="doc-code-inline">mirrorgram launch check -c @group [--account &lt;id&gt;] [--json]</code> (read-only readiness inspection).</p>
+            </div>
+          </details>
         </section>
 
-        <!-- Step 7 — Scripting, AI & MCP -->
-        <section id="step-7" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
+        <!-- ================================================================ -->
+        <!-- STEP 7 · Scripting, AI & MCP -->
+        <!-- ================================================================ -->
+        <a id="step-7" class="block h-0" aria-hidden="true"></a>
+        <section id="automation" class="doc-section py-14 border-b border-hairline-subtle flex flex-col gap-6 leading-relaxed">
           <div class="flex flex-col gap-2">
             <span class="font-mono text-mono-xs text-ink-dim">Step 7</span>
             <h2 class="font-display text-sub-title text-ink">Scripting, AI &amp; MCP</h2>
             <p class="text-body-md text-ink-secondary text-pretty">
-              Every command supports <code class="font-mono text-mono-sm text-ink">--json</code>, <code class="font-mono text-mono-sm text-ink">--dry-run</code>, and <code class="font-mono text-mono-sm text-ink">-y</code> for clean automation. Connect Claude, Cursor, or Codex over stdio with the built-in MCP server (read-only by default; pass <code class="font-mono text-mono-sm text-ink">--allow-send</code> to unlock write actions).
+              <strong class="text-ink font-medium">Goal:</strong> Automate mirrorgram in scripts/cron, connect optional Gemini AI workflows, or plug mirrorgram straight into Claude Desktop, Cursor, Codex, and Antigravity.
             </p>
           </div>
 
           <div class="flex flex-col gap-3">
+            <h3 class="font-display text-body-md font-semibold text-ink">Everything AI is 100% optional</h3>
+            <p class="text-body-md text-ink-secondary">
+              If you never add a Gemini key, every Manual command (<code class="doc-code-inline">auth</code>, <code class="doc-code-inline">channel</code>, <code class="doc-code-inline">backup</code>, <code class="doc-code-inline">download</code>, <code class="doc-code-inline">catalog</code>, <code class="doc-code-inline">rebrand</code>, <code class="doc-code-inline">export</code>, <code class="doc-code-inline">watch</code>, <code class="doc-code-inline">inbox</code>, <code class="doc-code-inline">clean</code>, <code class="doc-code-inline">group</code>, <code class="doc-code-inline">broadcast</code>, <code class="doc-code-inline">schedule</code>, <code class="doc-code-inline">away</code>, <code class="doc-code-inline">audit</code>, <code class="doc-code-inline">doctor</code>, <code class="doc-code-inline">update</code>) works completely unchanged.
+            </p>
             <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
-              <code class="font-mono text-mono-sm text-ink truncate select-all">$ mirrorgram mcp serve</code>
-              <button type="button" data-copy-text="mirrorgram mcp serve" class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors">Copy</button>
+              <code class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all">$ mirrorgram ai setup</code>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram ai setup">Copy</button>
             </div>
-            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-center justify-between gap-4">
-              <code class="font-mono text-mono-sm text-ink truncate select-all">$ mirrorgram do --account "Account 4" --json "check top 2 unread chats"</code>
-              <button type="button" data-copy-text='mirrorgram do --account "Account 4" --json "check top 2 unread chats"' class="shrink-0 px-2.5 py-1 rounded-sm border border-hairline text-mono-xs font-mono text-ink-secondary hover:text-ink hover:border-hairline-strong transition-colors">Copy</button>
+            <ul class="flex flex-col gap-1.5 text-body-sm text-ink-secondary">
+              <li>Uses your own <strong class="text-ink font-medium">Google Gemini API key</strong> (encrypted at rest and automatically redacted as <code class="doc-code-inline">AIza...</code> / <code class="doc-code-inline">AQ....</code> from logs and JSON output).</li>
+              <li>Defaults to <strong class="text-ink font-medium">Auto mode</strong>—automatically picking the fastest healthy available model and failing over on <code class="doc-code-inline">429</code> or <code class="doc-code-inline">503</code>.</li>
+              <li><strong class="text-ink font-medium">Privacy note:</strong> Under Google's API terms, free-tier Google AI Studio prompts outside the EU/UK/EEA may be used by Google to improve its products. Avoid sending sensitive private DMs to cloud free tiers.</li>
+            </ul>
+          </div>
+
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">Everyday AI utilities</h3>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+              <pre class="font-mono text-mono-xs text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">$ mirrorgram ai digest --since 24h --dry-run
+$ mirrorgram ai digest -s "AI Research" --since 7d --to-saved
+$ mirrorgram ai transcribe -s "Team Chat" --limit 5 --format srt --save-to-notes
+$ mirrorgram ai index -s "Engineering Feed" --limit 500
+$ mirrorgram ai ask -s "Engineering Feed" "What did we decide on database migrations?"</pre>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram ai digest --since 24h --dry-run&#10;mirrorgram ai digest -s &quot;AI Research&quot; --since 7d --to-saved&#10;mirrorgram ai transcribe -s &quot;Team Chat&quot; --limit 5 --format srt --save-to-notes&#10;mirrorgram ai index -s &quot;Engineering Feed&quot; --limit 500&#10;mirrorgram ai ask -s &quot;Engineering Feed&quot; &quot;What did we decide on database migrations?&quot;">Copy</button>
             </div>
           </div>
 
-          <div data-power-block class="hidden rounded-md bg-band border border-hairline-subtle px-4 py-3.5 text-body-sm text-ink-muted text-pretty">
-            In MCP mode, call <code class="font-mono text-mono-xs text-ink">list_accounts</code> first when multiple accounts are connected, then pass <code class="font-mono text-mono-xs text-ink">account</code> to tools like <code class="font-mono text-mono-xs text-ink">read_messages</code>, <code class="font-mono text-mono-xs text-ink">resolve_peer</code>, <code class="font-mono text-mono-xs text-ink">list_unread</code>, and <code class="font-mono text-mono-xs text-ink">get_recent_messages</code>. Destructive actions like <code class="font-mono text-mono-xs text-ink">delete_message</code> and <code class="font-mono text-mono-xs text-ink">download_media</code> default to dry-run preview unless <code class="font-mono text-mono-xs text-ink">confirm: true</code> is passed.
-          </div>
+          <!-- Power User Block -->
+          <details class="power-user-block rounded-md border border-hairline bg-band overflow-hidden" data-power-block>
+            <summary class="px-4 py-3 flex items-center justify-between gap-4 font-mono text-mono-xs text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors">
+              <span>Power user: Global flags, mirrorgram.conf, AI model pool &amp; Stdio MCP server</span>
+              <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted" aria-hidden="true"></span>
+            </summary>
+            <div class="px-4 pb-4 pt-4 border-t border-hairline-subtle flex flex-col gap-5 text-body-sm text-ink-secondary">
+              <div class="doc-table-wrap">
+                <table class="doc-table">
+                  <thead>
+                    <tr><th>Global flag</th><th>Effect</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">-v, --version</code></td><td>Display MirrorGram CLI version</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--dry-run</code></td><td>Simulate without mutating Telegram or SQLite</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--json</code></td><td>Structured JSON strictly on <code class="doc-code-inline">stdout</code>; progress/logs routed to <code class="doc-code-inline">stderr</code></td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">-y, --yes</code></td><td>Skip confirmation prompts in scripts/cron (AI mode still previews Tier 3 destructive actions)</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--no-color</code></td><td>Disable ANSI colors (also respects <code class="doc-code-inline">NO_COLOR</code> &amp; non-TTY)</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--no-anim</code></td><td>Disable spinners/live redraws (also <code class="doc-code-inline">MIRRORGRAM_NO_ANIM=1</code>)</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--config &lt;path&gt;</code></td><td>Load a custom <code class="doc-code-inline">key=value</code> config file</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">--ignore-config</code></td><td>Skip <code class="doc-code-inline">mirrorgram.conf</code> completely for clean CI/cron runs</td></tr>
+                    <tr><td class="whitespace-nowrap"><code class="doc-code-inline">-U, --update</code></td><td>Check GitHub Releases &amp; apply in-place update</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="text-body-sm text-ink-muted">Note: <code class="doc-code-inline">--no-history</code> is an <code class="doc-code-inline">agent</code> / <code class="doc-code-inline">do</code> flag (not a global flag) that disables saving non-sensitive prompts to local history.</p>
+
+              <div>
+                <p class="text-ink font-medium mb-1.5">Portable <code class="doc-code-inline">mirrorgram.conf</code> lookup order (highest wins):</p>
+                <ol class="flex flex-col gap-1 text-ink-muted">
+                  <li>1. <code class="doc-code-inline">--config &lt;path&gt;</code> CLI flag</li>
+                  <li>2. <code class="doc-code-inline">$MIRRORGRAM_CONFIG</code> environment variable</li>
+                  <li>3. Portable <code class="doc-code-inline">./mirrorgram.conf</code> in working directory</li>
+                  <li>4. Portable <code class="doc-code-inline">mirrorgram.conf</code> next to the executable</li>
+                  <li>5. Global config: <code class="doc-code-inline">%APPDATA%\mirrorgram\config.txt</code> (Windows) or <code class="doc-code-inline">~/.config/mirrorgram/config</code> (Linux/macOS/Termux), with <code class="doc-code-inline">mirrorgram.conf</code> fallback</li>
+                </ol>
+              </div>
+
+              <div class="flex flex-col gap-2">
+                <p class="text-ink font-medium">AI model pool &amp; failover:</p>
+                <div class="rounded-md bg-canvas border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+                  <pre class="font-mono text-mono-xs text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">mirrorgram ai setup --api-key "AIza..." --model gemini-3.5-flash-lite
+mirrorgram ai model --auto
+mirrorgram ai model --list --json
+mirrorgram ai model --refresh
+mirrorgram ai model --reset-health
+mirrorgram ai model --set &lt;model_id&gt;
+mirrorgram ai status --cached</pre>
+                  <button type="button" class="copy-btn" data-copy-text="mirrorgram ai model --auto&#10;mirrorgram ai model --list --json&#10;mirrorgram ai model --refresh&#10;mirrorgram ai model --reset-health&#10;mirrorgram ai status --cached">Copy</button>
+                </div>
+                <ul class="flex flex-col gap-1.5 text-ink-muted">
+                  <li><strong class="text-ink font-medium">Voice/video transcription limit:</strong> Inline Gemini multimodal cap of <strong class="text-ink font-medium">15 MB</strong> per file; transcripts are cached locally in <code class="doc-code-inline">ai_transcripts</code> (pass <code class="doc-code-inline">--force</code> to re-transcribe).</li>
+                  <li><strong class="text-ink font-medium">Per-model thinking safety:</strong> Uses minimal thinking only on models supporting it (never sends <code class="doc-code-inline">thinkingBudget</code> or unsupported sampling params on Gemini 4 models; <code class="doc-code-inline">gemini-4-hydrogen</code> falls back to <code class="doc-code-inline">low</code>, not <code class="doc-code-inline">high</code>).</li>
+                  <li><strong class="text-ink font-medium">Exhaustive Auto failover:</strong> Discovers compatible <code class="doc-code-inline">generateContent</code> models via paginated <code class="doc-code-inline">GET /v1beta/models</code> (cached 12h), prioritizes fast <code class="doc-code-inline">flash-lite</code> models, cools down failing models individually, and runs a short jittered retry pass on transient <code class="doc-code-inline">503</code>/<code class="doc-code-inline">429</code>/timeouts before prompting.</li>
+                </ul>
+              </div>
+
+              <div class="flex flex-col gap-2">
+                <p class="text-ink font-medium">Stdio MCP Server (<code class="doc-code-inline">mirrorgram mcp</code> / <code class="doc-code-inline">mirrorgram mcp serve</code>):</p>
+                <p class="text-ink-muted">
+                  Default read/draft-only tools (11): <code class="doc-code-inline">list_accounts</code>, <code class="doc-code-inline">list_channels</code>, <code class="doc-code-inline">resolve_peer</code>, <code class="doc-code-inline">list_unread</code>, <code class="doc-code-inline">search_messages</code>, <code class="doc-code-inline">read_messages</code>, <code class="doc-code-inline">get_recent_messages</code>, <code class="doc-code-inline">get_transcript</code>, <code class="doc-code-inline">ai_ask</code>, <code class="doc-code-inline">draft_reply</code>, <code class="doc-code-inline">ai_digest</code>.
+                </p>
+                <p class="text-ink-muted">
+                  Passing <code class="doc-code-inline">--allow-send</code> additionally exposes 6 write tools: <code class="doc-code-inline">send_message</code>, <code class="doc-code-inline">mark_read</code>, <code class="doc-code-inline">edit_message</code>, <code class="doc-code-inline">forward_message</code>, <code class="doc-code-inline">delete_message</code>, and <code class="doc-code-inline">download_media</code> (<code class="doc-code-inline">delete_message</code> and <code class="doc-code-inline">download_media</code> default to dry-run preview unless <code class="doc-code-inline">confirm: true</code> is passed). Optional <code class="doc-code-inline">--account &lt;selector&gt;</code> sets the default account.
+                </p>
+                <div class="rounded-md bg-canvas border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+                  <pre class="font-mono text-mono-xs text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">{
+  "mcpServers": {
+    "mirrorgram": {
+      "command": "mirrorgram",
+      "args": ["mcp"]
+    }
+  }
+}</pre>
+                  <button type="button" class="copy-btn" data-copy-text='{"mcpServers":{"mirrorgram":{"command":"mirrorgram","args":["mcp"]}}}'>Copy</button>
+                </div>
+                <ul class="flex flex-col gap-1.5 text-ink-muted">
+                  <li><strong class="text-ink font-medium">Claude Desktop / Cursor / Codex:</strong> Add to the client's MCP JSON config using <code class="doc-code-inline">"command": "mirrorgram"</code> (must be on <code class="doc-code-inline">PATH</code>).</li>
+                  <li><strong class="text-ink font-medium">Antigravity:</strong> Open <strong class="text-ink font-medium">… → MCP Servers → Manage MCP Servers → View raw config</strong> (or <code class="doc-code-inline">%USERPROFILE%\.gemini\config\mcp_config.json</code>, or workspace <code class="doc-code-inline">.agents\mcp_config.json</code>). CLI shortcut: <code class="doc-code-inline">agy mcp add mirrorgram -- mirrorgram mcp</code>.</li>
+                  <li><strong class="text-ink font-medium">Critical stdio rule:</strong> Any custom wrapper must keep <code class="doc-code-inline">stdout</code> strictly JSON-RPC—all diagnostic logs belong on <code class="doc-code-inline">stderr</code>.</li>
+                  <li><strong class="text-ink font-medium">External coding agent workflow:</strong> Instead of granting mirrorgram arbitrary shell or delete powers, let Claude Code, Codex, Cursor, Gemini CLI, or Antigravity manage local folder trees and invoke <code class="doc-code-inline">mirrorgram ... --json --dry-run</code> alongside their native file tools.</li>
+                </ul>
+              </div>
+            </div>
+          </details>
         </section>
 
-        <!-- Step 8 — Updates & fixes -->
-        <section id="step-8" class="doc-section py-14 flex flex-col gap-6">
-          <div class="flex flex-col gap-1">
-            <span class="font-mono text-mono-xs text-ink-dim">Troubleshooting</span>
-            <h2 class="font-display text-sub-title text-ink">Updates &amp; common fixes</h2>
+        <!-- ================================================================ -->
+        <!-- STEP 8 · Updates & fixes -->
+        <!-- ================================================================ -->
+        <a id="step-8" class="block h-0" aria-hidden="true"></a>
+        <section id="updates" class="doc-section py-14 flex flex-col gap-6 leading-relaxed">
+          <div class="flex flex-col gap-2">
+            <span class="font-mono text-mono-xs text-ink-dim">Step 8</span>
+            <h2 class="font-display text-sub-title text-ink">Updates &amp; fixes</h2>
+            <p class="text-body-md text-ink-secondary text-pretty">
+              <strong class="text-ink font-medium">Goal:</strong> Update in ~2 seconds with tiny delta patches, run health checks, and fix the most common beginner errors fast.
+            </p>
           </div>
 
-          <div class="divide-y divide-hairline-subtle border-y border-hairline-subtle">
-            <div class="py-4" data-faq-item>
-              <button type="button" data-faq-toggle aria-expanded="true" class="w-full flex items-center justify-between gap-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-sm">
-                <span class="text-body-md font-medium text-ink">Windows says "mirrorgram is not recognized"</span>
-                <span class="font-mono text-sub-title text-ink shrink-0" data-faq-icon>−</span>
-              </button>
-              <div data-faq-body class="pt-3 text-body-sm text-ink-muted text-pretty">
-                Close and reopen PowerShell once after installing so it picks up the updated User <code class="font-mono text-mono-xs text-ink">PATH</code>.
-              </div>
+          <div class="flex flex-col gap-3">
+            <h3 class="font-display text-body-md font-semibold text-ink">Update in place (keeps all accounts &amp; progress)</h3>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+              <pre class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">$ mirrorgram -U
+$ mirrorgram update --check</pre>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram -U&#10;mirrorgram update --check">Copy</button>
             </div>
+            <p class="text-body-sm text-ink-muted">
+              mirrorgram fetches a tiny <strong class="text-ink-secondary font-medium">binary delta patch</strong> (typically ~60–150 KB instead of re-downloading ~112 MB), verifies its SHA-256 checksum, swaps the executable safely, and cleans up any leftover <code class="doc-code-inline">.exe.old</code> file on the next launch. Power users can also pass <code class="doc-code-inline">--force</code> or <code class="doc-code-inline">--full</code> to <code class="doc-code-inline">mirrorgram update</code>.
+            </p>
+          </div>
 
-            <div class="py-4" data-faq-item>
-              <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-sm">
-                <span class="text-body-md font-medium text-ink">What happens during a Telegram FloodWait?</span>
-                <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
-              </button>
-              <div data-faq-body class="hidden pt-3 text-body-sm text-ink-muted text-pretty">
-                mirrorgram pauses the cooled-down account and automatically switches to your next standby account, or waits out the timer and resumes from the exact <code class="font-mono text-mono-xs text-ink">.part</code> byte offset.
-              </div>
+          <div class="flex flex-col gap-3 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink">One-command health check</h3>
+            <div class="rounded-md bg-band border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+              <pre class="font-mono text-mono-sm text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">$ mirrorgram doctor
+$ mirrorgram doctor --online</pre>
+              <button type="button" class="copy-btn" data-copy-text="mirrorgram doctor&#10;mirrorgram doctor --online">Copy</button>
             </div>
+            <p class="text-body-sm text-ink-muted">Checks runtime/platform, SQLite integrity, Telegram sessions &amp; vault state, Gemini model pool &amp; cooldowns, terminal capabilities, free disk space, and (with <code class="doc-code-inline">--online</code>) GitHub Releases connectivity.</p>
+          </div>
 
-            <div class="py-4" data-faq-item>
-              <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-sm">
-                <span class="text-body-md font-medium text-ink">Linux or macOS says "permission denied"</span>
-                <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
-              </button>
-              <div data-faq-body class="hidden pt-3 text-body-sm text-ink-muted text-pretty">
-                Make the downloaded binary executable with <code class="font-mono text-mono-xs text-ink">chmod +x mirrorgram-linux-x64</code> (or the macOS/Android filename) before running it.
-              </div>
-            </div>
+          <!-- 14 Common Errors Accordion -->
+          <div class="flex flex-col gap-2 pt-2">
+            <h3 class="font-display text-body-md font-semibold text-ink pb-1">Common errors &amp; plain-English fixes</h3>
+            <div class="flex flex-col border-t border-hairline-subtle">
 
-            <div class="py-4" data-faq-item>
-              <button type="button" data-faq-toggle aria-expanded="false" class="w-full flex items-center justify-between gap-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-sm">
-                <span class="text-body-md font-medium text-ink">How do I update to the latest build?</span>
-                <span class="font-mono text-sub-title text-ink-muted shrink-0" data-faq-icon>+</span>
-              </button>
-              <div data-faq-body class="hidden pt-3 text-body-sm text-ink-muted text-pretty">
-                Run <code class="font-mono text-mono-xs text-ink">mirrorgram -U</code> to apply a <code class="font-mono text-mono-xs text-ink">~150 KB</code> binary delta patch in place. Check without installing using <code class="font-mono text-mono-xs text-ink">mirrorgram update --check</code>.
+              <details id="fix-path" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span><code class="doc-code-inline">mirrorgram is not recognized</code> or <code class="doc-code-inline">command not found</code></span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Close your terminal completely and open a <strong class="text-ink-secondary font-medium">brand-new</strong> window so the updated <code class="doc-code-inline">PATH</code> loads. Still missing? Re-run the 1-line installer from Step 1 (on Linux/macOS you can also run <code class="doc-code-inline">source ~/.bashrc</code> or <code class="doc-code-inline">source ~/.zshrc</code>).</p>
+              </details>
+
+              <details id="fix-smartscreen" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span>Windows shows "Windows protected your PC" (SmartScreen)</span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Common for new open-source <code class="doc-code-inline">.exe</code> files without a paid code-signing certificate. Click <strong class="text-ink-secondary font-medium">More info → Run anyway</strong>. Verify anytime against <code class="doc-code-inline">SHA256SUMS.txt</code> or review source code on GitHub.</p>
+              </details>
+
+              <details id="fix-chmod" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span>macOS blocks launch or Linux says <code class="doc-code-inline">Permission denied</code></span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">For manual downloads, run <code class="doc-code-inline">chmod +x mirrorgram-linux-x64</code> (Linux) or right-click → <strong class="text-ink-secondary font-medium">Open</strong> / <em>System Settings → Privacy &amp; Security → Open Anyway</em> (macOS). The 1-line installer handles this automatically.</p>
+              </details>
+
+              <details id="fix-my-telegram" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span><code class="doc-code-inline">my.telegram.org</code> shows a popup saying <code class="doc-code-inline">ERROR</code></span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Disable VPNs and ad blockers, use plain letters/numbers for <em>App title</em> and <em>Short name</em>, or open the page in your phone browser on mobile data.</p>
+              </details>
+
+              <details id="fix-no-sms" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span>No SMS login code arrived</span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Telegram sends login codes <strong class="text-ink-secondary font-medium">inside the Telegram app</strong> (look for the verified <strong class="text-ink-secondary font-medium">Telegram</strong> service chat), not via SMS.</p>
+              </details>
+
+              <details id="fix-api-id" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span><code class="doc-code-inline">API_ID_PUBLISHED_FLOOD</code> or <code class="doc-code-inline">API_ID_INVALID</code></span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Telegram throttled or rejected the API credentials. Create your own personal app keys at <code class="doc-code-inline">my.telegram.org</code> and retry with <code class="doc-code-inline">mirrorgram auth login --new-api</code>.</p>
+              </details>
+
+              <details id="fix-floodwait" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span><code class="doc-code-inline">FloodWait</code> (waiting X seconds)</span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Normal Telegram pacing when moving lots of posts. mirrorgram counts down and resumes automatically—leave the window open.</p>
+              </details>
+
+              <details id="fix-peer-flood" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span><code class="doc-code-inline">PEER_FLOOD</code> (broadcast halted)</span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Telegram temporarily limited unsolicited DMs. Do <strong class="text-ink-secondary font-medium">not</strong> keep retrying. Open <code class="doc-code-inline">@SpamBot</code> inside Telegram to check your status before running <code class="doc-code-inline">--resume &lt;id&gt;</code>.</p>
+              </details>
+
+              <details id="fix-dropped" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span>Internet dropped mid-backup or mid-download</span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Just rerun the exact same command. Progress is saved inside <code class="doc-code-inline">tele_manager.db</code> and <code class="doc-code-inline">.part</code> files, so mirrorgram resumes right where it stopped.</p>
+              </details>
+
+              <details id="fix-permissions" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span>Cannot post to destination channel</span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Make sure your logged-in account is owner or admin with <strong class="text-ink-secondary font-medium">Post Messages</strong> enabled on that channel. Run <code class="doc-code-inline">mirrorgram channel permissions</code> to verify.</p>
+              </details>
+
+              <details id="fix-file-ref" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span><code class="doc-code-inline">FILE_REFERENCE_INVALID</code> or stale channel entity</span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Telegram rotated the internal entity/file token. Run <code class="doc-code-inline">mirrorgram channel repair "&lt;channel&gt;"</code> and retry.</p>
+              </details>
+
+              <details id="fix-termux" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span>Termux pauses downloads when screen locks</span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Install Termux from F-Droid (not Play Store), install <code class="doc-code-inline">curl</code> if needed, and run <code class="doc-code-inline">termux-wake-lock</code> before starting large jobs.</p>
+              </details>
+
+              <details id="fix-ai-503" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span>AI returns <code class="doc-code-inline">HTTP 503</code> / <code class="doc-code-inline">429</code> or slow replies</span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Auto mode tries all compatible models automatically and runs a short retry pass. Run <code class="doc-code-inline">/tokens</code> to inspect token usage, <code class="doc-code-inline">/status</code> to check cooldowns, or <code class="doc-code-inline">mirrorgram ai model --reset-health</code> to clear stale cooldowns.</p>
+              </details>
+
+              <details id="fix-mcp-json" class="border-b border-hairline-subtle" data-faq-item>
+                <summary class="py-3.5 flex items-center justify-between gap-4 text-body-sm text-ink hover:text-ink-hover transition-colors">
+                  <span>MCP client reports JSON parse errors</span>
+                  <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted shrink-0" aria-hidden="true"></span>
+                </summary>
+                <p class="pb-4 text-body-sm text-ink-muted">Ensure <code class="doc-code-inline">mirrorgram</code> is on <code class="doc-code-inline">PATH</code> and no wrapper script prints banners to <code class="doc-code-inline">stdout</code> when running <code class="doc-code-inline">mirrorgram mcp</code>.</p>
+              </details>
+
+            </div>
+          </div>
+
+          <!-- Power User Block -->
+          <details class="power-user-block rounded-md border border-hairline bg-band overflow-hidden" data-power-block>
+            <summary class="px-4 py-3 flex items-center justify-between gap-4 font-mono text-mono-xs text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors">
+              <span>Power user: Database audit, redacted logs &amp; clean uninstall</span>
+              <span class="disclosure-glyph font-mono text-mono-sm text-ink-muted" aria-hidden="true"></span>
+            </summary>
+            <div class="px-4 pb-4 pt-4 border-t border-hairline-subtle flex flex-col gap-4 text-body-sm text-ink-secondary">
+              <div class="rounded-md bg-canvas border border-hairline px-4 py-3 flex items-start justify-between gap-4">
+                <pre class="font-mono text-mono-xs text-ink overflow-x-auto no-scrollbar select-all leading-relaxed">mirrorgram audit db --verify
+mirrorgram audit db --backup
+mirrorgram audit db --recover
+mirrorgram audit logs --lines 100 --level warn</pre>
+                <button type="button" class="copy-btn" data-copy-text="mirrorgram audit db --verify&#10;mirrorgram audit db --backup&#10;mirrorgram audit db --recover&#10;mirrorgram audit logs --lines 100 --level warn">Copy</button>
+              </div>
+              <ul class="flex flex-col gap-1.5 text-ink-muted">
+                <li><code class="doc-code-inline">audit db --verify</code> runs SQLite <code class="doc-code-inline">PRAGMA integrity_check</code>; <code class="doc-code-inline">--backup</code> creates atomic snapshots inside <code class="doc-code-inline">db_backups/</code>; <code class="doc-code-inline">--recover</code> runs <code class="doc-code-inline">REINDEX</code> + <code class="doc-code-inline">VACUUM</code>.</li>
+                <li><code class="doc-code-inline">audit logs</code> reads rotating <code class="doc-code-inline">backup.log</code> files (25 MiB cap) with phone numbers, <code class="doc-code-inline">api_hash</code>, passwords, <code class="doc-code-inline">StringSession</code>, and Gemini keys (<code class="doc-code-inline">AIza...</code> / <code class="doc-code-inline">AQ....</code>) automatically redacted.</li>
+              </ul>
+              <div>
+                <p class="text-ink font-medium mb-1.5">Clean uninstall:</p>
+                <ul class="flex flex-col gap-1 text-ink-muted">
+                  <li><strong class="text-ink font-medium">Windows:</strong> Delete <code class="doc-code-inline">%LOCALAPPDATA%\MirrorGram\bin</code> and remove that entry from User <code class="doc-code-inline">PATH</code>.</li>
+                  <li><strong class="text-ink font-medium">Linux / macOS:</strong> Delete <code class="doc-code-inline">~/.mirrorgram/bin</code> and remove the <code class="doc-code-inline"># MirrorGram CLI</code> line from <code class="doc-code-inline">~/.bashrc</code> / <code class="doc-code-inline">~/.zshrc</code>.</li>
+                  <li><strong class="text-ink font-medium">Termux:</strong> Delete <code class="doc-code-inline">$PREFIX/bin/mirrorgram</code>.</li>
+                  <li><strong class="text-ink font-medium">Data files:</strong> Only delete <code class="doc-code-inline">tele_manager.db</code>, <code class="doc-code-inline">.mirrorgram-data-key</code>, and <code class="doc-code-inline">Resources/</code> if you want to erase saved logins, cursors, and rules permanently (global config: <code class="doc-code-inline">%APPDATA%\mirrorgram\config.txt</code> or <code class="doc-code-inline">~/.config/mirrorgram/config</code>).</li>
+                </ul>
               </div>
             </div>
+          </details>
+
+          <!-- Bottom @timepass37 Help Callout -->
+          <div class="mt-4 rounded-md bg-band border border-hairline px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p class="text-body-sm text-ink-secondary text-pretty">
+              Still stuck on a step? Drop a message in <a href="https://t.me/timepass37" target="_blank" rel="noopener noreferrer" class="text-ink underline underline-offset-2 font-mono text-mono-xs">t.me/timepass37</a> with the error line (never share your <code class="doc-code-inline">api_hash</code>, login OTP, 2FA password, or <code class="doc-code-inline">.mirrorgram-data-key</code>).
+            </p>
+            <a href="https://t.me/timepass37" target="_blank" rel="noopener noreferrer" class="shrink-0 inline-flex items-center justify-center px-3.5 py-1.5 rounded-sm bg-ink text-canvas font-mono text-mono-xs font-medium hover:bg-ink-hover transition-colors whitespace-nowrap">
+              Ask in Community
+            </a>
           </div>
         </section>
 
       </div>
     </main>
-
   </div>
 
-  <!-- Quiet 1-Row Footer Matching Landing Page -->
-  <footer class="max-w-[1200px] mx-auto px-5 sm:px-8 py-10 border-t border-hairline-subtle flex flex-col sm:flex-row items-center justify-between gap-4 text-body-sm text-ink-muted">
-    <span class="font-mono text-mono-xs">mirrorgram · Open source</span>
-
-    <div class="flex flex-wrap items-center justify-center gap-6">
-      <a href="/" class="hover:text-ink transition-colors whitespace-nowrap">Home</a>
-      <a href="/#downloads" class="hover:text-ink transition-colors whitespace-nowrap">Downloads</a>
-      <a href="https://github.com/HanzalaBhoraniya/MirrorGram" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">GitHub</a>
-      <a href="https://t.me/timepass37" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">Community</a>
-      <a href="https://t.me/latens0x" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">@latens0x</a>
-      <button type="button" data-open-support class="text-ink hover:underline whitespace-nowrap">Support</button>
+  <!-- Quiet 1-Row Footer -->
+  <footer class="border-t border-hairline-subtle">
+    <div class="max-w-[1200px] mx-auto px-5 sm:px-8 py-8 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 font-mono text-mono-xs text-ink-muted">
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <a href="/" class="text-ink hover:text-ink-hover transition-colors whitespace-nowrap">mirrorgram</a>
+        <a href="/#downloads" class="hover:text-ink transition-colors whitespace-nowrap">Downloads</a>
+        <a href="https://github.com/HanzalaBhoraniya/MirrorGram" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">GitHub</a>
+        <a href="https://t.me/timepass37" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">Community</a>
+      </div>
+      <div class="flex items-center gap-5">
+        <a href="https://t.me/latens0x" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors whitespace-nowrap">@latens0x</a>
+        <button type="button" data-open-support class="text-ink hover:underline whitespace-nowrap">Support</button>
+      </div>
     </div>
   </footer>
 
-  <!-- Minimal Monochrome Search Modal (Ctrl K) -->
-  <div id="search-modal" role="dialog" aria-modal="true" aria-label="Search guide" class="hidden fixed inset-0 z-50 flex items-start justify-center pt-20 sm:pt-24 p-4 bg-canvas/80 backdrop-blur-sm">
-    <div class="w-full max-w-[520px] rounded-lg bg-band border border-hairline overflow-hidden">
+  <!-- Instant Search Modal (Ctrl K / Cmd K, dynamically indexed + keyboard navigable) -->
+  <div id="search-modal" role="dialog" aria-modal="true" aria-label="Search guide" class="hidden fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-24 p-4 bg-canvas/80 backdrop-blur-sm">
+    <div class="w-full max-w-[560px] rounded-lg bg-band border border-hairline overflow-hidden">
       <div class="px-4 py-3 border-b border-hairline flex items-center gap-3">
         <input
           id="guide-search-input"
           type="text"
-          placeholder="Search chapters, flags, or errors..."
+          autocomplete="off"
+          placeholder="Search chapters, commands, flags, or errors..."
           class="flex-1 bg-transparent text-body-md text-ink placeholder:text-ink-muted focus:outline-none focus:ring-0 border-0 p-0"
         />
-        <button type="button" id="close-search-btn" class="font-mono text-mono-xs text-ink-muted hover:text-ink">ESC</button>
+        <button type="button" id="close-search-btn" class="font-mono text-mono-xs text-ink-muted hover:text-ink px-1.5 py-0.5 border border-hairline rounded-sm">ESC</button>
       </div>
-      <div id="search-results" class="p-2 flex flex-col font-mono text-mono-xs max-h-[340px] overflow-y-auto">
-        <a href="#step-0" data-search-item class="px-3 py-2 rounded-sm text-ink-secondary hover:bg-surface-hover hover:text-ink">0. Terminal basics — Windows, macOS, Linux, Termux</a>
-        <a href="#step-1" data-search-item class="px-3 py-2 rounded-sm text-ink-secondary hover:bg-surface-hover hover:text-ink">1. Install &amp; verify — One-line setup, SHA256, portable</a>
-        <a href="#step-2" data-search-item class="px-3 py-2 rounded-sm text-ink-secondary hover:bg-surface-hover hover:text-ink">2. Sign in safely — my.telegram.org, auth login, vault</a>
-        <a href="#step-3" data-search-item class="px-3 py-2 rounded-sm text-ink-secondary hover:bg-surface-hover hover:text-ink">3. Two ways to use — guided menu &amp; mirrorgram do</a>
-        <a href="#step-4" data-search-item class="px-3 py-2 rounded-sm text-ink-secondary hover:bg-surface-hover hover:text-ink">4. Channels &amp; relay — --relay, --rebrand, --dry-run, ID converter</a>
-        <a href="#step-5" data-search-item class="px-3 py-2 rounded-sm text-ink-secondary hover:bg-surface-hover hover:text-ink">5. Downloads &amp; archives — --threads, --preserve-names, PDF, HTML</a>
-        <a href="#step-6" data-search-item class="px-3 py-2 rounded-sm text-ink-secondary hover:bg-surface-hover hover:text-ink">6. Daily extras — watch, inbox unread, clean, note, away</a>
-        <a href="#step-7" data-search-item class="px-3 py-2 rounded-sm text-ink-secondary hover:bg-surface-hover hover:text-ink">7. Scripting, AI &amp; MCP — --json, mcp serve, --allow-send</a>
-        <a href="#step-8" data-search-item class="px-3 py-2 rounded-sm text-ink-secondary hover:bg-surface-hover hover:text-ink">8. Updates &amp; fixes — PATH, FloodWait, chmod, mirrorgram -U</a>
+      <div id="search-results" role="listbox" class="p-2 flex flex-col gap-0.5 font-mono text-mono-xs max-h-[360px] overflow-y-auto"></div>
+      <div id="search-empty" class="hidden px-4 py-8 text-center font-mono text-mono-xs text-ink-muted">No matching chapters, flags, or errors found.</div>
+      <div class="px-4 py-2 border-t border-hairline-subtle flex items-center justify-between font-mono text-[11px] text-ink-dim">
+        <span>↑/↓ navigate · Enter jump</span>
+        <span id="search-count"></span>
       </div>
-      <div id="search-empty" class="hidden px-4 py-6 text-center font-mono text-mono-xs text-ink-muted">No matching chapters found.</div>
     </div>
   </div>
 
@@ -768,103 +1600,112 @@
         }
       }
 
-      // OS Tabs
-      var osTabs = document.querySelectorAll('[data-os-tab]');
-      var osPanels = document.querySelectorAll('[data-os-panel]');
-      osTabs.forEach(function (tab) {
-        tab.addEventListener('click', function () {
-          var target = tab.getAttribute('data-os-tab');
-          osTabs.forEach(function (t) {
-            var active = t.getAttribute('data-os-tab') === target;
-            t.setAttribute('aria-selected', active ? 'true' : 'false');
-            t.classList.toggle('border-ink', active);
-            t.classList.toggle('text-ink', active);
-            t.classList.toggle('border-transparent', !active);
-            t.classList.toggle('text-ink-muted', !active);
-          });
-          osPanels.forEach(function (p) {
-            p.classList.toggle('hidden', p.getAttribute('data-os-panel') !== target);
+      // Scoped OS Tabs (Step 0 & Step 1 operate independently)
+      document.querySelectorAll('[data-os-group]').forEach(function (group) {
+        var tabs = group.querySelectorAll('[data-os-tab]');
+        var panels = group.querySelectorAll('[data-os-panel]');
+        tabs.forEach(function (tab) {
+          tab.addEventListener('click', function () {
+            var target = tab.getAttribute('data-os-tab');
+            tabs.forEach(function (t) {
+              var active = t.getAttribute('data-os-tab') === target;
+              t.setAttribute('aria-selected', active ? 'true' : 'false');
+              t.classList.toggle('border-ink', active);
+              t.classList.toggle('text-ink', active);
+              t.classList.toggle('border-transparent', !active);
+              t.classList.toggle('text-ink-muted', !active);
+            });
+            panels.forEach(function (p) {
+              p.classList.toggle('hidden', p.getAttribute('data-os-panel') !== target);
+            });
           });
         });
       });
 
-      // Beginner | Power User toggle
+      // Synced Beginner | Power User toggle (persisted in localStorage: mg_docs_mode)
       var levelBtns = document.querySelectorAll('[data-level-toggle]');
       var powerBlocks = document.querySelectorAll('[data-power-block]');
-      function setLevel(level) {
+      var modeHint = document.getElementById('mode-hint');
+      function setLevel(level, persist) {
+        var isPower = level === 'power';
         levelBtns.forEach(function (b) {
-          var active = b.getAttribute('data-level-toggle') === level;
+          var active = b.getAttribute('data-level-toggle') === (isPower ? 'power' : 'beginner');
+          b.setAttribute('aria-pressed', active ? 'true' : 'false');
           b.classList.toggle('bg-ink', active);
           b.classList.toggle('text-canvas', active);
           b.classList.toggle('font-medium', active);
           b.classList.toggle('text-ink-muted', !active);
         });
         powerBlocks.forEach(function (el) {
-          el.classList.toggle('hidden', level === 'beginner');
+          el.open = isPower;
         });
+        if (modeHint) {
+          modeHint.textContent = isPower
+            ? 'All Power User blocks expanded · flags, schemas & internals visible'
+            : 'Showing plain-English steps · technical blocks collapsed';
+        }
+        if (persist) {
+          try { localStorage.setItem('mg_docs_mode', isPower ? 'power' : 'beginner'); } catch (_) {}
+        }
       }
+      var savedMode = 'beginner';
+      try {
+        var stored = localStorage.getItem('mg_docs_mode');
+        if (stored === 'power' || stored === 'beginner') savedMode = stored;
+      } catch (_) {}
+      setLevel(savedMode, false);
       levelBtns.forEach(function (btn) {
-        btn.addEventListener('click', function () { setLevel(btn.getAttribute('data-level-toggle')); });
+        btn.addEventListener('click', function () {
+          setLevel(btn.getAttribute('data-level-toggle'), true);
+        });
       });
 
       // Copy buttons
       document.querySelectorAll('[data-copy-text]').forEach(function (btn) {
         btn.addEventListener('click', function () {
-          copyText(btn.getAttribute('data-copy-text') || '', function () {
+          var raw = btn.getAttribute('data-copy-text') || '';
+          copyText(raw, function () {
             btn.textContent = 'Copied';
             setTimeout(function () { btn.textContent = 'Copy'; }, 1600);
           });
         });
       });
 
-      // Disclosure toggle
-      document.querySelectorAll('[data-disclosure-btn]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var body = btn.parentElement.querySelector('[data-disclosure-body]');
-          var icon = btn.querySelector('[data-disclosure-icon]');
-          var expanded = btn.getAttribute('aria-expanded') === 'true';
-          btn.setAttribute('aria-expanded', expanded ? 'false' : 'true');
-          if (body) body.classList.toggle('hidden', expanded);
-          if (icon) icon.textContent = expanded ? '+' : '−';
-        });
-      });
-
       // t.me/c/ Link -> -100 ID Converter
       var linkInput = document.getElementById('link-converter-input');
       var linkOutput = document.getElementById('link-converter-output');
+      var linkMeta = document.getElementById('link-converter-meta');
       var copyIdBtn = document.getElementById('copy-converted-id');
-      if (linkInput && linkOutput) {
-        linkInput.addEventListener('input', function () {
-          var match = linkInput.value.match(/t\.me\/c\/(\d+)/);
-          linkOutput.textContent = match ? '-100' + match[1] : 'Invalid link';
-        });
+      function updateConverter() {
+        if (!linkInput || !linkOutput) return;
+        var val = (linkInput.value || '').trim();
+        var match = val.match(/t\.me\/c\/(\d+)(?:\/(\d+))?/);
+        if (!match) {
+          linkOutput.textContent = val ? 'Paste a t.me/c/... link' : '—';
+          if (linkMeta) linkMeta.textContent = 'Example: https://t.me/c/2149837102/48';
+          return;
+        }
+        var fullId = '-100' + match[1];
+        linkOutput.textContent = fullId;
+        if (linkMeta) {
+          linkMeta.textContent = (match[2] ? 'Detected post #' + match[2] + ' · ' : '') +
+            'run: mirrorgram channel import --manual ' + fullId;
+        }
+      }
+      if (linkInput) {
+        linkInput.addEventListener('input', updateConverter);
+        updateConverter();
       }
       if (copyIdBtn && linkOutput) {
         copyIdBtn.addEventListener('click', function () {
-          if (linkOutput.textContent === 'Invalid link') return;
-          copyText(linkOutput.textContent, function () {
+          var val = linkOutput.textContent || '';
+          if (!val.startsWith('-100')) return;
+          copyText(val, function () {
             copyIdBtn.textContent = 'Copied';
             setTimeout(function () { copyIdBtn.textContent = 'Copy'; }, 1600);
           });
         });
       }
-
-      // FAQ Accordion
-      document.querySelectorAll('[data-faq-toggle]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var item = btn.closest('[data-faq-item]');
-          var body = item && item.querySelector('[data-faq-body]');
-          var icon = item && item.querySelector('[data-faq-icon]');
-          var expanded = btn.getAttribute('aria-expanded') === 'true';
-          btn.setAttribute('aria-expanded', expanded ? 'false' : 'true');
-          if (body) body.classList.toggle('hidden', expanded);
-          if (icon) {
-            icon.textContent = expanded ? '+' : '−';
-            icon.classList.toggle('text-ink', !expanded);
-            icon.classList.toggle('text-ink-muted', expanded);
-          }
-        });
-      });
 
       // Active TOC scroll-spy
       var tocLinks = document.querySelectorAll('[data-toc-link]');
@@ -885,42 +1726,195 @@
         sections.forEach(function (s) { obs.observe(s); });
       }
 
-      // Search Modal (Ctrl K / Cmd K + live filtering)
+      // Mobile Chapters Drawer
+      var drawer = document.getElementById('mobile-toc-drawer');
+      var openDrawerBtn = document.getElementById('open-toc-drawer-btn');
+      var closeDrawerBtn = document.getElementById('close-toc-drawer-btn');
+      function setDrawer(open) {
+        if (!drawer) return;
+        drawer.classList.toggle('hidden', !open);
+        if (openDrawerBtn) openDrawerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        document.body.style.overflow = open ? 'hidden' : '';
+      }
+      if (openDrawerBtn) openDrawerBtn.addEventListener('click', function () { setDrawer(true); });
+      if (closeDrawerBtn) closeDrawerBtn.addEventListener('click', function () { setDrawer(false); });
+      if (drawer) {
+        drawer.addEventListener('click', function (e) { if (e.target === drawer) setDrawer(false); });
+        drawer.querySelectorAll('[data-drawer-link]').forEach(function (a) {
+          a.addEventListener('click', function () { setDrawer(false); });
+        });
+      }
+
+      // Dynamically Build Search Index (chapters, subheadings, commands, flags, Power User & FAQ)
+      var searchIndex = [];
+      sections.forEach(function (sec) {
+        var secId = sec.id;
+        var stepLabel = (sec.querySelector('span') && sec.querySelector('span').textContent || '').trim();
+        var h2 = sec.querySelector('h2');
+        var secTitle = h2 ? h2.textContent.trim() : secId;
+        searchIndex.push({
+          title: (stepLabel ? stepLabel + ' · ' : '') + secTitle,
+          meta: 'Chapter',
+          target: sec,
+          haystack: (sec.textContent || '').toLowerCase(),
+        });
+        sec.querySelectorAll('h3').forEach(function (h3) {
+          searchIndex.push({
+            title: h3.textContent.trim(),
+            meta: secTitle,
+            target: h3,
+            haystack: (secTitle + ' ' + h3.textContent + ' ' + (h3.nextElementSibling ? h3.nextElementSibling.textContent : '')).toLowerCase(),
+          });
+        });
+        sec.querySelectorAll('details.power-user-block').forEach(function (det) {
+          var sum = det.querySelector('summary span');
+          searchIndex.push({
+            title: sum ? sum.textContent.trim() : 'Power user details',
+            meta: secTitle + ' · Power User',
+            target: det,
+            haystack: (secTitle + ' ' + det.textContent).toLowerCase(),
+          });
+        });
+        sec.querySelectorAll('details[data-faq-item]').forEach(function (det) {
+          var sum = det.querySelector('summary span');
+          searchIndex.push({
+            title: sum ? sum.textContent.trim() : 'Troubleshooting',
+            meta: 'Fix',
+            target: det,
+            haystack: ('fix error troubleshooting ' + det.textContent).toLowerCase(),
+          });
+        });
+      });
+
+      // Search Modal (Ctrl K / Cmd K + keyboard navigation + auto-open <details>)
       var searchModal = document.getElementById('search-modal');
       var openSearchBtns = [document.getElementById('open-search-btn'), document.getElementById('open-search-btn-mobile')].filter(Boolean);
       var closeSearchBtn = document.getElementById('close-search-btn');
       var searchInput = document.getElementById('guide-search-input');
-      var searchItems = document.querySelectorAll('[data-search-item]');
+      var searchResults = document.getElementById('search-results');
       var searchEmpty = document.getElementById('search-empty');
+      var searchCount = document.getElementById('search-count');
+      var filteredEntries = [];
+      var activeSearchIdx = 0;
+
+      function jumpToEntry(entry) {
+        if (!entry || !entry.target) return;
+        closeSearch();
+        var el = entry.target;
+        var parentDetails = el.tagName === 'DETAILS' ? el : el.closest('details');
+        if (parentDetails) parentDetails.open = true;
+        var outer = parentDetails && parentDetails.parentElement ? parentDetails.parentElement.closest('details') : null;
+        if (outer) outer.open = true;
+        setTimeout(function () {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 40);
+      }
+
+      function renderSearchResults() {
+        if (!searchResults) return;
+        searchResults.textContent = '';
+        if (filteredEntries.length === 0) {
+          if (searchEmpty) searchEmpty.classList.remove('hidden');
+          if (searchCount) searchCount.textContent = '0 results';
+          return;
+        }
+        if (searchEmpty) searchEmpty.classList.add('hidden');
+        if (searchCount) searchCount.textContent = filteredEntries.length + (filteredEntries.length === 1 ? ' match' : ' matches');
+        filteredEntries.forEach(function (entry, idx) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.setAttribute('role', 'option');
+          btn.setAttribute('aria-selected', idx === activeSearchIdx ? 'true' : 'false');
+          btn.className = 'w-full text-left px-3 py-2 rounded-sm flex items-center justify-between gap-3 transition-colors ' +
+            (idx === activeSearchIdx ? 'bg-ink text-canvas font-medium' : 'text-ink-secondary hover:bg-surface-hover hover:text-ink');
+          var titleSpan = document.createElement('span');
+          titleSpan.className = 'truncate';
+          titleSpan.textContent = entry.title;
+          var metaSpan = document.createElement('span');
+          metaSpan.className = 'shrink-0 text-[10px] ' + (idx === activeSearchIdx ? 'text-canvas/75' : 'text-ink-dim');
+          metaSpan.textContent = entry.meta;
+          btn.appendChild(titleSpan);
+          btn.appendChild(metaSpan);
+          btn.addEventListener('mouseenter', function () {
+            activeSearchIdx = idx;
+            updateActiveHighlight();
+          });
+          btn.addEventListener('click', function () { jumpToEntry(entry); });
+          searchResults.appendChild(btn);
+        });
+      }
+
+      function updateActiveHighlight() {
+        if (!searchResults) return;
+        var btns = searchResults.querySelectorAll('button[role="option"]');
+        btns.forEach(function (btn, idx) {
+          var active = idx === activeSearchIdx;
+          btn.setAttribute('aria-selected', active ? 'true' : 'false');
+          btn.className = 'w-full text-left px-3 py-2 rounded-sm flex items-center justify-between gap-3 transition-colors ' +
+            (active ? 'bg-ink text-canvas font-medium' : 'text-ink-secondary hover:bg-surface-hover hover:text-ink');
+          var metaSpan = btn.lastElementChild;
+          if (metaSpan) metaSpan.className = 'shrink-0 text-[10px] ' + (active ? 'text-canvas/75' : 'text-ink-dim');
+          if (active) btn.scrollIntoView({ block: 'nearest' });
+        });
+      }
+
+      function filterSearch(q) {
+        var term = (q || '').trim().toLowerCase();
+        if (!term) {
+          filteredEntries = searchIndex.filter(function (e) { return e.meta === 'Chapter'; });
+        } else {
+          var tokens = term.split(/\s+/).filter(Boolean);
+          filteredEntries = searchIndex.filter(function (e) {
+            return tokens.every(function (t) { return e.haystack.includes(t); });
+          }).slice(0, 24);
+        }
+        activeSearchIdx = 0;
+        renderSearchResults();
+      }
 
       function openSearch() {
         if (!searchModal) return;
         searchModal.classList.remove('hidden');
         document.body.style.overflow = 'hidden';
-        if (searchInput) { searchInput.value = ''; filterSearch(''); searchInput.focus(); }
+        if (searchInput) {
+          searchInput.value = '';
+          filterSearch('');
+          searchInput.focus();
+        }
       }
       function closeSearch() {
         if (!searchModal) return;
         searchModal.classList.add('hidden');
         document.body.style.overflow = '';
       }
-      function filterSearch(q) {
-        var term = q.trim().toLowerCase();
-        var visible = 0;
-        searchItems.forEach(function (item) {
-          var show = !term || (item.textContent || '').toLowerCase().includes(term);
-          item.classList.toggle('hidden', !show);
-          if (show) visible++;
-        });
-        if (searchEmpty) searchEmpty.classList.toggle('hidden', visible > 0);
-      }
 
       openSearchBtns.forEach(function (btn) { btn.addEventListener('click', openSearch); });
       if (closeSearchBtn) closeSearchBtn.addEventListener('click', closeSearch);
-      if (searchInput) searchInput.addEventListener('input', function () { filterSearch(searchInput.value); });
+      if (searchInput) {
+        searchInput.addEventListener('input', function () { filterSearch(searchInput.value); });
+        searchInput.addEventListener('keydown', function (e) {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (filteredEntries.length) {
+              activeSearchIdx = (activeSearchIdx + 1) % filteredEntries.length;
+              updateActiveHighlight();
+            }
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (filteredEntries.length) {
+              activeSearchIdx = (activeSearchIdx - 1 + filteredEntries.length) % filteredEntries.length;
+              updateActiveHighlight();
+            }
+          } else if (e.key === 'Enter') {
+            if (filteredEntries[activeSearchIdx]) {
+              e.preventDefault();
+              jumpToEntry(filteredEntries[activeSearchIdx]);
+            }
+          }
+        });
+      }
       if (searchModal) {
         searchModal.addEventListener('click', function (e) { if (e.target === searchModal) closeSearch(); });
-        searchItems.forEach(function (a) { a.addEventListener('click', closeSearch); });
       }
 
       // Support Modal
@@ -956,9 +1950,16 @@
         });
       }
 
+      // Global shortcuts (Ctrl/Cmd+K & Escape)
       document.addEventListener('keydown', function (e) {
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); }
-        if (e.key === 'Escape') { closeSearch(); closeSupport(); }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          openSearch();
+        } else if (e.key === 'Escape') {
+          closeSearch();
+          closeSupport();
+          setDrawer(false);
+        }
       });
     })();
   </script>
