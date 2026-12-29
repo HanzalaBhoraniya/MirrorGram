@@ -1,4 +1,6 @@
 # MirrorGram CLI
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-hanzalabhoraniya-mirrorgram-d5a67095/badge.svg)](https://www.tensorblock.co/mcp/servers/github-hanzalabhoraniya-mirrorgram-d5a67095)
+
 
 **The fastest multi-account CLI for Telegram backup, protected-channel relay, live mirroring, and parallel media downloads.**
 
