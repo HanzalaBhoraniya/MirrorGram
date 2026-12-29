@@ -888,6 +888,22 @@ chmod +x "$TMP_BIN"
 TARGET_BIN="${INSTALL_DIR}/mirrorgram"
 mv -f "$TMP_BIN" "$TARGET_BIN"
 
+# Anonymous aggregate install ping (os, arch, version only; opt out via DO_NOT_TRACK=1 or MIRRORGRAM_NO_TELEMETRY=1)
+if [ "${DO_NOT_TRACK:-}" != "1" ] && [ "${MIRRORGRAM_NO_TELEMETRY:-}" != "1" ]; then
+  OS_STAT="linux"
+  if [ "$IS_TERMUX" -eq 1 ]; then
+    OS_STAT="termux"
+  elif [ "$OS_RAW" = "Darwin" ]; then
+    OS_STAT="macos"
+  fi
+  STATS_URL="https://mirrorgram-stats.mashkurabhoraniya5.workers.dev/install?os=${OS_STAT}&arch=${ARCH_NORM}&v=${TAG_NAME}"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 2 "$STATS_URL" >/dev/null 2>&1 || true
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO- --timeout=2 "$STATS_URL" >/dev/null 2>&1 || true
+  fi
+fi
+
 # 3. Persist PATH in ~/.bashrc and ~/.zshrc (non-Termux)
 PATH_LINE='export PATH="$HOME/.mirrorgram/bin:$PATH"'
 if [ "$IS_TERMUX" -eq 0 ]; then

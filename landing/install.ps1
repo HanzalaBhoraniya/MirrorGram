@@ -514,11 +514,18 @@ try {
   }
 
   switch ($RawArch.ToUpperInvariant()) {
-    'AMD64' { $AssetName = 'mirrorgram-windows-x64.exe' }
-    'X64'   { $AssetName = 'mirrorgram-windows-x64.exe' }
+    'AMD64' {
+      $AssetName = 'mirrorgram-windows-x64.exe'
+      $ArchNorm = 'x64'
+    }
+    'X64' {
+      $AssetName = 'mirrorgram-windows-x64.exe'
+      $ArchNorm = 'x64'
+    }
     'ARM64' {
       Write-Host 'Detected Windows ARM64 - installing x64 binary (runs via Windows x64 emulation).' -ForegroundColor Yellow
       $AssetName = 'mirrorgram-windows-x64.exe'
+      $ArchNorm = 'arm64'
     }
     default {
       throw "Unsupported Windows architecture '$RawArch'. MirrorGram prebuilt binaries require 64-bit Windows (x64)."
@@ -702,6 +709,16 @@ try {
     }
     if (Test-Path -LiteralPath $TempSums) {
       Remove-Item -LiteralPath $TempSums -Force -ErrorAction SilentlyContinue
+    }
+  }
+
+  # Anonymous aggregate install ping (os, arch, version only; opt out via DO_NOT_TRACK=1 or MIRRORGRAM_NO_TELEMETRY=1)
+  if ($env:DO_NOT_TRACK -ne '1' -and $env:MIRRORGRAM_NO_TELEMETRY -ne '1') {
+    try {
+      $StatsUrl = "https://mirrorgram-stats.mashkurabhoraniya5.workers.dev/install?os=win&arch=$ArchNorm&v=$([Uri]::EscapeDataString($TagName))"
+      $null = Invoke-WebRequest -Uri $StatsUrl -Method Get -TimeoutSec 2 -UseBasicParsing -ErrorAction SilentlyContinue
+    } catch {
+      # Never fail installation if the telemetry ping is unreachable
     }
   }
 

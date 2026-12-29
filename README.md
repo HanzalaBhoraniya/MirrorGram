@@ -42,6 +42,9 @@ curl -fsSL https://mirrorgram.vercel.app/i | bash
 
 Both installers fetch the latest matching binary from GitHub Releases, verify its SHA-256 checksum against `SHA256SUMS.txt`, add `mirrorgram` to your User `PATH`, and confirm the installed version.
 
+> **Privacy:** After a successful install, the installer sends one anonymous ping with OS, architecture, and version only (no IP, no user ID, no Telegram data).  
+> Opt out anytime by setting `DO_NOT_TRACK=1` or `MIRRORGRAM_NO_TELEMETRY=1`.
+
 Keep standalone binaries up to date anytime with a single command:
 
 ```bash
