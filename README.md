@@ -287,3 +287,13 @@ npm test        # Full unit & CLI integration test suite
 ```
 
 > **Disclaimer:** MirrorGram is an independent open-source utility and is not affiliated with Telegram Messenger Inc. Always respect channel copyrights and Telegram's Terms of Service.
+
+---
+
+## License
+
+Copyright (c) 2026 Hanzala Bhoraniya
+
+MirrorGram's source code is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE) for the full license text.
+
+*Trademarks & branding:* The GPL-3.0 license applies to the source code only. It does not grant trademark or branding rights to the "MirrorGram" name or logos in `branding/`.

@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "MirrorGram — Standalone CLI for Telegram archiving, protected-channel relaying, rebranding, and media downloading",
   "author": "MirrorGram",
+  "license": "GPL-3.0-only",
   "type": "module",
   "bin": {
     "mirrorgram": "./src/cli.ts"
